@@ -7,6 +7,7 @@ pub mod exclusions;
 pub mod ipc;
 pub mod locale;
 pub mod properties;
+pub mod remap;
 pub mod scroll;
 pub mod sender;
 pub mod trigger;

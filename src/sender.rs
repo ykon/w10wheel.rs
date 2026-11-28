@@ -60,6 +60,8 @@ pub enum MouseButton {
 
 impl MouseButton {
     pub const COUNT: usize = 5;
+    /// In the order of their index
+    pub const ALL: [Self; Self::COUNT] = [Self::Left, Self::Right, Self::Middle, Self::X1, Self::X2];
 
     pub const fn index(self) -> usize {
         self as usize
