@@ -156,9 +156,11 @@ struct Press {
     up_passed: bool,
     /// The ids of the presses whose resent up (ResendKind::Release) is queued for their down
     /// resent alone, in order until each up reaches the hook (evicting the oldest past
-    /// MAX_RELEASES_QUEUED). Cleared if a later physical down passes directly to the application,
-    /// so a stale resent click cannot break or reorder after that press.
-    releases_queued: VecDeque<u32>,
+    /// MAX_RELEASES_QUEUED), and whether they were sent as another button (remapped). Those of
+    /// this button are cleared if a later physical down passes directly to the application, so a
+    /// stale resent click cannot break or reorder after that press. Those sent as another button
+    /// are kept (as .NET): they do not touch this button, and their click would be lost.
+    releases_queued: VecDeque<(u32, bool)>,
     /// The press whose down was sent as another button (remapped: directly, or resent), and that
     /// button, until the up of that button is sent for it (at its physical up, or at a reset)
     remapped: Option<(u32, MouseButton)>,
@@ -246,14 +248,18 @@ impl ButtonTracker {
     fn forget_presses(&mut self) {
         for p in &mut self.presses {
             p.down_suppressed = false;
+            // Its up may have been missed and it pressed again meanwhile: the up seen now is of
+            // that press, whose down reached the application
+            p.drop_up = false;
             if !p.has_queued_release(p.id) {
                 p.up_passed = true;
             }
         }
     }
 
-    fn mark_release_queued(&mut self, button: MouseButton, press_id: u32) {
-        self.press_mut(button).queue_release(press_id);
+    /// `remapped`: the up is sent as another button
+    fn mark_release_queued(&mut self, button: MouseButton, press_id: u32, remapped: bool) {
+        self.press_mut(button).queue_release(press_id, remapped);
     }
 
     /// After a physical event, passed or suppressed
@@ -262,7 +268,7 @@ impl ButtonTracker {
         match (is_down, passed) {
             (true, true) => {
                 p.down_passed_id = p.id;
-                p.releases_queued.clear();
+                p.releases_queued.retain(|&(_, remapped)| remapped);
             }
             (true, false) => p.down_suppressed = true,
             (false, true) => {
@@ -298,22 +304,22 @@ impl ButtonTracker {
 }
 
 impl Press {
-    fn queue_release(&mut self, id: u32) {
+    fn queue_release(&mut self, id: u32, remapped: bool) {
         self.remove_queued_release(id);
-        self.releases_queued.push_back(id);
+        self.releases_queued.push_back((id, remapped));
         while self.releases_queued.len() > MAX_RELEASES_QUEUED {
             self.releases_queued.pop_front();
         }
     }
 
     fn remove_queued_release(&mut self, id: u32) {
-        if let Some(pos) = self.releases_queued.iter().position(|&queued| queued == id) {
+        if let Some(pos) = self.releases_queued.iter().position(|&(queued, _)| queued == id) {
             self.releases_queued.remove(pos);
         }
     }
 
     fn has_queued_release(&self, id: u32) -> bool {
-        self.releases_queued.contains(&id)
+        self.releases_queued.iter().any(|&(queued, _)| queued == id)
     }
 }
 
@@ -733,7 +739,7 @@ impl TriggerEngine {
                 passed = false;
                 if owner == UpOwner::Resent {
                     let press_id = self.tracker.current_press_id(btn);
-                    self.tracker.mark_release_queued(btn, press_id);
+                    self.tracker.mark_release_queued(btn, press_id, false);
                     host.send_up(btn, point, self.tags.encode(ResendKind::Release, btn, press_id));
                 }
             }
@@ -775,7 +781,7 @@ impl TriggerEngine {
         let Some((press_id, output)) = self.tracker.press_mut(btn).remapped.take() else {
             return false;
         };
-        self.tracker.mark_release_queued(btn, press_id);
+        self.tracker.mark_release_queued(btn, press_id, true);
         host.send_up(output, point, self.tags.encode(ResendKind::Release, btn, press_id));
         true
     }
@@ -3887,6 +3893,39 @@ mod tests {
         // The Right up is not dropped: Right would stay pressed
         assert_eq!(feed_back(&mut engine, &mut host, &up), vec![HookDecision::Pass]);
         assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 200), HookDecision::Pass);
+    }
+
+    #[test]
+    fn remap_click_still_queued_when_a_physical_down_passes_is_not_lost() {
+        let (mut engine, _tags, mut host) = remap_engine(Trigger::RightDrag, [NC, NC, NC, to(MouseButton::Middle), NC]);
+        use HookMouseKind::{Down, Up};
+
+        // Its Middle down and up both still in the sender's queue when X1 is pressed again, paused
+        phys(&mut engine, &mut host, Down(MouseButton::X1), 100);
+        phys(&mut engine, &mut host, Up(MouseButton::X1), 110);
+        let click = host.take_calls();
+        engine.set_paused(true, &mut host);
+        assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 120), HookDecision::Pass);
+        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 130), HookDecision::Pass);
+        // The Middle click is whole
+        assert_eq!(feed_back(&mut engine, &mut host, &click), vec![HookDecision::Pass, HookDecision::Pass]);
+    }
+
+    #[test]
+    fn remap_press_made_while_the_hook_was_lost_passes_its_up() {
+        let (mut engine, _tags, mut host) = remap_engine(Trigger::RightDrag, [NC, NC, NC, to(MouseButton::Middle), NC]);
+        use HookMouseKind::{Down, Up};
+
+        phys(&mut engine, &mut host, Down(MouseButton::X1), 100);
+        let down = host.take_calls();
+        feed_back(&mut engine, &mut host, &down);
+        // Applied while held: its X1 up is to be dropped
+        engine.set_remap(RemapConfig::default(), &mut host);
+        let release = host.take_calls();
+        feed_back(&mut engine, &mut host, &release);
+        // The hook lost: X1 released and pressed again unseen (that down reached the application)
+        engine.on_mouse_hook_lost(&mut host);
+        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 300), HookDecision::Pass);
     }
 
     #[test]
