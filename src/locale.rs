@@ -370,8 +370,8 @@ fn remap_conflict_button(lang: UiLanguage, button: MouseButton) -> &'static str 
         MouseButton::Left => if ja { "左ボタン" } else { "Left button" },
         MouseButton::Right => if ja { "右ボタン" } else { "Right button" },
         MouseButton::Middle => if ja { "中ボタン" } else { "Middle button" },
-        MouseButton::X1 => if ja { "X1ボタン" } else { "X1 button" },
-        MouseButton::X2 => if ja { "X2ボタン" } else { "X2 button" },
+        MouseButton::X1 => if ja { "X1 ボタン" } else { "X1 button" },
+        MouseButton::X2 => if ja { "X2 ボタン" } else { "X2 button" },
     }
 }
 
@@ -577,13 +577,13 @@ mod tests {
         assert_eq!(remap_error_text(UiLanguage::Ja, RemapError::LeftAndRightNotAssigned), "左/右ボタンが存在しません");
         assert_eq!(
             remap_error_text(UiLanguage::Ja, RemapError::ConflictsWithTrigger(MouseButton::X1)),
-            "X1ボタンはトリガーと競合しています"
+            "X1 ボタンはトリガーと競合しています"
         );
         assert_eq!(
             remap_error_text(UiLanguage::En, RemapError::ConflictsWithTrigger(MouseButton::Middle)),
             "Middle button conflicts with the trigger"
         );
-        assert_eq!(remap_paused_text(UiLanguage::Ja, MouseButton::X2), "リマップ停止中: X2ボタンはトリガーと競合しています");
+        assert_eq!(remap_paused_text(UiLanguage::Ja, MouseButton::X2), "リマップ停止中: X2 ボタンはトリガーと競合しています");
         assert_eq!(remap_paused_text(UiLanguage::En, MouseButton::X1), "Remapping paused: X1 button conflicts with the trigger");
     }
 
