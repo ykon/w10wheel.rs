@@ -20,9 +20,11 @@ pub enum ResendKind {
     /// Nothing to tell of it: the click of the waiting button released at another point than its
     /// down (send_diff_point_click)
     Plain = 0,
-    /// A down resent alone (the LR wait ended with no pair)
+    /// A down sent alone: resent (the LR wait ended with no pair), or sent as another button
+    /// (remapped)
     Down = 1,
-    /// The up of such a down, resent as its physical up was dropped as a lone up
+    /// The up of such a down: resent as its physical up was dropped as a lone up, or sent as
+    /// another button
     Release = 2,
 }
 
@@ -37,11 +39,15 @@ impl ResendKind {
     }
 }
 
+// The payload of a resent button event, below CLICK_TAG_BIT: its kind, the physical button it is
+// for (its source: another button's events are sent for it when it is remapped), and its press
 const KIND_MASK: usize = 0x03;
-const PRESS_ID_SHIFT: u32 = 2;
-pub const PRESS_ID_BITS: u32 = 14;
+const SOURCE_SHIFT: u32 = 2;
+const SOURCE_MASK: usize = 0x07 << SOURCE_SHIFT;
+const PRESS_ID_SHIFT: u32 = 5;
+pub const PRESS_ID_BITS: u32 = 11;
 pub const PRESS_ID_MASK: u32 = (1 << PRESS_ID_BITS) - 1;
-const PAYLOAD_MASK: usize = ((PRESS_ID_MASK as usize) << PRESS_ID_SHIFT) | KIND_MASK;
+const PAYLOAD_MASK: usize = ((PRESS_ID_MASK as usize) << PRESS_ID_SHIFT) | SOURCE_MASK | KIND_MASK;
 const CLICK_TAG_BIT: usize = 1 << 16;
 const TAG_MASK: usize = !(PAYLOAD_MASK | CLICK_TAG_BIT);
 const BASE_TAG_MARKER: usize = 0x4000_0000;
@@ -110,7 +116,7 @@ pub struct Point {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResentInfo {
     Click,
-    Button { kind: ResendKind, press_id: u32 },
+    Button { kind: ResendKind, source: MouseButton, press_id: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,9 +139,11 @@ impl ResendTags {
         self.resend_click_tag
     }
 
-    pub const fn encode(self, kind: ResendKind, press_id: u32) -> usize {
+    /// `source`: the physical button of the press it is for, whatever button it is sent as
+    pub const fn encode(self, kind: ResendKind, source: MouseButton, press_id: u32) -> usize {
         self.resend_tag
             | (((press_id as usize) & (PRESS_ID_MASK as usize)) << PRESS_ID_SHIFT)
+            | ((source as usize) << SOURCE_SHIFT)
             | kind as usize
     }
 
@@ -143,13 +151,14 @@ impl ResendTags {
         if extra_info == self.resend_click_tag {
             Some(ResentInfo::Click)
         } else if (extra_info & TAG_MASK) == self.resend_tag && (extra_info & CLICK_TAG_BIT) == 0 {
-            match ResendKind::from_bits(extra_info) {
-                Some(kind) => Some(ResentInfo::Button {
+            match (ResendKind::from_bits(extra_info), source_of(extra_info)) {
+                (Some(kind), Some(source)) => Some(ResentInfo::Button {
                     kind,
-                    press_id: ((extra_info >> PRESS_ID_SHIFT) & (PRESS_ID_MASK as usize)) as u32,
+                    source,
+                    press_id: press_id_of(extra_info),
                 }),
-                // Not of a kind sent: not ours
-                None => None,
+                // Not of a kind or a button sent: not ours
+                _ => None,
             }
         } else {
             None
@@ -371,8 +380,10 @@ struct SenderWorker<S: SendSink> {
     button_queue: VecDeque<ButtonAction>,
     unsent_ups: Vec<UnsentUp>,
     last_down_sent: [Option<Instant>; MouseButton::COUNT],
-    // The press of the last down resent alone (ResendKind::Down) that was sent, by button (0: none): at
-    // exit the up resent for such a down (ResendKind::Release) is sent only if that down was
+    // The press of the last down sent alone (ResendKind::Down) that was sent, by its source button
+    // (0: none), whatever button it was sent as (remapped): at exit the up sent for such a down
+    // (ResendKind::Release) is sent only if that down was. One by source is enough: the actions
+    // are done in their order, so an earlier press's up comes before a later press's down.
     sent_down_id: [u32; MouseButton::COUNT],
 }
 
@@ -380,8 +391,24 @@ fn kind_of(extra_info: usize) -> Option<ResendKind> {
     ResendKind::from_bits(extra_info)
 }
 
-fn press_id_of(extra_info: usize) -> u32 {
+const fn press_id_of(extra_info: usize) -> u32 {
     ((extra_info >> PRESS_ID_SHIFT) & (PRESS_ID_MASK as usize)) as u32
+}
+
+/// The source of a resent button event sent as `button`
+fn source_index(button: MouseButton, extra_info: usize) -> usize {
+    source_of(extra_info).map_or(button.index(), MouseButton::index)
+}
+
+const fn source_of(extra_info: usize) -> Option<MouseButton> {
+    match (extra_info & SOURCE_MASK) >> SOURCE_SHIFT {
+        0 => Some(MouseButton::Left),
+        1 => Some(MouseButton::Right),
+        2 => Some(MouseButton::Middle),
+        3 => Some(MouseButton::X1),
+        4 => Some(MouseButton::X2),
+        _ => None,
+    }
 }
 
 impl<S: SendSink> SenderWorker<S> {
@@ -411,7 +438,7 @@ impl<S: SendSink> SenderWorker<S> {
                 button, extra_info, ..
             } => {
                 kind_of(extra_info) != Some(ResendKind::Release)
-                    || press_id_of(extra_info) == self.sent_down_id[button.index()]
+                    || press_id_of(extra_info) == self.sent_down_id[source_index(button, extra_info)]
             }
             _ => false,
         }
@@ -551,7 +578,7 @@ impl<S: SendSink> SenderWorker<S> {
         }) {
             self.last_down_sent[button.index()] = Some(Instant::now());
             if kind_of(extra_info) == Some(ResendKind::Down) {
-                self.sent_down_id[button.index()] = press_id_of(extra_info);
+                self.sent_down_id[source_index(button, extra_info)] = press_id_of(extra_info);
             }
         }
     }
@@ -722,24 +749,29 @@ mod tests {
         assert_eq!(tags_a.decode(0), None);
         assert_eq!(tags_a.decode(0x1234_5678), None);
 
-        let down = tags_a.encode(ResendKind::Down, 42);
+        let down = tags_a.encode(ResendKind::Down, MouseButton::X2, 42);
         assert_eq!(
             tags_a.decode(down),
             Some(ResentInfo::Button {
                 kind: ResendKind::Down,
+                source: MouseButton::X2,
                 press_id: 42
             })
         );
-        let rel = tags_a.encode(ResendKind::Release, 16383);
+        let rel = tags_a.encode(ResendKind::Release, MouseButton::Right, PRESS_ID_MASK);
         assert_eq!(
             tags_a.decode(rel),
             Some(ResentInfo::Button {
                 kind: ResendKind::Release,
-                press_id: 16383
+                source: MouseButton::Right,
+                press_id: PRESS_ID_MASK
             })
         );
         // The kind bits of no ResendKind (3): not ours
-        assert_eq!(tags_a.decode(tags_a.encode(ResendKind::Plain, 7) | 0x03), None);
+        assert_eq!(tags_a.decode(tags_a.encode(ResendKind::Plain, MouseButton::Left, 7) | 0x03), None);
+        // The source bits of no button (5 to 7): not ours
+        assert_eq!(tags_a.decode(tags_a.encode(ResendKind::Down, MouseButton::Left, 7) | (5 << 2)), None);
+        assert_eq!(tags_a.decode(tags_a.encode(ResendKind::Down, MouseButton::Left, 7) | (7 << 2)), None);
     }
 
     /// A sink whose first send waits until the test releases it: the sender thread stalls (e.g.
@@ -891,12 +923,12 @@ mod tests {
         handle.send_down(
             MouseButton::Left,
             Point { x: 10, y: 20 },
-            tags.encode(ResendKind::Down, 7),
+            tags.encode(ResendKind::Down, MouseButton::Left, 7),
         );
         handle.send_up(
             MouseButton::Left,
             Point { x: 12, y: 22 },
-            tags.encode(ResendKind::Release, 7),
+            tags.encode(ResendKind::Release, MouseButton::Left, 7),
         );
 
         thread::sleep(Duration::from_millis(35));
@@ -909,12 +941,12 @@ mod tests {
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 10, y: 20 },
-                    extra_info: tags.encode(ResendKind::Down, 7),
+                    extra_info: tags.encode(ResendKind::Down, MouseButton::Left, 7),
                 },
                 SendPacket::ButtonUp {
                     button: MouseButton::Left,
                     point: Point { x: 12, y: 22 },
-                    extra_info: tags.encode(ResendKind::Release, 7),
+                    extra_info: tags.encode(ResendKind::Release, MouseButton::Left, 7),
                 },
             ]
         );
@@ -933,8 +965,8 @@ mod tests {
         );
         let handle = sender.handle();
         let tags = ResendTags::next_unique();
-        let left_down = tags.encode(ResendKind::Down, 3);
-        let left_up = tags.encode(ResendKind::Release, 3);
+        let left_down = tags.encode(ResendKind::Down, MouseButton::Left, 3);
+        let left_up = tags.encode(ResendKind::Release, MouseButton::Left, 3);
 
         handle.send_down(MouseButton::Left, Point { x: 1, y: 1 }, left_down);
         handle.send_up(MouseButton::Left, Point { x: 1, y: 1 }, left_up);
@@ -989,12 +1021,12 @@ mod tests {
         let tags = ResendTags::next_unique();
 
         // Sent before exit: the left down resent alone (press 5)
-        handle.send_down(MouseButton::Left, Point { x: 1, y: 1 }, tags.encode(ResendKind::Down, 5));
+        handle.send_down(MouseButton::Left, Point { x: 1, y: 1 }, tags.encode(ResendKind::Down, MouseButton::Left, 5));
         // A click in progress (its up waits for the click delay), then queued behind it
         handle.send_click(MouseButton::Middle, Point { x: 2, y: 2 }, tags.click_tag());
-        handle.send_down(MouseButton::Right, Point { x: 3, y: 3 }, tags.encode(ResendKind::Down, 6));
-        handle.send_up(MouseButton::Right, Point { x: 3, y: 3 }, tags.encode(ResendKind::Release, 6));
-        handle.send_up(MouseButton::Left, Point { x: 1, y: 1 }, tags.encode(ResendKind::Release, 5));
+        handle.send_down(MouseButton::Right, Point { x: 3, y: 3 }, tags.encode(ResendKind::Down, MouseButton::Right, 6));
+        handle.send_up(MouseButton::Right, Point { x: 3, y: 3 }, tags.encode(ResendKind::Release, MouseButton::Right, 6));
+        handle.send_up(MouseButton::Left, Point { x: 1, y: 1 }, tags.encode(ResendKind::Release, MouseButton::Left, 5));
         thread::sleep(Duration::from_millis(5));
         sender.close();
 
@@ -1005,7 +1037,7 @@ mod tests {
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 1, y: 1 },
-                    extra_info: tags.encode(ResendKind::Down, 5),
+                    extra_info: tags.encode(ResendKind::Down, MouseButton::Left, 5),
                 },
                 SendPacket::ButtonDown {
                     button: MouseButton::Middle,
@@ -1023,8 +1055,48 @@ mod tests {
                 SendPacket::ButtonUp {
                     button: MouseButton::Left,
                     point: Point { x: 1, y: 1 },
-                    extra_info: tags.encode(ResendKind::Release, 5),
+                    extra_info: tags.encode(ResendKind::Release, MouseButton::Left, 5),
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn sender_tells_the_ups_releasable_at_exit_by_their_source_button() {
+        let (sink, packets, _) = make_sink();
+        let mut sender = InputSender::start_with_intervals(
+            sink,
+            Duration::from_millis(30),
+            Duration::from_millis(20),
+        );
+        let handle = sender.handle();
+        let tags = ResendTags::next_unique();
+        let at = Point { x: 1, y: 1 };
+
+        // X1 and X2 both remapped to Middle, held: their downs sent before exit
+        handle.send_down(MouseButton::Middle, at, tags.encode(ResendKind::Down, MouseButton::X1, 5));
+        handle.send_down(MouseButton::Middle, at, tags.encode(ResendKind::Down, MouseButton::X2, 6));
+        // Their ups queued behind a click in progress at exit: both are sent (their downs were)
+        handle.send_click(MouseButton::Left, at, tags.click_tag());
+        handle.send_up(MouseButton::Middle, at, tags.encode(ResendKind::Release, MouseButton::X1, 5));
+        handle.send_up(MouseButton::Middle, at, tags.encode(ResendKind::Release, MouseButton::X2, 6));
+        thread::sleep(Duration::from_millis(5));
+        sender.close();
+
+        let ups: Vec<usize> = packets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|p| match *p {
+                SendPacket::ButtonUp { button: MouseButton::Middle, extra_info, .. } => Some(extra_info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ups,
+            vec![
+                tags.encode(ResendKind::Release, MouseButton::X1, 5),
+                tags.encode(ResendKind::Release, MouseButton::X2, 6),
             ]
         );
     }
@@ -1044,12 +1116,12 @@ mod tests {
             MouseButton::Left,
             Point { x: 1, y: 2 },
             Point { x: 3, y: 4 },
-            tags.encode(ResendKind::Plain, 0),
+            tags.encode(ResendKind::Plain, MouseButton::Left, 0),
         );
         handle.send_down(
             MouseButton::Right,
             Point { x: 5, y: 6 },
-            tags.encode(ResendKind::Down, 1),
+            tags.encode(ResendKind::Down, MouseButton::Right, 1),
         );
 
         // Before closing: a down still queued at exit is not sent
@@ -1063,17 +1135,17 @@ mod tests {
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 1, y: 2 },
-                    extra_info: tags.encode(ResendKind::Plain, 0),
+                    extra_info: tags.encode(ResendKind::Plain, MouseButton::Left, 0),
                 },
                 SendPacket::ButtonUp {
                     button: MouseButton::Left,
                     point: Point { x: 3, y: 4 },
-                    extra_info: tags.encode(ResendKind::Plain, 0),
+                    extra_info: tags.encode(ResendKind::Plain, MouseButton::Left, 0),
                 },
                 SendPacket::ButtonDown {
                     button: MouseButton::Right,
                     point: Point { x: 5, y: 6 },
-                    extra_info: tags.encode(ResendKind::Down, 1),
+                    extra_info: tags.encode(ResendKind::Down, MouseButton::Right, 1),
                 },
             ]
         );
