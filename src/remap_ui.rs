@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::UiLanguage;
-use w10wheel::locale::{remap_button_label, remap_target_label, tr};
-use w10wheel::remap::{RemapApplyError, RemapConfig, RemapLoadError, RemapState, RemapTarget};
+use w10wheel::locale::{remap_button_label, remap_error_text, remap_paused_text, remap_target_label, tr};
+use w10wheel::remap::{RemapApplyError, RemapConfig, RemapError, RemapLoadError, RemapState, RemapTarget};
 use w10wheel::wm_app::DIALOG_STATE_MESSAGE;
 use w10wheel::{MouseButton, is_process_elevated};
 
@@ -71,19 +71,34 @@ const BTN_GAP: i32 = 6;
 const NOTE_ICON: i32 = 16;
 const NOTE_ICON_GAP: i32 = 6;
 
-/// The texts the status line may show: the dialog is as wide as the widest, so that it does not
-/// widen when one is shown (as .NET, fitDialogWidth)
-const STATUS_TEXTS: [&str; 9] = [
+/// The fixed texts the status line may show (see status_texts)
+const STATUS_KEYS: [&str; 4] = [
     "Click Apply to save and activate changes",
-    "Left and Right buttons are not assigned",
-    "Left button is not assigned",
-    "Right button is not assigned",
-    "Left/Right button is assigned only to the scroll trigger",
-    "Remapping is paused: Left/Right button is assigned only to the scroll trigger",
     "The changes could not be saved to the remap file",
     "The remap file could not be read: remapping is disabled",
     "The remap file contains invalid settings: remapping is disabled",
 ];
+
+/// The buttons of the Middle, X1 and X2 triggers, which the remap errors may name
+const TRIGGER_BUTTONS: [MouseButton; 3] = [MouseButton::Middle, MouseButton::X1, MouseButton::X2];
+
+/// All the texts the status line may show (and the note for the administrator): the dialog is as
+/// wide as the widest, so that it does not widen when one is shown (as .NET, fitDialogWidth)
+fn status_texts(lang: UiLanguage) -> Vec<String> {
+    let mut texts: Vec<String> = STATUS_KEYS
+        .iter()
+        .chain(std::iter::once(&"Available only as administrator"))
+        .map(|&key| tr(lang, key).to_owned())
+        .collect();
+    for err in [RemapError::LeftAndRightNotAssigned, RemapError::LeftNotAssigned, RemapError::RightNotAssigned] {
+        texts.push(remap_error_text(lang, err));
+    }
+    for button in TRIGGER_BUTTONS {
+        texts.push(remap_error_text(lang, RemapError::ConflictsWithTrigger(button)));
+        texts.push(remap_paused_text(lang, button));
+    }
+    texts
+}
 
 /// The choices of a button: as it is (empty), the other buttons, and Disable
 fn choices_of(physical: MouseButton) -> Vec<RemapTarget> {
@@ -500,10 +515,9 @@ impl RemapDialog {
             .flatten()
             .map(|&t| self.text_width(remap_target_label(lang, t)) + s(40))
             .fold(s(COMBO_MIN_W), i32::max);
-        let note_w = STATUS_TEXTS
+        let note_w = status_texts(lang)
             .iter()
-            .chain(std::iter::once(&"Available only as administrator"))
-            .map(|&t| self.text_width(tr(lang, t)) + icon_shift + s(4))
+            .map(|t| self.text_width(t) + icon_shift + s(4))
             .max()
             .unwrap_or(0);
         let btn_w = [self.clear_btn, self.apply_btn, self.close_btn]
@@ -648,24 +662,27 @@ impl RemapDialog {
             enable_window(self.restart_btn, !restarting);
         }
 
-        let (warn, key) = if !dirty && self.applied().state(trigger) == RemapState::Paused {
-            (true, "Remapping is paused: Left/Right button is assigned only to the scroll trigger")
+        let (warn, text) = if !dirty && let RemapState::Paused(button) = self.applied().state(trigger) {
+            (true, remap_paused_text(lang, button))
         } else if let Some(err) = invalid {
-            (true, err.message())
-        } else if self.save_failed {
-            (true, "The changes could not be saved to the remap file")
+            (true, remap_error_text(lang, err))
         } else {
-            match load_error {
-                Some(RemapLoadError::Read(_)) => (true, "The remap file could not be read: remapping is disabled"),
-                Some(RemapLoadError::Invalid(_)) => {
-                    (true, "The remap file contains invalid settings: remapping is disabled")
+            let (warn, key) = if self.save_failed {
+                (true, "The changes could not be saved to the remap file")
+            } else {
+                match load_error {
+                    Some(RemapLoadError::Read(_)) => (true, "The remap file could not be read: remapping is disabled"),
+                    Some(RemapLoadError::Invalid(_)) => {
+                        (true, "The remap file contains invalid settings: remapping is disabled")
+                    }
+                    None => (false, "Click Apply to save and activate changes"),
                 }
-                None => (false, "Click Apply to save and activate changes"),
-            }
+            };
+            (warn, tr(lang, key).to_owned())
         };
         self.status_warn = warn;
         self.place_status();
-        set_window_text(self.status_lbl, tr(lang, key));
+        set_window_text(self.status_lbl, &text);
         redraw_window_all(self.hwnd, false);
     }
 
@@ -770,12 +787,8 @@ impl RemapDialog {
                     _ => {}
                 }
             }
-            Err(err) => {
-                let detail = format!(
-                    "{}\n{}",
-                    tr(lang, "This configuration cannot be saved. Your changes will be lost."),
-                    tr(lang, err.message())
-                );
+            // Why: on the status line, under it
+            Err(_) => {
                 let buttons = [tr(lang, "Discard and Close"), tr(lang, "Cancel")];
                 let choice = ask_choice(
                     self.hwnd,
@@ -783,7 +796,7 @@ impl RemapDialog {
                     dark,
                     "W10Wheel",
                     tr(lang, "Discard changes and close?"),
-                    &detail,
+                    tr(lang, "This configuration cannot be saved. Your changes will be lost."),
                     StockIcon::Warning,
                     &buttons,
                     1,

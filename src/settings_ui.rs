@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::{AccelPreset, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod};
 use w10wheel::locale::{
-    format_custom_table_status, format_non_exe_warning, format_tooltip, store_status_key, tr,
+    format_custom_table_status, format_non_exe_warning, format_tooltip, remap_paused_text, store_status_key,
+    tr,
 };
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE, list_profiles};
 use w10wheel::remap::{RemapState, RemapStore};
@@ -1549,8 +1550,7 @@ impl SettingsState {
             "A trigger released within this time locks scroll mode",
             "scrollLocktime",
         );
-        // Two lines: the pause of the remapping is long in Japanese
-        self.trigger_status_lbl = self.add_note(1, None, NoteKind::Warning, 192, 248, 400, 40);
+        self.trigger_status_lbl = self.add_note(1, None, NoteKind::Warning, 192, 248, 400, 22);
 
         // Page 2: Scroll
         self.cursor_change_chk = self.add_checkbox(
@@ -2270,18 +2270,18 @@ impl SettingsState {
             );
             // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
             // (as .NET: only as administrator, where it works)
-            let remap_paused = is_process_elevated()
-                && shared.remap.config().state(cfg.first_trigger) == RemapState::Paused;
-            set_window_text(
-                self.trigger_status_lbl,
-                if is_none_trigger && !kb_active {
-                    tr(lang, "Scrolling is disabled")
-                } else if remap_paused {
-                    tr(lang, "Remapping is paused: Left/Right button is assigned only to the scroll trigger")
-                } else {
-                    " "
-                },
-            );
+            let remap_paused = match shared.remap.config().state(cfg.first_trigger) {
+                RemapState::Paused(button) if is_process_elevated() => Some(button),
+                _ => None,
+            };
+            let trigger_status = if is_none_trigger && !kb_active {
+                tr(lang, "Scrolling is disabled").to_owned()
+            } else if let Some(button) = remap_paused {
+                remap_paused_text(lang, button)
+            } else {
+                " ".to_owned()
+            };
+            set_window_text(self.trigger_status_lbl, &trigger_status);
 
             // Page 2: Scroll
             let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;

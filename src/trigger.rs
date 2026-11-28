@@ -3846,7 +3846,7 @@ mod tests {
             ..Config::default()
         };
         engine.set_config(EngineConfig::from_config(&middle, &CustomTableState::default()), &mut host);
-        assert_eq!(engine.remap_state(), RemapState::Paused);
+        assert_eq!(engine.remap_state(), RemapState::Paused(MouseButton::Middle));
         let calls = host.take_calls();
         assert!(
             calls.contains(&HostCall::Up(MouseButton::Right, host.cursor, tags.encode(ResendKind::Release, MouseButton::Middle, 1))),

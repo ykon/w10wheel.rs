@@ -1,6 +1,6 @@
 use crate::config::{CustomTableError, CustomTableState, UiLanguage};
 use crate::properties::{ProfileNameError, StoreStatus};
-use crate::remap::RemapTarget;
+use crate::remap::{RemapError, RemapTarget};
 use crate::sender::MouseButton;
 
 pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
@@ -280,15 +280,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Apply" => "適用",
         "Apply and Close" => "適用して閉じる",
         "Discard and Close" => "破棄して閉じる",
-        "Left and Right buttons are not assigned" => "左ボタンと右ボタンが割り当てられていません",
-        "Left button is not assigned" => "左ボタンが割り当てられていません",
-        "Right button is not assigned" => "右ボタンが割り当てられていません",
-        "Left/Right button is assigned only to the scroll trigger" => {
-            "左/右ボタンがスクロールのトリガーにしか割り当てられていません"
-        }
-        "Remapping is paused: Left/Right button is assigned only to the scroll trigger" => {
-            "左/右ボタンがスクロールのトリガーにしか割り当てられていないため、リマップを停止しています"
-        }
         "Click Apply to save and activate changes" => "「適用」を押すと設定を保存して反映します",
         "The changes could not be saved to the remap file" => "リマップ設定ファイルに保存できませんでした",
         "The remap file could not be read: remapping is disabled" => {
@@ -339,6 +330,48 @@ pub fn remap_target_label(lang: UiLanguage, target: RemapTarget) -> &'static str
         RemapTarget::Button(MouseButton::X1) => tr(lang, "X1 (Back)"),
         RemapTarget::Button(MouseButton::X2) => tr(lang, "X2 (Forward)"),
         RemapTarget::Disabled => tr(lang, "Disable"),
+    }
+}
+
+/// Why the remap settings cannot be applied (the remap dialog). Short: a conflict says the same
+/// cannot be set, a button that does not exist says that Left and Right are needed.
+pub fn remap_error_text(lang: UiLanguage, err: RemapError) -> String {
+    let ja = lang != UiLanguage::En;
+    match err {
+        RemapError::LeftAndRightNotAssigned => if ja { "左/右ボタンが存在しません" } else { "No Left/Right button" }.to_owned(),
+        RemapError::LeftNotAssigned => if ja { "左ボタンが存在しません" } else { "No Left button" }.to_owned(),
+        RemapError::RightNotAssigned => if ja { "右ボタンが存在しません" } else { "No Right button" }.to_owned(),
+        RemapError::ConflictsWithTrigger(button) => {
+            let name = remap_conflict_button(lang, button);
+            if ja {
+                format!("{name}はトリガーと競合しています")
+            } else {
+                format!("{name} conflicts with the trigger")
+            }
+        }
+    }
+}
+
+/// The remapping paused by the trigger, whose button is the only one assigned to Left or Right
+/// (the remap dialog, the Trigger page)
+pub fn remap_paused_text(lang: UiLanguage, button: MouseButton) -> String {
+    let name = remap_conflict_button(lang, button);
+    if lang == UiLanguage::En {
+        format!("Remapping paused: {name} conflicts with the trigger")
+    } else {
+        format!("リマップ停止中: {name}はトリガーと競合しています")
+    }
+}
+
+/// The button of a trigger in the texts of the remap errors
+fn remap_conflict_button(lang: UiLanguage, button: MouseButton) -> &'static str {
+    let ja = lang != UiLanguage::En;
+    match button {
+        MouseButton::Left => if ja { "左ボタン" } else { "Left button" },
+        MouseButton::Right => if ja { "右ボタン" } else { "Right button" },
+        MouseButton::Middle => if ja { "中ボタン" } else { "Middle button" },
+        MouseButton::X1 => if ja { "X1ボタン" } else { "X1 button" },
+        MouseButton::X2 => if ja { "X2ボタン" } else { "X2 button" },
     }
 }
 
@@ -540,14 +573,18 @@ mod tests {
         assert_eq!(remap_button_label(UiLanguage::Ja, MouseButton::X2), "X2 ボタン");
         // The trigger is not translated as the target is
         assert_eq!(tr(UiLanguage::Ja, "Middle"), "Middle");
-        for err in [
-            crate::remap::RemapError::LeftAndRightNotAssigned,
-            crate::remap::RemapError::LeftNotAssigned,
-            crate::remap::RemapError::RightNotAssigned,
-            crate::remap::RemapError::OnlyOnScrollTrigger,
-        ] {
-            assert_ne!(tr(UiLanguage::Ja, err.message()), err.message());
-        }
+        assert_eq!(remap_error_text(UiLanguage::Ja, RemapError::LeftNotAssigned), "左ボタンが存在しません");
+        assert_eq!(remap_error_text(UiLanguage::Ja, RemapError::LeftAndRightNotAssigned), "左/右ボタンが存在しません");
+        assert_eq!(
+            remap_error_text(UiLanguage::Ja, RemapError::ConflictsWithTrigger(MouseButton::X1)),
+            "X1ボタンはトリガーと競合しています"
+        );
+        assert_eq!(
+            remap_error_text(UiLanguage::En, RemapError::ConflictsWithTrigger(MouseButton::Middle)),
+            "Middle button conflicts with the trigger"
+        );
+        assert_eq!(remap_paused_text(UiLanguage::Ja, MouseButton::X2), "リマップ停止中: X2ボタンはトリガーと競合しています");
+        assert_eq!(remap_paused_text(UiLanguage::En, MouseButton::X1), "Remapping paused: X1 button conflicts with the trigger");
     }
 
     #[test]

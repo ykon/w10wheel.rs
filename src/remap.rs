@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::Trigger;
+use crate::config::{Trigger, UiLanguage};
+use crate::locale::remap_error_text;
 use crate::properties::PropertiesFile;
 use crate::sender::MouseButton;
 
@@ -74,25 +75,15 @@ impl RemapTarget {
 }
 
 /// Why a mapping cannot be applied: no button would be Left or Right (both are needed to use
-/// Windows). The messages are the keys of their texts (locale).
+/// Windows). Their texts: locale::remap_error_text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemapError {
     LeftAndRightNotAssigned,
     LeftNotAssigned,
     RightNotAssigned,
-    /// Left or Right is assigned only to the button of the Middle, X1 or X2 trigger, which scrolls
-    OnlyOnScrollTrigger,
-}
-
-impl RemapError {
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::LeftAndRightNotAssigned => "Left and Right buttons are not assigned",
-            Self::LeftNotAssigned => "Left button is not assigned",
-            Self::RightNotAssigned => "Right button is not assigned",
-            Self::OnlyOnScrollTrigger => "Left/Right button is assigned only to the scroll trigger",
-        }
-    }
+    /// Left or Right is assigned only to this button, of the Middle, X1 or X2 trigger, which
+    /// scrolls
+    ConflictsWithTrigger(MouseButton),
 }
 
 /// Whether the mapping replaces the buttons, with a trigger (see RemapConfig::state)
@@ -101,9 +92,9 @@ pub enum RemapState {
     /// Not enabled, or nothing is replaced: the buttons pass as before remapping existed
     Off,
     Active,
-    /// The trigger's button is the only one assigned to Left or Right: off until the trigger is
-    /// changed back
-    Paused,
+    /// The trigger's button (this one) is the only one assigned to Left or Right: off until the
+    /// trigger is changed back
+    Paused(MouseButton),
 }
 
 /// The remap settings, normalized: a button assigned to itself is NoChange
@@ -163,10 +154,13 @@ impl RemapConfig {
     pub fn state(&self, trigger: Trigger) -> RemapState {
         if !self.has_mapping() {
             RemapState::Off
-        } else if self.check(consumed_button(trigger)).is_err() {
-            RemapState::Paused
         } else {
-            RemapState::Active
+            match self.check(consumed_button(trigger)) {
+                Ok(()) => RemapState::Active,
+                Err(RemapError::ConflictsWithTrigger(button)) => RemapState::Paused(button),
+                // Not valid anyway (as applied, it is)
+                Err(_) => RemapState::Off,
+            }
         }
     }
 
@@ -185,8 +179,10 @@ impl RemapConfig {
         }
         match (left, right) {
             (true, true) => Ok(()),
-            _ if consumed.is_some() && self.check(None).is_ok() => {
-                Err(RemapError::OnlyOnScrollTrigger)
+            _ if let Some(button) = consumed
+                && self.check(None).is_ok() =>
+            {
+                Err(RemapError::ConflictsWithTrigger(button))
             }
             (false, false) => Err(RemapError::LeftAndRightNotAssigned),
             (false, true) => Err(RemapError::LeftNotAssigned),
@@ -261,7 +257,9 @@ impl RemapFile {
         // Not with the trigger, which may be changed after: a conflict with it pauses the mapping
         let checked = RemapConfig::from_map(&map).and_then(|config| {
             if config.enabled {
-                config.check(None).map_err(|err| err.message().to_owned())?;
+                config
+                    .check(None)
+                    .map_err(|err| remap_error_text(UiLanguage::En, err))?;
             }
             Ok(config)
         });
@@ -455,8 +453,8 @@ mod tests {
         let c = config([NoChange, Button(Middle), Button(Right), NoChange, NoChange]);
         assert_eq!(c.validate(Trigger::RightDrag), Ok(()));
         assert_eq!(c.state(Trigger::RightDrag), RemapState::Active);
-        assert_eq!(c.validate(Trigger::Middle), Err(RemapError::OnlyOnScrollTrigger));
-        assert_eq!(c.state(Trigger::Middle), RemapState::Paused);
+        assert_eq!(c.validate(Trigger::Middle), Err(RemapError::ConflictsWithTrigger(Middle)));
+        assert_eq!(c.state(Trigger::Middle), RemapState::Paused(Middle));
         // Drag triggers and the others do not take the button
         for trigger in [Trigger::MiddleDrag, Trigger::Lr, Trigger::Left, Trigger::Right, Trigger::None] {
             assert_eq!(c.state(trigger), RemapState::Active, "{trigger:?}");
@@ -464,7 +462,7 @@ mod tests {
 
         // Left only on X1, X2 trigger
         let c = config([Button(X2), NoChange, NoChange, Button(Left), NoChange]);
-        assert_eq!(c.state(Trigger::X1), RemapState::Paused);
+        assert_eq!(c.state(Trigger::X1), RemapState::Paused(X1));
         assert_eq!(c.state(Trigger::X2), RemapState::Active);
 
         // Also on another button: not paused
@@ -561,7 +559,7 @@ mod tests {
         fs::write(&path, "enabled=True\nleft=Middle\n")?;
         assert_eq!(
             RemapFile::read(&path),
-            (RemapConfig::default(), Some(RemapLoadError::Invalid("Left button is not assigned".to_owned())))
+            (RemapConfig::default(), Some(RemapLoadError::Invalid("No Left button".to_owned())))
         );
 
         // Not enabled: kept as it is (it is checked when enabled in the dialog)
@@ -574,7 +572,7 @@ mod tests {
         fs::write(&path, "enabled=True\nright=Middle\nmiddle=Right\n")?;
         let (c, err) = RemapFile::read(&path);
         assert_eq!(err, None);
-        assert_eq!(c.state(Trigger::Middle), RemapState::Paused);
+        assert_eq!(c.state(Trigger::Middle), RemapState::Paused(Middle));
         Ok(())
     }
 
@@ -597,7 +595,7 @@ mod tests {
         let on_trigger = config([NoChange, Button(Middle), Button(Right), NoChange, NoChange]);
         assert!(matches!(
             store.apply(on_trigger, Trigger::Middle),
-            Err(RemapApplyError::Invalid(RemapError::OnlyOnScrollTrigger))
+            Err(RemapApplyError::Invalid(RemapError::ConflictsWithTrigger(Middle)))
         ));
         assert_eq!(fs::read_to_string(&path)?, "enabled=True\nleft=Bad\n");
 
