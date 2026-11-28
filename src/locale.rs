@@ -1,5 +1,7 @@
 use crate::config::{CustomTableError, CustomTableState, UiLanguage};
 use crate::properties::{ProfileNameError, StoreStatus};
+use crate::remap::RemapTarget;
+use crate::sender::MouseButton;
 
 pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
     if lang == UiLanguage::En {
@@ -260,12 +262,83 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "These files are not programs (.exe): they were not added" => {
             "次のファイルはプログラム (.exe) ではないため追加されませんでした"
         }
+        // Remap Settings (as .NET LocaleData; the targets Left, Right and Middle in
+        // remap_target_label: here they would also translate the Middle trigger)
+        "Remap Settings..." => "リマップ設定...",
+        "Remap Settings" => "リマップ設定",
+        "Available only as administrator" => "管理者として実行時のみ有効です",
+        "Enable button remapping" => "リマップを有効にする",
+        "Left Button" => "左ボタン",
+        "Right Button" => "右ボタン",
+        "Middle Button" => "中ボタン",
+        "X1 Button" => "X1 ボタン",
+        "X2 Button" => "X2 ボタン",
+        "X1 (Back)" => "X1 (戻る)",
+        "X2 (Forward)" => "X2 (進む)",
+        "Disable" => "無効",
+        "Clear" => "クリア",
+        "Apply" => "適用",
+        "Apply and Close" => "適用して閉じる",
+        "Discard and Close" => "破棄して閉じる",
+        "Left and Right buttons are not assigned" => "左ボタンと右ボタンが割り当てられていません",
+        "Left button is not assigned" => "左ボタンが割り当てられていません",
+        "Right button is not assigned" => "右ボタンが割り当てられていません",
+        "Left/Right button is assigned only to the scroll trigger" => {
+            "左/右ボタンがスクロールのトリガーにしか割り当てられていません"
+        }
+        "Remapping is paused: Left/Right button is assigned only to the scroll trigger" => {
+            "左/右ボタンがスクロールのトリガーにしか割り当てられていないため、リマップを停止しています"
+        }
+        "Click Apply to save and activate changes" => "「適用」を押すと設定を保存して反映します",
+        "The changes could not be saved to the remap file" => "リマップ設定ファイルに保存できませんでした",
+        "The remap file could not be read: remapping is disabled" => {
+            "リマップ設定ファイルを読み込めませんでした (リマップは無効です)"
+        }
+        "The remap file contains invalid settings: remapping is disabled" => {
+            "リマップ設定ファイルに不正な値があります (リマップは無効です)"
+        }
+        "Do you want to save your changes?" => "設定した内容を保存しますか？",
+        "Discard changes and close?" => "変更を破棄して閉じますか？",
+        "This configuration cannot be saved. Your changes will be lost." => {
+            "この設定は保存できないため、変更内容は失われます。"
+        }
+
         "Scrolling is disabled in these programs" => "登録したプログラムではスクロール機能が無効になります",
         "The programs (.exe) whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\n(UWP / Store apps are not supported)" => {
             "スクロール機能を無効にするプログラム (.exe) を登録します\nトリガー操作時にカーソル下にあるウィンドウで判定されます\n(UWP/ストアアプリは非対応)"
         }
 
         _ => key,
+    }
+}
+
+/// The name of a physical button in the remap dialog
+pub fn remap_button_label(lang: UiLanguage, button: MouseButton) -> &'static str {
+    tr(
+        lang,
+        match button {
+            MouseButton::Left => "Left Button",
+            MouseButton::Right => "Right Button",
+            MouseButton::Middle => "Middle Button",
+            MouseButton::X1 => "X1 Button",
+            MouseButton::X2 => "X2 Button",
+        },
+    )
+}
+
+/// A choice of the remap dialog, as .NET (Remap.targetLabel, Locale.convRemapTarget): NoChange
+/// empty, and the targets Left, Right and Middle in words of their own (the Middle trigger's name
+/// stays English)
+pub fn remap_target_label(lang: UiLanguage, target: RemapTarget) -> &'static str {
+    let ja = lang != UiLanguage::En;
+    match target {
+        RemapTarget::NoChange => "",
+        RemapTarget::Button(MouseButton::Left) => if ja { "左" } else { "Left" },
+        RemapTarget::Button(MouseButton::Right) => if ja { "右" } else { "Right" },
+        RemapTarget::Button(MouseButton::Middle) => if ja { "中" } else { "Middle" },
+        RemapTarget::Button(MouseButton::X1) => tr(lang, "X1 (Back)"),
+        RemapTarget::Button(MouseButton::X2) => tr(lang, "X2 (Forward)"),
+        RemapTarget::Disabled => tr(lang, "Disable"),
     }
 }
 
@@ -455,6 +528,26 @@ mod tests {
                 "Loaded: 3 steps (thresholds 1 ... 20, multipliers 1 ... 4)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn remap_labels_keep_the_trigger_names_english() {
+        assert_eq!(remap_target_label(UiLanguage::Ja, RemapTarget::Button(MouseButton::Middle)), "中");
+        assert_eq!(remap_target_label(UiLanguage::En, RemapTarget::Button(MouseButton::Middle)), "Middle");
+        assert_eq!(remap_target_label(UiLanguage::Ja, RemapTarget::Button(MouseButton::X1)), "X1 (戻る)");
+        assert_eq!(remap_target_label(UiLanguage::Ja, RemapTarget::NoChange), "");
+        assert_eq!(remap_target_label(UiLanguage::Ja, RemapTarget::Disabled), "無効");
+        assert_eq!(remap_button_label(UiLanguage::Ja, MouseButton::X2), "X2 ボタン");
+        // The trigger is not translated as the target is
+        assert_eq!(tr(UiLanguage::Ja, "Middle"), "Middle");
+        for err in [
+            crate::remap::RemapError::LeftAndRightNotAssigned,
+            crate::remap::RemapError::LeftNotAssigned,
+            crate::remap::RemapError::RightNotAssigned,
+            crate::remap::RemapError::OnlyOnScrollTrigger,
+        ] {
+            assert_ne!(tr(UiLanguage::Ja, err.message()), err.message());
+        }
     }
 
     #[test]
