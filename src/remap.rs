@@ -139,6 +139,13 @@ impl RemapConfig {
         self.targets
     }
 
+    /// The settings the buttons are replaced with: off unless W10Wheel runs as administrator, as
+    /// .NET (Remap.isActive). Not elevated, its downs and ups sent as other buttons could not reach
+    /// the windows of administrators, where its physical ones would still be suppressed.
+    pub fn effective(self, elevated: bool) -> Self {
+        if elevated { self } else { Self::default() }
+    }
+
     /// Enabled, and some button is replaced
     pub fn has_mapping(&self) -> bool {
         self.enabled && self.targets.iter().any(|&t| t != RemapTarget::NoChange)
@@ -267,6 +274,61 @@ impl RemapFile {
     /// A new file with all the keys (as .NET: comments and other keys are not kept)
     pub fn write(path: &Path, config: &RemapConfig) -> io::Result<()> {
         PropertiesFile::store_map(path, &config.to_map())
+    }
+}
+
+/// Why Apply did not apply the settings
+#[derive(Debug)]
+pub enum RemapApplyError {
+    /// Left or Right would not be assigned (with the trigger)
+    Invalid(RemapError),
+    /// The file could not be written: the settings applied before are kept
+    Store(io::Error),
+}
+
+/// The remap settings applied, and their file in the user directory (as .NET Remap.load and
+/// applyAndSave): read at startup only, written by Apply
+#[derive(Debug)]
+pub struct RemapStore {
+    /// None without a user directory: nothing can be saved
+    path: Option<PathBuf>,
+    config: RemapConfig,
+    load_error: Option<RemapLoadError>,
+}
+
+impl RemapStore {
+    pub fn load(dir: Option<&Path>) -> Self {
+        let path = dir.map(remap_path);
+        let (config, load_error) = path
+            .as_deref()
+            .map_or((RemapConfig::default(), None), RemapFile::read);
+        Self {
+            path,
+            config,
+            load_error,
+        }
+    }
+
+    pub fn config(&self) -> RemapConfig {
+        self.config
+    }
+
+    /// Why the file gave the default settings at startup, until settings are applied
+    pub fn load_error(&self) -> Option<&RemapLoadError> {
+        self.load_error.as_ref()
+    }
+
+    /// Validated with the trigger and saved, then applied (the dialog's Apply): kept as they were
+    /// if they cannot be
+    pub fn apply(&mut self, config: RemapConfig, trigger: Trigger) -> Result<(), RemapApplyError> {
+        config.validate(trigger).map_err(RemapApplyError::Invalid)?;
+        let path = self.path.as_deref().ok_or_else(|| {
+            RemapApplyError::Store(io::Error::new(io::ErrorKind::NotFound, "USERPROFILE"))
+        })?;
+        RemapFile::write(path, &config).map_err(RemapApplyError::Store)?;
+        self.config = config;
+        self.load_error = None;
+        Ok(())
     }
 }
 
@@ -514,6 +576,50 @@ mod tests {
         assert_eq!(err, None);
         assert_eq!(c.state(Trigger::Middle), RemapState::Paused);
         Ok(())
+    }
+
+    #[test]
+    fn the_store_applies_only_what_it_could_validate_and_save() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = remap_path(&dir.0);
+        fs::write(&path, "enabled=True\nleft=Bad\n")?;
+        let mut store = RemapStore::load(Some(&dir.0));
+        assert_eq!(store.config(), RemapConfig::default());
+        assert!(matches!(store.load_error(), Some(RemapLoadError::Invalid(_))));
+
+        // No Left: not saved nor applied
+        let bad = config([Button(Middle), NoChange, NoChange, NoChange, NoChange]);
+        assert!(matches!(
+            store.apply(bad, Trigger::RightDrag),
+            Err(RemapApplyError::Invalid(RemapError::LeftNotAssigned))
+        ));
+        // Right only on the button of the Middle trigger
+        let on_trigger = config([NoChange, Button(Middle), Button(Right), NoChange, NoChange]);
+        assert!(matches!(
+            store.apply(on_trigger, Trigger::Middle),
+            Err(RemapApplyError::Invalid(RemapError::OnlyOnScrollTrigger))
+        ));
+        assert_eq!(fs::read_to_string(&path)?, "enabled=True\nleft=Bad\n");
+
+        store.apply(on_trigger, Trigger::RightDrag).unwrap();
+        assert_eq!(store.config(), on_trigger);
+        assert_eq!(store.load_error(), None);
+        assert_eq!(RemapStore::load(Some(&dir.0)).config(), on_trigger);
+
+        // Cannot be written (a directory in its place): kept as it was
+        fs::remove_file(&path)?;
+        fs::create_dir(&path)?;
+        assert!(matches!(store.apply(RemapConfig::default(), Trigger::RightDrag), Err(RemapApplyError::Store(_))));
+        assert_eq!(store.config(), on_trigger);
+        Ok(())
+    }
+
+    #[test]
+    fn the_store_without_a_user_directory_cannot_save() {
+        let mut store = RemapStore::load(None);
+        assert_eq!(store.config(), RemapConfig::default());
+        assert_eq!(store.load_error(), None);
+        assert!(matches!(store.apply(RemapConfig::default(), Trigger::RightDrag), Err(RemapApplyError::Store(_))));
     }
 
     #[test]

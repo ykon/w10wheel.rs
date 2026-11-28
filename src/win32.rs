@@ -15,6 +15,7 @@ use crate::cli::build_restart_admin_args;
 use crate::config::{ProcessPriority, UiLanguage};
 use crate::exclusions::ExclusionMatcher;
 use crate::ipc;
+use crate::remap::RemapConfig;
 use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
@@ -100,6 +101,8 @@ pub(crate) enum Command {
     /// The input was not seen (a lock, an unlock, a suspend or a resume): the triggers are reset
     InputLost,
     WatchScroll(usize),
+    /// The remap settings applied (at startup, or Apply in the remap dialog)
+    Remap(RemapConfig),
 }
 
 pub(crate) enum LoopEvent {

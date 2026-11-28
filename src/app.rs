@@ -11,6 +11,7 @@ use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, parse_args};
 use w10wheel::config::UiLanguage;
 use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
+use w10wheel::remap::RemapStore;
 use w10wheel::wm_app::TRAY_CALLBACK_MESSAGE;
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, IPC_COMMAND_MESSAGE, InputEngine,
@@ -293,6 +294,8 @@ fn run(options: LaunchOptions) -> ExitCode {
         }
     };
 
+    // At startup only (not by Reload), as .NET: shared by all the properties
+    let remap = RemapStore::load(store.dir());
     let shared = Rc::new(RefCell::new(AppShared {
         store,
         control: engine.control(),
@@ -300,7 +303,9 @@ fn run(options: LaunchOptions) -> ExitCode {
         tray_host: null_mut(),
         restarting_admin: false,
         admin_error: Arc::new(Mutex::new(None)),
+        remap,
     }));
+    shared.borrow().push_remap();
 
     let tray_class_icon = create_app_icon(system_icon_size(96, false));
     let raw_class_icon = tray_class_icon

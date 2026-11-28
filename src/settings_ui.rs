@@ -8,6 +8,7 @@ use w10wheel::locale::{
     format_custom_table_status, format_non_exe_warning, format_tooltip, store_status_key, tr,
 };
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE, list_profiles};
+use w10wheel::remap::RemapStore;
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, is_process_elevated, restart_as_admin,
     set_process_priority,
@@ -306,9 +307,19 @@ pub(crate) struct AppShared {
     pub tray_host: Handle,
     pub restarting_admin: bool,
     pub admin_error: Arc<Mutex<Option<String>>>,
+    /// Shared by all the properties: not loaded again with them
+    pub remap: RemapStore,
 }
 
 impl AppShared {
+    /// The remap settings applied to the triggers (at startup, and by Apply in the remap
+    /// dialog): off unless W10Wheel runs as administrator
+    pub fn push_remap(&self) {
+        let _ = self
+            .control
+            .set_remap(self.remap.config().effective(is_process_elevated()));
+    }
+
     /// The properties loaded (Reload, switching, deleting or resetting them): the process
     /// priority set, and the triggers given the settings (the keyboard hook installed again, a
     /// scroll ended: EngineControl::load_config)
