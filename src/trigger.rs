@@ -1170,11 +1170,10 @@ impl TriggerEngine {
 
     /// The LR trigger wait has timed out by the time of this button event (later than pollTimeout
     /// after the waiting down): handled as its timeout, before the event. Not for a move (see
-    /// handle_mouse_move). WM_TIMER is only made when the
-    /// queue of the thread has nothing else (the hook events come first), so it can come late: a
-    /// second down 80 ms after the first would still start scroll mode with a pollTimeout of 50 ms.
-    /// The .NET version waits on a thread of its own with the timeout, so an event after it is
-    /// not offered to the wait either (EventWaiter).
+    /// handle_mouse_move). WM_TIMER is only made when the queue of the thread has nothing else (the
+    /// hook events come first), so it can come late: a second down 80 ms after the first would
+    /// still start scroll mode with a pollTimeout of 50 ms. The .NET version does the same
+    /// (EventWaiter.expireIfDue).
     fn expire_lr_wait_if_due(&mut self, time: u32, host: &mut impl TriggerHost) {
         if let Some(wait) = self.lr_wait {
             let elapsed = time.wrapping_sub(wait.time) as i32;
