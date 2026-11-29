@@ -425,7 +425,9 @@ fn run(options: LaunchOptions) -> ExitCode {
     });
 
     let _ = engine.control().watch_scroll(0);
-    let _ = shared.borrow_mut().store.store();
+    // The settings are not stored: the settings dialog stores each change at once (a number
+    // 300 ms after its last change), and one that could not be stored then would mostly fail
+    // again, as .NET does
     let _ = engine.shutdown();
     drop(instance_lock);
     ExitCode::SUCCESS
@@ -811,15 +813,12 @@ fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
     // Received in a nested message loop (a dialog of the settings, the file dialog, the tray menu,
     // About): the window procedure that started it uses its state when it returns, so the settings
     // window (and its state) cannot be destroyed now. The loops are ended, and the exit retried
-    // once they have all returned (EXIT_RETRY_TIMER). The settings are stored and the cursor
-    // restored at once: at the end of the session (WM_ENDSESSION) the process may end before.
+    // once they have all returned (EXIT_RETRY_TIMER). The cursor is restored at once: at the end
+    // of the session (WM_ENDSESSION) the process may end before.
     if is_modal_active() {
         if !state.exit_deferred {
             state.exit_deferred = true;
             end_modals();
-            if let Ok(mut shared) = state.shared.try_borrow_mut() {
-                let _ = shared.store.store();
-            }
             let _ = state.cursor.restore();
             set_timer(hwnd, EXIT_RETRY_TIMER, EXIT_RETRY_MS);
         }
@@ -829,8 +828,6 @@ fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
     state.shutting_down = true;
     cleanup_tray_resources(hwnd, state);
     if let Some(ref mut settings) = state.settings {
-        settings.commit_pending();
-        let _ = state.shared.borrow_mut().store.store();
         settings.destroy();
     }
     state.settings = None;

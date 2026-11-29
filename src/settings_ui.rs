@@ -605,10 +605,6 @@ impl SettingsWindow {
         set_foreground(self.hwnd);
     }
 
-    pub fn commit_pending(&mut self) {
-        self.state.commit_all_numbers();
-    }
-
     /// Shows the settings again, nothing having been loaded (e.g. the keyboard trigger turned off
     /// because its hook could not be installed): the lists of the properties and of the excluded
     /// programs are not read again, and a number being typed is kept (it is stored as it would
