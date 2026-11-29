@@ -7,11 +7,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, parse_args};
+use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
 use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
-use w10wheel::wm_app::TRAY_CALLBACK_MESSAGE;
+use w10wheel::remap::RemapStore;
+use w10wheel::wm_app::{DIALOG_STATE_MESSAGE, TRAY_CALLBACK_MESSAGE};
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, IPC_COMMAND_MESSAGE, InputEngine,
     KEYBOARD_HOOK_FAILED_MESSAGE, KEYBOARD_HOOK_FAILED_ON_LOAD,
@@ -23,8 +24,10 @@ use winsafe::{self as w, co, msg};
 use crate::cursor::{RESTORE_TIMER, ScrollCursor};
 use crate::dialogs::{ask_restart_as_admin, show_about, show_error_dialog};
 use crate::icons::{IconHandle, create_app_icon, create_tray_icon, system_icon_size};
+use crate::remap_ui::RemapWindow;
 use crate::settings_ui::{
     ADMIN_RESTART_MESSAGE, ADMIN_RESTART_STARTED, AppShared, SettingsWindow, TRAY_SYNC_MESSAGE,
+    admin_restart_origin,
 };
 use crate::theme::{
     THEME_CHANGED_MESSAGE, ThemeWatcher, flush_menu_themes, init_uxtheme_dark_mode,
@@ -73,6 +76,7 @@ const OPEN_SETTINGS: u16 = 100;
 const TOGGLE_PAUSE: u16 = 101;
 const ABOUT: u16 = 102;
 const EXIT: u16 = 103;
+const OPEN_REMAP_SETTINGS: u16 = 104;
 
 const MF_BYCOMMAND: u32 = 0x0000_0000;
 const MF_CHECKED: u32 = 0x0000_0008;
@@ -98,7 +102,7 @@ unsafe extern "system" {
 
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn IsWindowVisible(hwnd: Handle) -> i32;
+    fn GetActiveWindow() -> Handle;
     fn SetMenuDefaultItem(hmenu: *mut c_void, item: u32, by_pos: u32) -> i32;
     fn CheckMenuItem(hmenu: *mut c_void, id_check_item: u32, check: u32) -> u32;
     fn LoadIconW(hinstance: Handle, name: usize) -> Handle;
@@ -117,6 +121,7 @@ struct TrayHostState {
     control: EngineControl,
     cursor: ScrollCursor,
     settings: Option<SettingsWindow>,
+    remap: Option<RemapWindow>,
     theme_watcher: Option<ThemeWatcher>,
     tray_icon: Option<IconHandle>,
     taskbar_created_msg: u32,
@@ -253,7 +258,7 @@ fn run(options: LaunchOptions) -> ExitCode {
         if restart {
             let selected = store.selected_profile().to_owned();
             let profile_arg = (selected != DEFAULT_PROFILE).then_some(selected.as_str());
-            match restart_as_admin(profile_arg, false) {
+            match restart_as_admin(profile_arg, OpenDialog::None) {
                 AdminStartResult::Started => {
                     drop(instance_lock);
                     return ExitCode::SUCCESS;
@@ -293,6 +298,8 @@ fn run(options: LaunchOptions) -> ExitCode {
         }
     };
 
+    // At startup only (not by Reload), as .NET: shared by all the properties
+    let remap = RemapStore::load(store.dir());
     let shared = Rc::new(RefCell::new(AppShared {
         store,
         control: engine.control(),
@@ -300,7 +307,9 @@ fn run(options: LaunchOptions) -> ExitCode {
         tray_host: null_mut(),
         restarting_admin: false,
         admin_error: Arc::new(Mutex::new(None)),
+        remap,
     }));
+    shared.borrow().push_remap();
 
     let tray_class_icon = create_app_icon(system_icon_size(96, false));
     let raw_class_icon = tray_class_icon
@@ -340,12 +349,16 @@ fn run(options: LaunchOptions) -> ExitCode {
         }
     };
     let settings_hwnd = settings.hwnd();
+    // Not fatal: the menu item does nothing without it
+    let remap = RemapWindow::create(Rc::clone(&shared));
+    let remap_hwnd = remap.as_ref().map_or(null_mut(), RemapWindow::hwnd);
 
     let mut host_state = Box::new(TrayHostState {
         shared: Rc::clone(&shared),
         control: engine.control(),
         cursor: ScrollCursor::default(),
         settings: Some(settings),
+        remap,
         theme_watcher: ThemeWatcher::start(tray_host),
         tray_icon: None,
         taskbar_created_msg,
@@ -364,6 +377,9 @@ fn run(options: LaunchOptions) -> ExitCode {
         if let Some(mut s) = host_state.settings.take() {
             s.destroy();
         }
+        if let Some(mut r) = host_state.remap.take() {
+            r.destroy();
+        }
         destroy_window(tray_host);
         let _ = engine.shutdown();
         drop(instance_lock);
@@ -381,20 +397,28 @@ fn run(options: LaunchOptions) -> ExitCode {
     let _ = engine.control().watch_scroll(tray_host as usize);
     register_resume_notifications(tray_host, &mut host_state);
 
-    if options.open_settings
-        && let Some(ref mut s) = host_state.settings
-    {
-        s.show();
+    // Restarted as administrator from a dialog: it is opened again
+    match options.open {
+        OpenDialog::Settings => {
+            if let Some(ref mut s) = host_state.settings {
+                s.show();
+            }
+        }
+        OpenDialog::Remap => {
+            if let Some(ref mut r) = host_state.remap {
+                r.show();
+            }
+        }
+        OpenDialog::None => {}
     }
 
     set_user_data(tray_host, Box::into_raw(host_state));
 
+    // The keys of the dialog (Tab, Esc...) to the one active
     let _exit_code = run_main_message_loop(|| {
-        if !settings_hwnd.is_null()
-            && is_window(settings_hwnd)
-            && unsafe { IsWindowVisible(settings_hwnd) != 0 }
-        {
-            settings_hwnd
+        let active = unsafe { GetActiveWindow() };
+        if !active.is_null() && (active == settings_hwnd || active == remap_hwnd) && is_window(active) {
+            active
         } else {
             null_mut()
         }
@@ -498,19 +522,39 @@ unsafe extern "system" fn tray_wnd_proc(
             if let Some(ref mut settings) = state.settings {
                 settings.apply_theme(dark);
             }
+            if let Some(ref mut remap) = state.remap {
+                remap.apply_theme(dark);
+            }
             let _ = sync_tray(hwnd, state);
             return 0;
         }
         ADMIN_RESTART_MESSAGE => {
             if wparam == ADMIN_RESTART_STARTED {
                 shutdown_host(hwnd, state);
-            } else if let Some(ref mut settings) = state.settings {
-                settings.on_admin_restart_result(wparam);
+            } else {
+                // Both dialogs have the button; the one that started it says why it failed
+                state.shared.borrow_mut().restarting_admin = false;
+                let origin = admin_restart_origin(lparam);
+                if let Some(ref mut settings) = state.settings {
+                    settings.on_admin_restart_result(wparam, origin);
+                }
+                if let Some(ref mut remap) = state.remap {
+                    remap.on_admin_restart_result(wparam, origin);
+                }
             }
             return 0;
         }
         TRAY_SYNC_MESSAGE => {
-            let _ = sync_tray(hwnd, state);
+            on_settings_changed(hwnd, state);
+            return 0;
+        }
+        DIALOG_STATE_MESSAGE => {
+            if let Some(ref mut settings) = state.settings {
+                settings.refresh_values();
+            }
+            if let Some(ref mut remap) = state.remap {
+                remap.refresh_state();
+            }
             return 0;
         }
         WM_ENDSESSION => {
@@ -562,6 +606,11 @@ fn handle_tray_callback(hwnd: Handle, state: &mut TrayHostState, lparam: isize) 
                         settings.show();
                     }
                 }
+                Ok(Some(OPEN_REMAP_SETTINGS)) => {
+                    if let Some(ref mut remap) = state.remap {
+                        remap.show();
+                    }
+                }
                 Ok(Some(TOGGLE_PAUSE)) => {
                     set_paused(hwnd, state, !state.paused);
                 }
@@ -597,7 +646,7 @@ fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
             if let Some(ref mut settings) = state.settings {
                 settings.on_reload_ipc();
             }
-            let _ = sync_tray(hwnd, state);
+            on_settings_changed(hwnd, state);
         }
         IpcCommand::SendInitState => init_state(hwnd, state),
     }
@@ -785,6 +834,10 @@ fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
         settings.destroy();
     }
     state.settings = None;
+    if let Some(ref mut remap) = state.remap {
+        remap.destroy();
+    }
+    state.remap = None;
     destroy_window(hwnd);
 }
 
@@ -797,6 +850,15 @@ fn tray_data(hwnd: &w::HWND) -> w::NOTIFYICONDATA {
 
 fn delete_tray_icon(hwnd: &w::HWND) {
     let _ = w::Shell_NotifyIcon(co::NIM::DELETE, &tray_data(hwnd));
+}
+
+/// A setting changed (in the settings dialog, or by --sendReloadProp): the tray, and the remap
+/// dialog's texts and state (the language, the trigger)
+fn on_settings_changed(hwnd: Handle, state: &mut TrayHostState) {
+    let _ = sync_tray(hwnd, state);
+    if let Some(ref mut remap) = state.remap {
+        remap.refresh();
+    }
 }
 
 fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> w::AnyResult<()> {
@@ -863,6 +925,10 @@ fn tray_menu(hwnd: Handle, lang: UiLanguage, paused: bool) -> w::AnyResult<Optio
         w::MenuItem::Entry {
             cmd_id: OPEN_SETTINGS,
             text: tr(lang, "Settings..."),
+        },
+        w::MenuItem::Entry {
+            cmd_id: OPEN_REMAP_SETTINGS,
+            text: tr(lang, "Remap Settings..."),
         },
         w::MenuItem::Entry {
             cmd_id: TOGGLE_PAUSE,

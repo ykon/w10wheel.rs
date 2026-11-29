@@ -7,6 +7,7 @@ pub mod exclusions;
 pub mod ipc;
 pub mod locale;
 pub mod properties;
+pub mod remap;
 pub mod scroll;
 pub mod sender;
 pub mod trigger;
@@ -233,6 +234,7 @@ impl HookApp {
                         }
                         Command::ReinstallHooks => self.reinstall_hooks(hooks),
                         Command::InputLost => self.engine.on_input_lost(&mut self.host),
+                        Command::Remap(remap) => self.engine.set_remap(remap, &mut self.host),
                         Command::Stop => win32::quit(),
                         Command::WatchScroll(window) => {
                             self.host.scroll_window = window;
@@ -490,6 +492,12 @@ impl EngineControl {
 
     pub fn watch_scroll(&self, window: usize) -> io::Result<()> {
         self.send(Command::WatchScroll(window))
+    }
+
+    /// The remap settings applied: the presses held as other buttons are released. The caller
+    /// passes them off unless W10Wheel runs as administrator (RemapConfig::effective).
+    pub fn set_remap(&self, remap: remap::RemapConfig) -> io::Result<()> {
+        self.send(Command::Remap(remap))
     }
 }
 

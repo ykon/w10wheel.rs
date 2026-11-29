@@ -6,11 +6,32 @@ pub enum IpcCommand {
     SendInitState,
 }
 
+/// The dialog opened again once running, after a restart as administrator from it
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenDialog {
+    #[default]
+    None,
+    /// --openSettings
+    Settings,
+    /// --openRemapSettings (as .NET, Ctx.OPEN_REMAP_ARG)
+    Remap,
+}
+
+impl OpenDialog {
+    const fn arg(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Settings => Some("--openSettings"),
+            Self::Remap => Some("--openRemapSettings"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
     pub profile: Option<String>,
     pub wait_for_lock: bool,
-    pub open_settings: bool,
+    pub open: OpenDialog,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,29 +71,31 @@ where
         "--sendInitState" => CliAction::Command(IpcCommand::SendInitState),
         "--restartAdmin" => {
             let rest = &args[1..];
-            let (open_settings, remaining) = match rest.first().map(String::as_str) {
-                Some("--openSettings") => (true, &rest[1..]),
-                _ => (false, rest),
+            let (open, remaining) = match rest.first().map(String::as_str) {
+                Some("--openSettings") => (OpenDialog::Settings, &rest[1..]),
+                Some("--openRemapSettings") => (OpenDialog::Remap, &rest[1..]),
+                _ => (OpenDialog::None, rest),
             };
             CliAction::Run(LaunchOptions {
                 profile: remaining.first().cloned(),
                 wait_for_lock: true,
-                open_settings,
+                open,
             })
         }
         arg if arg.starts_with("--") => CliAction::UnknownCommand(first.clone()),
         _ => CliAction::Run(LaunchOptions {
             profile: Some(first.clone()),
             wait_for_lock: false,
-            open_settings: false,
+            open: OpenDialog::None,
         }),
     }
 }
 
-pub fn build_restart_admin_args(profile: Option<&str>, open_settings: bool) -> String {
+pub fn build_restart_admin_args(profile: Option<&str>, open: OpenDialog) -> String {
     let mut args = String::from("--restartAdmin");
-    if open_settings {
-        args.push_str(" --openSettings");
+    if let Some(arg) = open.arg() {
+        args.push(' ');
+        args.push_str(arg);
     }
     if let Some(name) = profile
         && !name.is_empty()
@@ -135,7 +158,7 @@ mod tests {
             CliAction::Run(LaunchOptions {
                 profile: Some("Gaming".into()),
                 wait_for_lock: false,
-                open_settings: false,
+                open: OpenDialog::None,
             })
         );
         assert_eq!(
@@ -143,7 +166,7 @@ mod tests {
             CliAction::Run(LaunchOptions {
                 profile: None,
                 wait_for_lock: true,
-                open_settings: false,
+                open: OpenDialog::None,
             })
         );
         assert_eq!(
@@ -151,7 +174,7 @@ mod tests {
             CliAction::Run(LaunchOptions {
                 profile: None,
                 wait_for_lock: true,
-                open_settings: true,
+                open: OpenDialog::Settings,
             })
         );
         assert_eq!(
@@ -159,29 +182,41 @@ mod tests {
             CliAction::Run(LaunchOptions {
                 profile: Some("Work".into()),
                 wait_for_lock: true,
-                open_settings: true,
+                open: OpenDialog::Settings,
+            })
+        );
+        assert_eq!(
+            parse_args(["--restartAdmin", "--openRemapSettings", "Work"]),
+            CliAction::Run(LaunchOptions {
+                profile: Some("Work".into()),
+                wait_for_lock: true,
+                open: OpenDialog::Remap,
             })
         );
     }
 
     #[test]
     fn builds_restart_admin_arguments_preserving_profile_and_open_settings() {
-        assert_eq!(build_restart_admin_args(None, false), "--restartAdmin");
+        assert_eq!(build_restart_admin_args(None, OpenDialog::None), "--restartAdmin");
         assert_eq!(
-            build_restart_admin_args(Some("Default"), false),
+            build_restart_admin_args(Some("Default"), OpenDialog::None),
             "--restartAdmin"
         );
         assert_eq!(
-            build_restart_admin_args(Some(""), true),
+            build_restart_admin_args(Some(""), OpenDialog::Settings),
             "--restartAdmin --openSettings"
         );
         assert_eq!(
-            build_restart_admin_args(Some("Gaming"), false),
+            build_restart_admin_args(Some("Gaming"), OpenDialog::None),
             "--restartAdmin \"Gaming\""
         );
         assert_eq!(
-            build_restart_admin_args(Some("My Profile"), true),
+            build_restart_admin_args(Some("My Profile"), OpenDialog::Settings),
             "--restartAdmin --openSettings \"My Profile\""
+        );
+        assert_eq!(
+            build_restart_admin_args(Some("Work"), OpenDialog::Remap),
+            "--restartAdmin --openRemapSettings \"Work\""
         );
     }
 }

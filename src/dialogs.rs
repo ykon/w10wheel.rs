@@ -71,8 +71,9 @@ struct ModalState {
     lang: UiLanguage,
     profile_result: Option<String>,
 
-    // Confirm / Message
-    confirmed: bool,
+    // Message: the button chosen (None: Esc or the close box), and the one Enter chooses
+    choice: Option<usize>,
+    default_choice: usize,
 }
 
 impl ModalState {
@@ -96,7 +97,8 @@ impl ModalState {
             profile_ok_btn: null_mut(),
             lang,
             profile_result: None,
-            confirmed: false,
+            choice: None,
+            default_choice: 0,
         }
     }
 }
@@ -241,13 +243,18 @@ unsafe extern "system" fn modal_wnd_proc(
                 }
                 DialogKind::Message => {
                     if code == BN_CLICKED {
-                        if id == 101 || id == idok as u16 {
-                            state.confirmed = true;
+                        if id == idok as u16 {
+                            state.choice = Some(state.default_choice);
                             state.done.set(true);
                             return 0;
                         }
-                        if id == 102 || id == idcancel as u16 {
-                            state.confirmed = false;
+                        if id == idcancel as u16 {
+                            state.choice = None;
+                            state.done.set(true);
+                            return 0;
+                        }
+                        if id >= MESSAGE_BUTTON_ID {
+                            state.choice = Some(usize::from(id - MESSAGE_BUTTON_ID));
                             state.done.set(true);
                             return 0;
                         }
@@ -758,16 +765,10 @@ pub(crate) fn confirm_warning(
     detail: &str,
     action_text: &str,
 ) -> bool {
-    show_message_dialog_inner(
-        owner,
-        lang,
-        dark,
-        title,
-        heading,
-        detail,
-        StockIcon::Warning,
-        Some((action_text, tr(lang, "Cancel"))),
-    )
+    // Cancel is the default on these confirmations (of what may lose something)
+    let buttons = [action_text, tr(lang, "Cancel")];
+    let choice = ask_choice(owner, lang, dark, title, heading, detail, StockIcon::Warning, &buttons, 1);
+    choice == Some(0)
 }
 
 pub(crate) fn show_warning_dialog(
@@ -778,16 +779,8 @@ pub(crate) fn show_warning_dialog(
     heading: &str,
     detail: &str,
 ) {
-    let _ = show_message_dialog_inner(
-        owner,
-        lang,
-        dark,
-        title,
-        heading,
-        detail,
-        StockIcon::Warning,
-        None,
-    );
+    let ok = [tr(lang, "OK")];
+    let _ = ask_choice(owner, lang, dark, title, heading, detail, StockIcon::Warning, &ok, 0);
 }
 
 pub(crate) fn show_error_dialog(
@@ -798,10 +791,17 @@ pub(crate) fn show_error_dialog(
     heading: &str,
     detail: &str,
 ) {
-    let _ = show_message_dialog_inner(owner, lang, dark, title, heading, detail, StockIcon::Error, None);
+    let ok = [tr(lang, "OK")];
+    let _ = ask_choice(owner, lang, dark, title, heading, detail, StockIcon::Error, &ok, 0);
 }
 
-fn show_message_dialog_inner(
+/// The id of the first button of a message (the others follow)
+const MESSAGE_BUTTON_ID: u16 = 101;
+
+/// A message with its buttons, in their order on the right, as the .NET version's task dialogs:
+/// the index of the one chosen, None for Esc or the close box. `default`: the one with the focus
+/// (and Enter).
+pub(crate) fn ask_choice(
     owner: Handle,
     lang: UiLanguage,
     dark: bool,
@@ -809,12 +809,12 @@ fn show_message_dialog_inner(
     heading: &str,
     detail: &str,
     icon: StockIcon,
-    confirm_buttons: Option<(&str, &str)>,
-) -> bool {
+    buttons: &[&str],
+    default: usize,
+) -> Option<usize> {
     let mut state = Box::new(ModalState::new(DialogKind::Message, dark, lang));
-    let Some((hwnd, dpi)) = spawn_modal_shell(owner, title, 380, 140, &mut state) else {
-        return false;
-    };
+    state.default_choice = default;
+    let (hwnd, dpi) = spawn_modal_shell(owner, title, 380, 140, &mut state)?;
 
     let normal = create_ui_font(dpi, UiFontKind::Normal);
     let bold = create_ui_font(dpi, UiFontKind::Bold);
@@ -827,19 +827,13 @@ fn show_message_dialog_inner(
     let btn_gap = scale(8, dpi);
     let btn_h = scale(26, dpi);
 
-    let (btn_w1, btn_w2, min_btn_col) = match confirm_buttons {
-        Some((action_txt, cancel_txt)) => {
-            let w1 = (measure_text_width(hwnd, nf, action_txt) + scale(22, dpi)).max(scale(74, dpi));
-            let w2 = (measure_text_width(hwnd, nf, cancel_txt) + scale(22, dpi)).max(scale(74, dpi));
-            let w = w1.max(w2);
-            (w, w, w * 2 + btn_gap)
-        }
-        None => {
-            let w = (measure_text_width(hwnd, nf, tr(lang, "OK")) + scale(24, dpi))
-                .max(scale(74, dpi));
-            (w, 0, w)
-        }
-    };
+    // All as wide as the widest
+    let btn_w = buttons
+        .iter()
+        .map(|text| measure_text_width(hwnd, nf, text) + scale(22, dpi))
+        .fold(scale(74, dpi), i32::max);
+    let count = i32::try_from(buttons.len()).unwrap_or(1);
+    let min_btn_col = btn_w * count + btn_gap * (count - 1).max(0);
 
     let head_max_w = measure_text_width(hwnd, bf, heading);
     let detail_max_w = detail
@@ -880,50 +874,16 @@ fn show_message_dialog_inner(
         add_label_px(hwnd, detail, text_x, detail_y, col_w, detail_h, nf, 0, 0);
     }
 
-    let (idok, idcancel) = dialog_ids();
-    let focus_btn = match confirm_buttons {
-        Some((action_txt, cancel_txt)) => {
-            let cancel_x = text_x + col_w - btn_w2;
-            let action_x = cancel_x - btn_gap - btn_w1;
-            add_button_px(
-                hwnd,
-                action_txt,
-                action_x,
-                btn_y,
-                btn_w1,
-                btn_h,
-                nf,
-                101,
-                false,
-                dark,
-            );
-            // Default Cancel button on destructive confirmations
-            add_button_px(
-                hwnd,
-                cancel_txt,
-                cancel_x,
-                btn_y,
-                btn_w2,
-                btn_h,
-                nf,
-                idcancel as usize,
-                true,
-                dark,
-            )
+    let mut focus_btn = null_mut();
+    let mut x = text_x + col_w - min_btn_col;
+    for (i, text) in buttons.iter().enumerate() {
+        let id = usize::from(MESSAGE_BUTTON_ID) + i;
+        let btn = add_button_px(hwnd, text, x, btn_y, btn_w, btn_h, nf, id, i == default, dark);
+        if i == default {
+            focus_btn = btn;
         }
-        None => add_button_px(
-            hwnd,
-            tr(lang, "OK"),
-            text_x + col_w - btn_w1,
-            btn_y,
-            btn_w1,
-            btn_h,
-            nf,
-            idok as usize,
-            true,
-            dark,
-        ),
-    };
+        x += btn_w + btn_gap;
+    }
 
     if let Some(f) = normal {
         state._fonts.push(f);
@@ -934,7 +894,7 @@ fn show_message_dialog_inner(
 
     set_focus(focus_btn);
     run_modal_loop(hwnd, owner, &state.done);
-    state.confirmed
+    state.choice
 }
 
 /// An icon of the shell (info, warning...) as the icons of the dialogs of the .NET version, made at

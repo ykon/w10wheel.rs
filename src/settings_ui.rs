@@ -3,11 +3,14 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use w10wheel::cli::OpenDialog;
 use w10wheel::config::{AccelPreset, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod};
 use w10wheel::locale::{
-    format_custom_table_status, format_non_exe_warning, format_tooltip, store_status_key, tr,
+    format_custom_table_status, format_non_exe_warning, format_tooltip, remap_paused_text, store_status_key,
+    tr,
 };
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE, list_profiles};
+use w10wheel::remap::{RemapState, RemapStore};
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, is_process_elevated, restart_as_admin,
     set_process_priority,
@@ -41,7 +44,7 @@ use crate::ui_win32::{
     set_user_data, set_window_icon, set_window_text, show_window, to_wide, user_data,
 };
 
-pub(crate) use w10wheel::wm_app::{ADMIN_RESTART_MESSAGE, TRAY_SYNC_MESSAGE};
+pub(crate) use w10wheel::wm_app::{ADMIN_RESTART_MESSAGE, DIALOG_STATE_MESSAGE, TRAY_SYNC_MESSAGE};
 pub(crate) const ADMIN_RESTART_STARTED: usize = 0;
 pub(crate) const ADMIN_RESTART_CANCELED: usize = 1;
 pub(crate) const ADMIN_RESTART_FAILED: usize = 2;
@@ -306,9 +309,19 @@ pub(crate) struct AppShared {
     pub tray_host: Handle,
     pub restarting_admin: bool,
     pub admin_error: Arc<Mutex<Option<String>>>,
+    /// Shared by all the properties: not loaded again with them
+    pub remap: RemapStore,
 }
 
 impl AppShared {
+    /// The remap settings applied to the triggers (at startup, and by Apply in the remap
+    /// dialog): off unless W10Wheel runs as administrator
+    pub fn push_remap(&self) {
+        let _ = self
+            .control
+            .set_remap(self.remap.config().effective(is_process_elevated()));
+    }
+
     /// The properties loaded (Reload, switching, deleting or resetting them): the process
     /// priority set, and the triggers given the settings (the keyboard hook installed again, a
     /// scroll ended: EngineControl::load_config)
@@ -624,11 +637,13 @@ impl SettingsWindow {
         self.state.refresh_all();
     }
 
-    pub fn on_admin_restart_result(&mut self, wparam: usize) {
+    /// The restart as administrator did not start: the button enabled again, and why it failed
+    /// said if it was started here (`origin`)
+    pub fn on_admin_restart_result(&mut self, wparam: usize, origin: OpenDialog) {
         self.shared.borrow_mut().restarting_admin = false;
         // Nothing loaded: only the button enabled again
         self.state.refresh_values();
-        if wparam == ADMIN_RESTART_FAILED {
+        if wparam == ADMIN_RESTART_FAILED && origin == OpenDialog::Settings {
             let (lang, dark, err_opt) = {
                 let s = self.shared.borrow();
                 (
@@ -2253,14 +2268,20 @@ impl SettingsState {
                 lock_en,
                 cfg.scroll_locktime,
             );
-            set_window_text(
-                self.trigger_status_lbl,
-                if is_none_trigger && !kb_active {
-                    tr(lang, "Scrolling is disabled")
-                } else {
-                    " "
-                },
-            );
+            // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
+            // (as .NET: only as administrator, where it works)
+            let remap_paused = match shared.remap.config().state(cfg.first_trigger) {
+                RemapState::Paused(button) if is_process_elevated() => Some(button),
+                _ => None,
+            };
+            let trigger_status = if is_none_trigger && !kb_active {
+                tr(lang, "Scrolling is disabled").to_owned()
+            } else if let Some(button) = remap_paused {
+                remap_paused_text(lang, button)
+            } else {
+                " ".to_owned()
+            };
+            set_window_text(self.trigger_status_lbl, &trigger_status);
 
             // Page 2: Scroll
             let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;
@@ -3046,29 +3067,7 @@ impl SettingsState {
         loss: &'static str,
         action: &'static str,
     ) -> bool {
-        let (unsaved, why) = {
-            let s = self.shared.borrow();
-            (
-                s.store.has_unsaved_changes(),
-                s.store.unsaved_reason().map(str::to_owned),
-            )
-        };
-        if !unsaved {
-            return true;
-        }
-        let text = match why {
-            Some(why) => format!("{why}\n{}", tr(lang, loss)),
-            None => tr(lang, loss).to_owned(),
-        };
-        confirm_warning(
-            self.hwnd,
-            lang,
-            dark,
-            "W10Wheel",
-            tr(lang, "The changes could not be saved"),
-            &text,
-            tr(lang, action),
-        )
+        confirm_unsaved_loss(&self.shared, self.hwnd, lang, dark, loss, action)
     }
 
     fn on_switch_profile(&mut self) {
@@ -3291,44 +3290,9 @@ impl SettingsState {
 
     fn on_restart_as_admin(&mut self) {
         self.commit_all_numbers();
-        let (lang, dark, selected, tray_host, err_slot) = {
-            let mut s = self.shared.borrow_mut();
-            if s.restarting_admin {
-                return;
-            }
-            let _ = s.store.store();
-            (
-                s.store.config().ui_language,
-                s.dark,
-                s.store.selected_profile().to_owned(),
-                s.tray_host,
-                Arc::clone(&s.admin_error),
-            )
-        };
-        if !self.confirm_unsaved_loss(
-            lang,
-            dark,
-            "Restarting loses the changes that could not be saved.",
-            "Restart as administrator",
-        ) {
-            return;
+        if start_admin_restart(&self.shared, self.hwnd, OpenDialog::Settings) {
+            self.refresh_all();
         }
-        self.shared.borrow_mut().restarting_admin = true;
-        self.refresh_all();
-
-        let tray_ptr = tray_host as usize;
-        std::thread::spawn(move || {
-            let profile_arg = (selected != DEFAULT_PROFILE).then_some(selected.as_str());
-            let wparam = match restart_as_admin(profile_arg, true) {
-                AdminStartResult::Started => ADMIN_RESTART_STARTED,
-                AdminStartResult::Canceled => ADMIN_RESTART_CANCELED,
-                AdminStartResult::Failed(err) => {
-                    *err_slot.lock().unwrap() = Some(err.to_string());
-                    ADMIN_RESTART_FAILED
-                }
-            };
-            let _ = w10wheel::post_window_message(tray_ptr, ADMIN_RESTART_MESSAGE, wparam, 0);
-        });
     }
 
     fn on_add_exclusions(&mut self) {
@@ -3450,5 +3414,108 @@ fn enable_number_row(
 fn notify_tray_sync(tray_host: Handle) {
     if !tray_host.is_null() {
         let _ = w10wheel::post_window_message(tray_host as usize, TRAY_SYNC_MESSAGE, 0, 0);
+    }
+}
+
+/// Asks before an action that loses the changes of the properties that could not be saved (none:
+/// true at once)
+pub(crate) fn confirm_unsaved_loss(
+    shared: &Rc<RefCell<AppShared>>,
+    owner: Handle,
+    lang: UiLanguage,
+    dark: bool,
+    loss: &'static str,
+    action: &'static str,
+) -> bool {
+    let (unsaved, why) = {
+        let s = shared.borrow();
+        (
+            s.store.has_unsaved_changes(),
+            s.store.unsaved_reason().map(str::to_owned),
+        )
+    };
+    if !unsaved {
+        return true;
+    }
+    let text = match why {
+        Some(why) => format!("{why}\n{}", tr(lang, loss)),
+        None => tr(lang, loss).to_owned(),
+    };
+    confirm_warning(
+        owner,
+        lang,
+        dark,
+        "W10Wheel",
+        tr(lang, "The changes could not be saved"),
+        &text,
+        tr(lang, action),
+    )
+}
+
+/// Restarts W10Wheel as administrator from a dialog (`owner`), which the new instance opens again
+/// (`open`): the properties are stored first, and their loss asked about if they cannot be. The
+/// answer to UAC comes to the tray window (ADMIN_RESTART_MESSAGE, its lparam the dialog: see
+/// admin_restart_origin). false if it was not started (one is going on, or it was canceled).
+pub(crate) fn start_admin_restart(shared: &Rc<RefCell<AppShared>>, owner: Handle, open: OpenDialog) -> bool {
+    let (lang, dark, selected, tray_host, err_slot) = {
+        let mut s = shared.borrow_mut();
+        if s.restarting_admin {
+            return false;
+        }
+        let _ = s.store.store();
+        (
+            s.store.config().ui_language,
+            s.dark,
+            s.store.selected_profile().to_owned(),
+            s.tray_host,
+            Arc::clone(&s.admin_error),
+        )
+    };
+    if !confirm_unsaved_loss(
+        shared,
+        owner,
+        lang,
+        dark,
+        "Restarting loses the changes that could not be saved.",
+        "Restart as administrator",
+    ) {
+        return false;
+    }
+    shared.borrow_mut().restarting_admin = true;
+
+    let tray_ptr = tray_host as usize;
+    // Both dialogs gray their button until the answer
+    let _ = w10wheel::post_window_message(tray_ptr, DIALOG_STATE_MESSAGE, 0, 0);
+    let origin = admin_restart_lparam(open);
+    std::thread::spawn(move || {
+        let profile_arg = (selected != DEFAULT_PROFILE).then_some(selected.as_str());
+        let wparam = match restart_as_admin(profile_arg, open) {
+            AdminStartResult::Started => ADMIN_RESTART_STARTED,
+            AdminStartResult::Canceled => ADMIN_RESTART_CANCELED,
+            AdminStartResult::Failed(err) => {
+                *err_slot.lock().unwrap() = Some(err.to_string());
+                ADMIN_RESTART_FAILED
+            }
+        };
+        let _ = w10wheel::post_window_message(tray_ptr, ADMIN_RESTART_MESSAGE, wparam, origin);
+    });
+    true
+}
+
+fn admin_restart_lparam(open: OpenDialog) -> isize {
+    match open {
+        OpenDialog::Remap => 2,
+        OpenDialog::Settings => 1,
+        OpenDialog::None => 0,
+    }
+}
+
+/// The dialog that started the restart, from the lparam of ADMIN_RESTART_MESSAGE: it says why it
+/// failed
+pub(crate) fn admin_restart_origin(lparam: isize) -> OpenDialog {
+    match lparam {
+        2 => OpenDialog::Remap,
+        1 => OpenDialog::Settings,
+        _ => OpenDialog::None,
     }
 }

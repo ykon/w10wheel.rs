@@ -11,10 +11,11 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::cli::build_restart_admin_args;
+use crate::cli::{OpenDialog, build_restart_admin_args};
 use crate::config::{ProcessPriority, UiLanguage};
 use crate::exclusions::ExclusionMatcher;
 use crate::ipc;
+use crate::remap::RemapConfig;
 use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
@@ -100,6 +101,8 @@ pub(crate) enum Command {
     /// The input was not seen (a lock, an unlock, a suspend or a resume): the triggers are reset
     InputLost,
     WatchScroll(usize),
+    /// The remap settings applied (at startup, or Apply in the remap dialog)
+    Remap(RemapConfig),
 }
 
 pub(crate) enum LoopEvent {
@@ -978,14 +981,14 @@ fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-pub fn restart_as_admin(profile: Option<&str>, open_settings: bool) -> AdminStartResult {
+pub fn restart_as_admin(profile: Option<&str>, open: OpenDialog) -> AdminStartResult {
     let exe_path = match env::current_exe() {
         Ok(path) => path,
         Err(err) => return AdminStartResult::Failed(err),
     };
     let verb = to_wide_null("runas".as_ref());
     let file = to_wide_null(exe_path.as_os_str());
-    let params = to_wide_null(build_restart_admin_args(profile, open_settings).as_ref());
+    let params = to_wide_null(build_restart_admin_args(profile, open).as_ref());
     let cwd_buf = env::current_dir().ok().map(|p| to_wide_null(p.as_os_str()));
     let directory = cwd_buf.as_ref().map_or(null(), |v| v.as_ptr());
 

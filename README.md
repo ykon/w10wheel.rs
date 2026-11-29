@@ -1,6 +1,6 @@
 # W10Wheel.rs
 
-W10Wheel.rs is the Mouse Wheel Simulator for Windows 10 / 11, the Rust version of W10Wheel ([Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions): the same features as their 2.10.0, sharing their settings files.
+W10Wheel.rs is the Mouse Wheel Simulator for Windows 10 / 11, the Rust version of W10Wheel ([Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions): the same features as their 2.10.0 and the button remapping of the .NET version 2.11.0, sharing their settings files.
 
 ## Supported
 
@@ -24,7 +24,9 @@ If you downloaded it from the Releases page above, click "More info" and then "R
 
 Right-click the tray icon and choose Settings... to open the settings dialog: a change is applied and saved at once. Double-click the tray icon (or choose Pause) to pause W10Wheel.
 
-The settings files (`.W10Wheel*.properties` and `.W10Wheel*.exclusions` in your user folder) are shared with the Java and .NET versions. Only one W10Wheel runs at a time: exit the running one first.
+Choose Remap Settings... to replace mouse buttons with other buttons (as administrator only): the changes are saved and applied when you click Apply.
+
+The settings files (`.W10Wheel*.properties` and `.W10Wheel*.exclusions` in your user folder) are shared with the Java and .NET versions, and `.W10Wheel.remap` with the .NET version. Only one W10Wheel runs at a time: exit the running one first.
 
 Commands for the running W10Wheel (also of the Java and .NET versions): `W10Wheel.exe --sendExit`, `--sendPassMode [true | false]`, `--sendReloadProp` and `--sendInitState`.
 See `Readme.ja.txt` in the zip for the details (in Japanese).
@@ -89,14 +91,14 @@ push と pull request でも同じテスト・ビルドが行われ、zip と `.
 
 ## 実装の概要
 
-Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドを実装しています。
+Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップを実装しています。
 
 - **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier`・文字コード（UTF-8 / BOM 付き UTF-16 / UTF-32）・改行コードを保持します。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
 - **設定画面・トレイ**:
   - **7 ページの設定画面**: `General` / `Trigger` / `Scroll` / `Accel Table` / `Real Wheel Mode` / `VH Adjuster` / `Excluded Programs` に加え、プロファイルの切り替え・追加・削除・フォルダを開く・再読み込み、既定値に戻す、設定キー名付きのツールチップ（無効な項目にも表示）、数値入力のデバウンス（300ms）と範囲表示。
   - **日英切り替え**: `uiLanguage`（`en` / `ja`）に応じて設定画面・確認ダイアログ・トレイメニュー・ツールチップを即時に切り替えます。日本語の文言は Java 版・.NET 版と同じです。
   - **ライト / ダークモード**: `AppsUseLightTheme` をレジストリ監視し、実行中の切り替えにも追従します。
-  - **トレイ常駐**: 起動時は設定画面を開かずタスクトレイに常駐します（設定画面から管理者として再起動したときは開きます）。左ダブルクリックで一時停止の切り替え、右クリックメニュー（**設定...** / 一時停止 / バージョン情報 / 終了）。
+  - **トレイ常駐**: 起動時は設定画面を開かずタスクトレイに常駐します（設定画面から管理者として再起動したときは開きます）。左ダブルクリックで一時停止の切り替え、右クリックメニュー（**設定...** / リマップ設定... / 一時停止 / バージョン情報 / 終了）。
   - **除外プログラムの選択**: ファイルダイアログ（`.exe` のみ表示、複数選択可）。ショートカット（`.lnk`）が選ばれた場合は `IShellLinkW` でリンク先の実行ファイルを追加します。
 - **IPC・OS 統合**:
   - **W10Message**: `MOUSEEVENTF_HWHEEL`（`mouseData=1`、`dwExtraInfo=W10_MESSAGE_*`）で Java 版・.NET 版・Rust 版の間で `--sendExit` / `--sendPassMode [true|false]` / `--sendReloadProp` / `--sendInitState` を送受信します（一時停止中も受信可能）。
@@ -112,6 +114,7 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
 - **トリガー・入力**:
   - **マウスのトリガー（12 種類）**: `LR` / `Left` / `Right`（`pollTimeout` の同時押し判定）、`Middle` / `X1` / `X2`（`scrollLocktime` による固定、`sendMiddleClick`）、`LeftDrag` / `RightDrag` / `MiddleDrag` / `X1Drag` / `X2Drag`（`draggedLock`、動かさずに離したらクリックを再送）、`None`。
   - **キーボードトリガー**: `WH_KEYBOARD_LL` による 23 キーから選択（押し続けた時のリピートは抑止。`VK_PAUSE` も他のキーと同じ）、マウスとキーボードのトリガーの相互キャンセル。他のソフトが送ったキーは扱いません。
+  - **ボタンのリマップ**: `%USERPROFILE%\.W10Wheel.remap`（.NET 版と共通、すべてのプロファイルで共通、起動時だけ読み込み）の設定で、トリガーを通ったボタンを別のボタン（または無効）として送ります。トリガーは物理的なボタンで判定し、LR トリガーなどが再送するボタンやクリックも置き換えます（`sendMiddleClick` の中クリックは除く）。送ったボタンは `dwExtraInfo` のタグに元の物理ボタンを持ち、押下をそのボタンで追跡します。管理者として実行しているときだけ有効で、設定は専用のダイアログの「適用」で保存・反映します。設定の適用やトリガーによる停止、入力の喪失、終了のときは、押したままの置き換え先を離します。
   - **入力の送信**: `dwExtraInfo` にタグを付けた送信（クリックの間隔、送れなかった Up の再送、重複や単独の Up の抑止）、Escape を押しながらのクリックで状態を初期化。
 - **スクロール**:
   - **通常のモードと加速テーブル**: `accelTable`, `accelMultiplier`（`M5`〜`M9`）, `customAccelTable` / `customAccelThreshold` / `customAccelMultiplier`, `verticalThreshold`, `horizontalThreshold`

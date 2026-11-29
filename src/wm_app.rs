@@ -23,6 +23,10 @@ pub const TRAY_SYNC_MESSAGE: u32 = WM_APP + 7;
 /// startup, Reload, switching...): the setting is then turned off without being written to the
 /// file, as .NET does. Otherwise (the setting changed in the dialog) the change is stored as off.
 pub const KEYBOARD_HOOK_FAILED_MESSAGE: u32 = WM_APP + 8;
+/// To the tray window: what both dialogs show changed (the remap settings were applied: the
+/// settings dialog shows whether the trigger pauses them; a restart as administrator started:
+/// both gray their button)
+pub const DIALOG_STATE_MESSAGE: u32 = WM_APP + 9;
 
 #[cfg(test)]
 mod tests {
@@ -39,6 +43,7 @@ mod tests {
             THEME_CHANGED_MESSAGE,
             TRAY_SYNC_MESSAGE,
             KEYBOARD_HOOK_FAILED_MESSAGE,
+            DIALOG_STATE_MESSAGE,
         ];
         for (i, a) in messages.iter().enumerate() {
             assert!((WM_APP..0xC000).contains(a));
