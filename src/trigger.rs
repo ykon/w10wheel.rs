@@ -413,7 +413,7 @@ struct LrWait {
     button: MouseButton,
     point: Point,
     press_id: u32,
-    // The time of the waiting down (of the hook): an event later than pollTimeout after it is not
+    // The time of the waiting down (of the hook): a button later than pollTimeout after it is not
     // its pair, whether WM_TIMER has come yet or not (see expire_lr_wait_if_due)
     time: u32,
 }
@@ -638,9 +638,10 @@ impl TriggerEngine {
         if self.paused {
             return true;
         }
-        if !event.injected {
-            self.expire_lr_wait_if_due(event.time, host);
-        }
+        // Not expire_lr_wait_if_due: a move later than the timeout (WM_TIMER not handled yet) would
+        // pass before the down resent for the timeout (the sender sends it later), and a drag would
+        // start from the point moved to. It ends the wait as a move in it does (the down resent,
+        // the move suppressed), even later than the timeout.
         if let Some(wait) = self.lr_wait {
             if !event.injected && event.point != wait.point {
                 self.end_lr_wait(host);
@@ -1167,8 +1168,9 @@ impl TriggerEngine {
         }
     }
 
-    /// The LR trigger wait has timed out by the time of this event (later than pollTimeout after
-    /// the waiting down): handled as its timeout, before the event. WM_TIMER is only made when the
+    /// The LR trigger wait has timed out by the time of this button event (later than pollTimeout
+    /// after the waiting down): handled as its timeout, before the event. Not for a move (see
+    /// handle_mouse_move). WM_TIMER is only made when the
     /// queue of the thread has nothing else (the hook events come first), so it can come late: a
     /// second down 80 ms after the first would still start scroll mode with a pollTimeout of 50 ms.
     /// The .NET version waits on a thread of its own with the timeout, so an event after it is
@@ -2184,15 +2186,31 @@ mod tests {
         );
         assert!(engine.is_scrolling());
 
-        // A move after the timeout also resends the waiting down (as a timeout), and passes
+        // A move after the timeout ends the wait as a move in it does: the down resent at its
+        // point, the move suppressed (passed, it would reach the application before the down,
+        // and a drag would start from the point moved to)
         engine.init_state(&mut host);
         engine.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Left), 5, 5, 2000), &mut host);
         host.take_calls();
         assert_eq!(
             engine.handle_mouse(phys_mouse(HookMouseKind::Move, 9, 9, 2060), &mut host),
+            HookDecision::Suppress
+        );
+        assert_eq!(
+            host.take_calls(),
+            vec![
+                HostCall::KillTimer,
+                HostCall::Down(MouseButton::Left, Point { x: 5, y: 5 }, tags.encode(ResendKind::Down, MouseButton::Left, 4)),
+            ]
+        );
+        engine.handle_mouse(
+            inj_mouse(HookMouseKind::Down(MouseButton::Left), 5, 5, 2061, tags.encode(ResendKind::Down, MouseButton::Left, 4)),
+            &mut host,
+        );
+        assert_eq!(
+            engine.handle_mouse(phys_mouse(HookMouseKind::Move, 11, 9, 2070), &mut host),
             HookDecision::Pass
         );
-        assert!(host.take_calls().iter().any(|c| matches!(c, HostCall::Down(MouseButton::Left, ..))));
 
         // Within pollTimeout it is still a pair
         engine.init_state(&mut host);
