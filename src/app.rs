@@ -545,11 +545,7 @@ unsafe extern "system" fn tray_wnd_proc(
             return 0;
         }
         TRAY_SYNC_MESSAGE => {
-            let _ = sync_tray(hwnd, state);
-            // A setting changed (the language, the trigger): the remap dialog's texts and state
-            if let Some(ref mut remap) = state.remap {
-                remap.refresh();
-            }
+            on_settings_changed(hwnd, state);
             return 0;
         }
         DIALOG_STATE_MESSAGE => {
@@ -650,7 +646,7 @@ fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
             if let Some(ref mut settings) = state.settings {
                 settings.on_reload_ipc();
             }
-            let _ = sync_tray(hwnd, state);
+            on_settings_changed(hwnd, state);
         }
         IpcCommand::SendInitState => init_state(hwnd, state),
     }
@@ -854,6 +850,15 @@ fn tray_data(hwnd: &w::HWND) -> w::NOTIFYICONDATA {
 
 fn delete_tray_icon(hwnd: &w::HWND) {
     let _ = w::Shell_NotifyIcon(co::NIM::DELETE, &tray_data(hwnd));
+}
+
+/// A setting changed (in the settings dialog, or by --sendReloadProp): the tray, and the remap
+/// dialog's texts and state (the language, the trigger)
+fn on_settings_changed(hwnd: Handle, state: &mut TrayHostState) {
+    let _ = sync_tray(hwnd, state);
+    if let Some(ref mut remap) = state.remap {
+        remap.refresh();
+    }
 }
 
 fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> w::AnyResult<()> {
