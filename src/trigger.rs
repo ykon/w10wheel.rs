@@ -3983,6 +3983,58 @@ mod tests {
     }
 
     #[test]
+    fn remap_lr_down_resent_as_another_button_is_released_by_the_next_down_after_a_missed_up() {
+        // Left sent as Middle at the timeout, its Middle down passed, the Left up missed: the next
+        // Left down releases that Middle first (as for a direct remap), nothing is left for the exit
+        let (mut engine, tags, mut host) = remap_engine(Trigger::Lr, [to(MouseButton::Middle), NC, to(MouseButton::Left), NC, NC]);
+        use HookMouseKind::Down;
+
+        assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::Left), 100), HookDecision::Suppress);
+        engine.on_poll_timeout(&mut host);
+        let down = host.take_calls();
+        assert_eq!(feed_back(&mut engine, &mut host, &down), vec![HookDecision::Pass]);
+
+        assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::Left), 1000), HookDecision::Suppress);
+        let calls = host.take_calls();
+        assert_eq!(
+            calls.first(),
+            Some(&HostCall::Up(MouseButton::Middle, PT, tags.encode(ResendKind::Release, MouseButton::Left, 1)))
+        );
+        assert_eq!(feed_back(&mut engine, &mut host, &calls), vec![HookDecision::Pass]);
+
+        engine.shutdown(&mut host);
+        assert!(!host.take_calls().iter().any(|c| matches!(c, HostCall::Up(..) | HostCall::Down(..))));
+    }
+
+    #[test]
+    fn remap_lr_down_resent_still_queued_when_its_up_is_handled_paused_passes_whole() {
+        // Left sent as Right at the timeout, Pass Mode turned on and the Left up handled before the
+        // Right down comes back: the Right up is queued after it, both pass (the down not dropped),
+        // and nothing is sent at the exit (an up alone would open a context menu)
+        let (mut engine, tags, mut host) = remap_engine(Trigger::Lr, [to(MouseButton::Right), to(MouseButton::Left), NC, NC, NC]);
+        use HookMouseKind::{Down, Up};
+
+        assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::Left), 100), HookDecision::Suppress);
+        engine.on_poll_timeout(&mut host);
+        let down = host.take_calls();
+        engine.set_paused(true, &mut host);
+        host.take_calls();
+        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::Left), 200), HookDecision::Suppress);
+        let up = host.take_calls();
+        assert_eq!(
+            up,
+            vec![HostCall::Up(MouseButton::Right, PT, tags.encode(ResendKind::Release, MouseButton::Left, 1))]
+        );
+        engine.set_paused(false, &mut host);
+        host.take_calls();
+
+        assert_eq!(feed_back(&mut engine, &mut host, &down), vec![HookDecision::Pass]);
+        assert_eq!(feed_back(&mut engine, &mut host, &up), vec![HookDecision::Pass]);
+        engine.shutdown(&mut host);
+        assert!(!host.take_calls().iter().any(|c| matches!(c, HostCall::Up(..) | HostCall::Down(..))));
+    }
+
+    #[test]
     fn remap_applies_over_excluded_windows() {
         use crate::exclusions::ExclusionList;
         use HookMouseKind::Down;
