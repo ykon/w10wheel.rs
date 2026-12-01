@@ -110,7 +110,6 @@ pub(crate) const LBS_NOTIFY: u32 = 0x0001;
 pub(crate) const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 pub(crate) const LBS_HASSTRINGS: u32 = 0x0040;
 pub(crate) const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
-pub(crate) const LBS_WANTKEYBOARDINPUT: u32 = 0x0400;
 pub(crate) const LBS_EXTENDEDSEL: u32 = 0x0800;
 
 pub(crate) const UDS_SETBUDDYINT: u32 = 0x0002;
@@ -147,9 +146,12 @@ pub(crate) const LB_SETHORIZONTALEXTENT: u32 = 0x0194;
 pub(crate) const LB_SETANCHORINDEX: u32 = 0x019C;
 pub(crate) const LB_SETCARETINDEX: u32 = 0x019E;
 pub(crate) const LB_GETCARETINDEX: u32 = 0x019F;
-/// To the owner of a list box with LBS_WANTKEYBOARDINPUT: a key down, then its character
-pub(crate) const WM_VKEYTOITEM: u32 = 0x002E;
-pub(crate) const WM_CHARTOITEM: u32 = 0x002F;
+const LB_INSERTSTRING: u32 = 0x0181;
+const LB_DELETESTRING: u32 = 0x0182;
+const LB_GETTOPINDEX: u32 = 0x018E;
+const LB_SETTOPINDEX: u32 = 0x0197;
+const LB_GETANCHORINDEX: u32 = 0x019D;
+const WM_SETREDRAW: u32 = 0x000B;
 pub(crate) const STM_SETICON: u32 = 0x0170;
 pub(crate) const UDM_SETBUDDY: u32 = WM_USER + 105;
 pub(crate) const UDM_SETRANGE32: u32 = WM_USER + 111;
@@ -812,6 +814,40 @@ pub(crate) fn move_window(hwnd: Handle, x: i32, y: i32, w: i32, h: i32) {
     if !hwnd.is_null() {
         unsafe { SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
+}
+
+/// The strings of items of a list box (LBS_HASSTRINGS) replaced, `(index, text)`: their
+/// selection, the caret, the anchor of a Shift selection and the scroll kept (a string is replaced
+/// by deleting and inserting it)
+pub(crate) fn set_list_item_texts(list: Handle, texts: &[(usize, &str)]) {
+    let count = send_msg(list, LB_GETCOUNT, 0, 0).max(0) as usize;
+    let caret = send_msg(list, LB_GETCARETINDEX, 0, 0);
+    let anchor = send_msg(list, LB_GETANCHORINDEX, 0, 0);
+    let top = send_msg(list, LB_GETTOPINDEX, 0, 0);
+    send_msg(list, WM_SETREDRAW, 0, 0);
+    for &(i, text) in texts {
+        if i >= count {
+            continue;
+        }
+        let selected = send_msg(list, LB_GETSEL, i, 0) > 0;
+        let w = to_wide(text);
+        send_msg(list, LB_DELETESTRING, i, 0);
+        send_msg(list, LB_INSERTSTRING, i, w.as_ptr() as isize);
+        if selected {
+            send_msg(list, LB_SETSEL, 1, i as isize);
+        }
+    }
+    if anchor >= 0 {
+        send_msg(list, LB_SETANCHORINDEX, anchor as usize, 0);
+    }
+    if caret >= 0 {
+        send_msg(list, LB_SETCARETINDEX, caret as usize, 0);
+    }
+    if top >= 0 {
+        send_msg(list, LB_SETTOPINDEX, top as usize, 0);
+    }
+    send_msg(list, WM_SETREDRAW, 1, 0);
+    invalidate(list);
 }
 
 pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
@@ -1627,6 +1663,52 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    fn list_text(list: Handle, i: usize) -> String {
+        let mut buf = vec![0u16; 256];
+        let n = send_msg(list, 0x0189 /* LB_GETTEXT */, i, buf.as_mut_ptr() as isize);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    #[test]
+    fn the_texts_of_list_items_are_replaced_keeping_their_selection_caret_and_scroll() {
+        let list = create_window(
+            0,
+            "LISTBOX",
+            "",
+            WS_VSCROLL | LBS_EXTENDEDSEL | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+            0,
+            0,
+            200,
+            60,
+            null_mut(),
+            0,
+            null_mut(),
+        );
+        assert!(!list.is_null());
+        for i in 0..20 {
+            let w = to_wide(&format!("item {i}"));
+            send_msg(list, LB_ADDSTRING, 0, w.as_ptr() as isize);
+        }
+        send_msg(list, LB_SETSEL, 1, 3);
+        send_msg(list, LB_SETSEL, 1, 5);
+        send_msg(list, LB_SETANCHORINDEX, 3, 0);
+        send_msg(list, LB_SETCARETINDEX, 5, 0);
+        send_msg(list, LB_SETTOPINDEX, 4, 0);
+
+        set_list_item_texts(list, &[(3, "three"), (4, "four"), (99, "none")]);
+
+        assert_eq!(list_text(list, 3), "three");
+        assert_eq!(list_text(list, 4), "four");
+        assert_eq!(list_text(list, 5), "item 5");
+        assert_eq!(send_msg(list, LB_GETCOUNT, 0, 0), 20);
+        let selected: Vec<usize> = (0..20).filter(|&i| send_msg(list, LB_GETSEL, i, 0) > 0).collect();
+        assert_eq!(selected, [3, 5]);
+        assert_eq!(send_msg(list, LB_GETCARETINDEX, 0, 0), 5);
+        assert_eq!(send_msg(list, LB_GETANCHORINDEX, 0, 0), 3);
+        assert_eq!(send_msg(list, LB_GETTOPINDEX, 0, 0), 4);
+        destroy_window(list);
+    }
 
     #[test]
     fn parses_single_and_multiselect_open_file_buffers() {

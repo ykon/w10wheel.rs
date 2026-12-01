@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::{AccelPreset, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod};
@@ -26,7 +25,6 @@ use crate::theme::{
     apply_window_dark_mode, draw_icon, handle_dark_button_custom_draw, handle_owner_draw_combobox,
     handle_owner_draw_excluded_item, handle_owner_draw_listbox,
 };
-use crate::list_search::ListSearch;
 use crate::windows_dialog::ask_windows;
 use w10wheel::ExclusionList;
 use crate::ui_win32::set_focus;
@@ -36,9 +34,9 @@ use crate::ui_win32::{
     CB_SETDROPPEDWIDTH, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
     CBS_OWNERDRAWFIXED, CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, ES_NUMBER,
     FontHandle, Handle, LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETSELCOUNT, LB_GETSELITEMS,
-    LB_GETCARETINDEX, LB_GETSEL, LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL,
+    LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL,
     LB_SETHORIZONTALEXTENT, LB_SETITEMHEIGHT, LB_SETSEL, LBN_SELCHANGE, LBS_EXTENDEDSEL,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_WANTKEYBOARDINPUT, WM_CHARTOITEM, WM_VKEYTOITEM, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT,
     TooltipManager, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
     UDS_SETBUDDYINT, UiFontKind, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_GROUP, WS_HSCROLL, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WM_CLOSE,
@@ -49,7 +47,8 @@ use crate::ui_win32::{
     destroy_window, dpi_for_window, enable_window, get_window_text, invalidate, is_window, kill_timer,
     measure_text_width, move_window, open_shell_target, pick_excluded_programs, redraw_window_all,
     register_window_class, scale, send_msg, set_button_shield, set_font, set_foreground, set_timer,
-    set_user_data, set_window_icon, set_window_text, show_window, to_wide, user_data,
+    set_list_item_texts, set_user_data, set_window_icon, set_window_text, show_window, to_wide,
+    user_data,
 };
 
 pub(crate) use w10wheel::wm_app::{ADMIN_RESTART_MESSAGE, DIALOG_STATE_MESSAGE, TRAY_SYNC_MESSAGE};
@@ -455,12 +454,11 @@ struct SettingsState {
     excl_add_btn: Handle,
     excl_remove_btn: Handle,
     /// The excluded programs shown (their entries, as the store has them), and their texts as
-    /// shown with whether they are found (describe_entry): drawn here, and searched by the keys
-    /// typed (the list has no strings of its own)
+    /// shown with whether they are found (describe_entry): drawn here. The texts are also the
+    /// strings of the list, read by a screen reader and searched by the keys typed.
     excl_shown: Vec<String>,
     excl_described: Vec<(String, bool)>,
     excl_lookups: ExclusionLookups,
-    excl_search: ListSearch,
 }
 
 impl SettingsWindow {
@@ -596,7 +594,6 @@ impl SettingsWindow {
             excl_shown: Vec::new(),
             excl_described: Vec::new(),
             excl_lookups: ExclusionLookups::default(),
-            excl_search: ListSearch::default(),
         });
 
         state.build_controls();
@@ -860,17 +857,6 @@ unsafe extern "system" fn settings_wnd_proc(
         EXCLUSION_DESCRIBED_MESSAGE => {
             state.on_exclusions_described();
             return 0;
-        }
-        // The keys of the list of the excluded programs (LBS_WANTKEYBOARDINPUT): a key down, then
-        // its character
-        WM_VKEYTOITEM if lparam as Handle == state.excl_list => {
-            return state.on_exclusion_key_down((wparam & 0xFFFF) as u32);
-        }
-        WM_CHARTOITEM if lparam as Handle == state.excl_list => {
-            if let Some(key) = char::from_u32((wparam & 0xFFFF) as u32) {
-                state.on_exclusion_char(key);
-            }
-            return -2;
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
@@ -1899,7 +1885,7 @@ impl SettingsState {
                 | LBS_NOTIFY
                 | LBS_EXTENDEDSEL
                 | LBS_OWNERDRAWFIXED
-                | LBS_WANTKEYBOARDINPUT
+                | LBS_HASSTRINGS
                 | LBS_NOINTEGRALHEIGHT,
             0,
             192,
@@ -3000,15 +2986,8 @@ impl SettingsState {
                 self.invalidate_frame_of(self.excl_list);
                 // The selected items are tinted more while the list has the focus
                 invalidate(self.excl_list);
-                if code == LBN_KILLFOCUS {
-                    self.excl_search.end();
-                }
             }
-            ID_EXCL_LIST if code == LBN_SELCHANGE => {
-                // Selected otherwise (a click, the keys of the list): the search ends
-                self.excl_search.end();
-                self.update_exclusion_remove();
-            }
+            ID_EXCL_LIST if code == LBN_SELCHANGE => self.update_exclusion_remove(),
             ID_EXCL_ADD if code == BN_CLICKED => self.on_add_exclusions(),
             ID_EXCL_ADD_WINDOW if code == BN_CLICKED => self.on_add_exclusions_from_windows(),
             ID_EXCL_REMOVE if code == BN_CLICKED => self.on_remove_exclusions(),
@@ -3444,9 +3423,10 @@ impl SettingsState {
         self.excl_described = described;
         self.excl_shown = entries;
         send_msg(self.excl_list, LB_RESETCONTENT, 0, 0);
-        // Item data only (no strings): drawn from excl_described
-        for i in 0..self.excl_shown.len() {
-            send_msg(self.excl_list, LB_ADDSTRING, 0, i as isize);
+        // Drawn from excl_described; the strings for a screen reader and the keys typed
+        for (text, _) in &self.excl_described {
+            let w = to_wide(text);
+            send_msg(self.excl_list, LB_ADDSTRING, 0, w.as_ptr() as isize);
         }
         self.fit_exclusions();
         self.update_exclusion_remove();
@@ -3541,62 +3521,31 @@ impl SettingsState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         );
-        let mut changed = false;
+        let mut changed = Vec::new();
         for (entry, text) in results {
             self.excl_lookups.running = self.excl_lookups.running.saturating_sub(1);
             self.excl_lookups.looking_up.remove(&entry);
             let Some(text) = text else {
                 continue;
             };
-            for (shown, described) in self.excl_shown.iter().zip(self.excl_described.iter_mut()) {
+            for (i, (shown, described)) in
+                self.excl_shown.iter().zip(self.excl_described.iter_mut()).enumerate()
+            {
                 if *shown == entry && *described != text {
                     *described = text.clone();
-                    changed = true;
+                    changed.push(i);
                 }
             }
         }
-        if changed {
+        if !changed.is_empty() {
+            let texts: Vec<(usize, &str)> = changed
+                .iter()
+                .map(|&i| (i, self.excl_described[i].0.as_str()))
+                .collect();
+            set_list_item_texts(self.excl_list, &texts);
             self.fit_exclusions();
-            invalidate(self.excl_list);
         }
         self.start_exclusion_lookups();
-    }
-
-    /// A key down in the list of the excluded programs (WM_VKEYTOITEM): -1 for what the list does
-    /// with it, -2 for nothing. The caret moved by a key: the search ends. Space in a search: a
-    /// key of it (its character comes), not the selection of the caret's item.
-    fn on_exclusion_key_down(&mut self, vk: u32) -> isize {
-        const VK_SPACE: u32 = 0x20;
-        if vk == VK_SPACE && self.excl_search.is_searching(Instant::now()) {
-            return -2;
-        }
-        // PageUp, PageDown, End, Home, the arrows (0x21..=0x28), Delete
-        if (0x21..=0x28).contains(&vk) || vk == 0x2E {
-            self.excl_search.end();
-        }
-        -1
-    }
-
-    /// A character typed in the list of the excluded programs (WM_CHARTOITEM): the next item whose
-    /// text as shown starts with the keys typed selected alone (ListSearch). Space only in a
-    /// search; the control characters are not searched.
-    fn on_exclusion_char(&mut self, key: char) {
-        let now = Instant::now();
-        if key.is_control() || (key == ' ' && !self.excl_search.is_searching(now)) {
-            return;
-        }
-        let texts: Vec<&str> = self.excl_described.iter().map(|(text, _)| text.as_str()).collect();
-        let caret = send_msg(self.excl_list, LB_GETCARETINDEX, 0, 0).max(0) as usize;
-        let caret_selected = send_msg(self.excl_list, LB_GETSEL, caret, 0) > 0;
-        if let Some(i) = self.excl_search.type_key(key, now, &texts, caret, caret_selected) {
-            // All unselected (-1), then the item alone, its caret and the anchor of a Shift
-            // selection
-            send_msg(self.excl_list, LB_SETSEL, 0, -1);
-            send_msg(self.excl_list, LB_SETSEL, 1, i as isize);
-            send_msg(self.excl_list, LB_SETANCHORINDEX, i, 0);
-            send_msg(self.excl_list, LB_SETCARETINDEX, i, 0);
-            self.update_exclusion_remove();
-        }
     }
 
     fn on_remove_exclusions(&mut self) {

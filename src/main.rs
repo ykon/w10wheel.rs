@@ -6,7 +6,6 @@ mod apps;
 mod cursor;
 mod dialogs;
 mod icons;
-mod list_search;
 mod remap_ui;
 mod settings_ui;
 mod theme;

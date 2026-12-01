@@ -261,6 +261,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Remove" => "削除",
         // The dialog of Add from Window...
         "Select windows to exclude" => "除外するウィンドウの選択",
+        "Filter:" => "絞り込み:",
         "Window" => "ウィンドウ",
         "Program" => "プログラム",
         "A program not listed: open its window, then Refresh" => {
