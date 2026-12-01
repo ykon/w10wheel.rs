@@ -102,7 +102,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Accel Table" => "加速テーブル",
         "Real Wheel Mode" => "リアルホイールモード",
         "VH Adjuster" => "垂直/水平スクロール調整",
-        "Excluded Programs" => "除外するプログラム",
+        "Excluded Programs" => "除外リスト",
 
         // General Page
         "Language" => "言語",
@@ -256,8 +256,17 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         }
 
         // Excluded Programs Page
-        "Add..." => "追加...",
+        "Add from Window..." => "ウィンドウから追加...",
+        "Browse..." => "参照...",
         "Remove" => "削除",
+        // The dialog of Add from Window...
+        "Select windows to exclude" => "除外するウィンドウの選択",
+        "Window" => "ウィンドウ",
+        "Program" => "プログラム",
+        "A program not listed: open its window, then Refresh" => {
+            "一覧にないプログラムは、そのウィンドウを開いてから「更新」を押してください"
+        }
+        "Refresh" => "更新",
         "Select programs to exclude" => "除外するプログラムの選択",
         "These files are not programs (.exe): they were not added" => {
             "次のファイルはプログラム (.exe) ではないため追加されませんでした"
@@ -295,8 +304,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         }
 
         "Scrolling is disabled in these programs" => "登録したプログラムではスクロール機能が無効になります",
-        "The programs (.exe) whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\n(UWP / Store apps are not supported)" => {
-            "スクロール機能を無効にするプログラム (.exe) を登録します\nトリガー操作時にカーソル下にあるウィンドウで判定されます\n(UWP/ストアアプリは非対応)"
+        "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)" => {
+            "スクロール機能を無効にするプログラムを登録します\nトリガー操作時にカーソル下にあるウィンドウで判定されます\nウィンドウから追加: 開いているウィンドウのプログラムやアプリ (UWP アプリも可)\n参照: プログラム (.exe) のファイル\n警告アイコン: 見つからないもの (アンインストール済み、更新で別のフォルダーに移ったものなど)"
         }
 
         _ => key,

@@ -39,6 +39,10 @@ unsafe extern "system" {
 
 pub(crate) struct IconHandle(Handle);
 
+// An icon is of the process, not of a thread: one made on a thread of its own (e.g. the icons of
+// the open windows, looked up apart from the UI) is drawn and destroyed on the UI thread
+unsafe impl Send for IconHandle {}
+
 impl IconHandle {
     /// An icon made elsewhere (e.g. by SHGetFileInfo), destroyed with the handle: None if null
     pub fn from_raw(icon: Handle) -> Option<Self> {

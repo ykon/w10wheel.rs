@@ -27,6 +27,9 @@ use crate::theme::{
     handle_owner_draw_excluded_item, handle_owner_draw_listbox,
 };
 use crate::list_search::ListSearch;
+use crate::windows_dialog::ask_windows;
+use w10wheel::ExclusionList;
+use crate::ui_win32::set_focus;
 use crate::ui_win32::{
     ComApartment, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
     BST_CHECKED, BST_UNCHECKED, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
@@ -200,6 +203,7 @@ const EXCLUSIONS_PAGE: u8 = 6;
 const ID_EXCL_LIST: u16 = 260;
 const ID_EXCL_ADD: u16 = 261;
 const ID_EXCL_REMOVE: u16 = 262;
+const ID_EXCL_ADD_WINDOW: u16 = 263;
 
 /// The name of a mouse trigger in the list, as the .NET version shows it (Ctx.triggerItems): as in
 /// the Readme ("LR", "LeftDrag"...), with how the buttons are pressed for the LR, Left and Right
@@ -447,6 +451,7 @@ struct SettingsState {
 
     // Page 6
     excl_list: Handle,
+    excl_window_btn: Handle,
     excl_add_btn: Handle,
     excl_remove_btn: Handle,
     /// The excluded programs shown (their entries, as the store has them), and their texts as
@@ -585,6 +590,7 @@ impl SettingsWindow {
             first_min_lbl: null_mut(),
             switching_lbl: null_mut(),
             excl_list: null_mut(),
+            excl_window_btn: null_mut(),
             excl_add_btn: null_mut(),
             excl_remove_btn: null_mut(),
             excl_shown: Vec::new(),
@@ -1905,7 +1911,7 @@ impl SettingsState {
             ControlTheme::Explorer,
             None,
             Some((
-                "The programs (.exe) whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\n(UWP / Store apps are not supported)",
+                "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)",
                 None,
             )),
         );
@@ -1923,8 +1929,18 @@ impl SettingsState {
             lw: 400 + 4,
             lh: 204 + 4,
         });
+        self.excl_window_btn = self.add_button(
+            6,
+            "Add from Window...",
+            192,
+            266,
+            88,
+            28,
+            ID_EXCL_ADD_WINDOW,
+            None,
+        );
         self.excl_add_btn =
-            self.add_button(6, "Add...", 192, 266, 88, 28, ID_EXCL_ADD, None);
+            self.add_button(6, "Browse...", 192, 266, 88, 28, ID_EXCL_ADD, None);
         self.excl_remove_btn =
             self.add_button(6, "Remove", 286, 266, 88, 28, ID_EXCL_REMOVE, None);
         self.add_note(
@@ -2675,25 +2691,18 @@ impl SettingsState {
             0,
         );
 
-        // Page 6: Add... / Remove buttons
-        let excl_add_w = (measure_text_width(self.hwnd, nf, tr(lang, "Add...")) + scale(32, dpi))
-            .max(scale(80, dpi));
-        let excl_rem_w = (measure_text_width(self.hwnd, nf, tr(lang, "Remove")) + scale(32, dpi))
-            .max(scale(80, dpi));
-        move_window(
-            self.excl_add_btn,
-            scale(192 + PAGE_DX, dpi),
-            scale(266 + PAGE_DY, dpi),
-            excl_add_w,
-            scale(28, dpi),
-        );
-        move_window(
-            self.excl_remove_btn,
-            scale(192 + PAGE_DX, dpi) + excl_add_w + gap_sm,
-            scale(266 + PAGE_DY, dpi),
-            excl_rem_w,
-            scale(28, dpi),
-        );
+        // Page 6: Add from Window... / Browse... / Remove buttons
+        let mut excl_x = scale(192 + PAGE_DX, dpi);
+        for (btn, key) in [
+            (self.excl_window_btn, "Add from Window..."),
+            (self.excl_add_btn, "Browse..."),
+            (self.excl_remove_btn, "Remove"),
+        ] {
+            let w = (measure_text_width(self.hwnd, nf, tr(lang, key)) + scale(32, dpi))
+                .max(scale(80, dpi));
+            move_window(btn, excl_x, scale(266 + PAGE_DY, dpi), w, scale(28, dpi));
+            excl_x += w + gap_sm;
+        }
 
         // Bottom Bar
         let bot_y = scale(BOTTOM_Y, dpi);
@@ -3001,6 +3010,7 @@ impl SettingsState {
                 self.update_exclusion_remove();
             }
             ID_EXCL_ADD if code == BN_CLICKED => self.on_add_exclusions(),
+            ID_EXCL_ADD_WINDOW if code == BN_CLICKED => self.on_add_exclusions_from_windows(),
             ID_EXCL_REMOVE if code == BN_CLICKED => self.on_remove_exclusions(),
             _ => {}
         }
@@ -3367,14 +3377,30 @@ impl SettingsState {
             let detail = format_non_exe_warning(lang, &rejected);
             show_warning_dialog(self.hwnd, lang, dark, "W10Wheel", tr(lang, "Excluded Programs"), &detail);
         }
-        if valid.is_empty() {
+        self.add_exclusions(&valid);
+    }
+
+    /// Add from Window...: the programs (an app by its AUMID) of the open windows chosen
+    fn on_add_exclusions_from_windows(&mut self) {
+        let (lang, dark) = {
+            let s = self.shared.borrow();
+            (s.store.config().ui_language, s.dark)
+        };
+        let chosen = ask_windows(self.hwnd, lang, dark);
+        self.add_exclusions(&chosen);
+    }
+
+    /// Programs chosen to exclude: added (those not in yet), then selected in the list, the new
+    /// ones and those already in (where they were), which shows them, as the .NET version
+    fn add_exclusions(&mut self, chosen: &[String]) {
+        if chosen.is_empty() {
             return;
         }
         {
             let mut s = self.shared.borrow_mut();
             let mut added_any = false;
-            for path in valid {
-                if s.store.exclusions_mut().add(&path) {
+            for entry in chosen {
+                if s.store.exclusions_mut().add(entry) {
                     added_any = true;
                 }
             }
@@ -3383,6 +3409,21 @@ impl SettingsState {
             }
         }
         self.refresh_all();
+        let chosen = ExclusionList::from_lines(chosen);
+        send_msg(self.excl_list, LB_SETSEL, 0, -1);
+        let mut first = None;
+        for (i, entry) in self.excl_shown.iter().enumerate() {
+            if chosen.contains(entry) {
+                send_msg(self.excl_list, LB_SETSEL, 1, i as isize);
+                first.get_or_insert(i);
+            }
+        }
+        if let Some(i) = first {
+            send_msg(self.excl_list, LB_SETANCHORINDEX, i, 0);
+            send_msg(self.excl_list, LB_SETCARETINDEX, i, 0);
+        }
+        self.update_exclusion_remove();
+        set_focus(self.excl_list);
     }
 
     fn update_exclusion_remove(&self) {

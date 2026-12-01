@@ -1562,6 +1562,63 @@ fn blend(a: u32, b: u32, t: f64) -> u32 {
     channel(0) | channel(8) | channel(16)
 }
 
+/// The fill of an item of a list of programs: a selected one on a tint of the highlight, stronger
+/// while the list has the focus (its text keeps its color, e.g. the gray of one not found)
+fn list_item_color(dis: &DrawItemStruct, palette: &ThemePalette, selected: bool) -> u32 {
+    if !selected || dis.item_id == u32::MAX {
+        return palette.surface_color;
+    }
+    let list_focused = unsafe { GetFocus() } == dis.hwnd_item;
+    if palette.dark {
+        blend(palette.surface_color, DARK_EXCL_SELECTED_BG, if list_focused { 0.7 } else { 0.4 })
+    } else {
+        let highlight = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
+        blend(palette.surface_color, highlight, if list_focused { 0.25 } else { 0.12 })
+    }
+}
+
+/// An item of the list of the open windows to exclude from (owner drawn): in `items`, the icon
+/// of its program (null: none), its title (cut with "..." where the program's column starts) and
+/// its program from `program_left` of the item
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_owner_draw_window_item(
+    parent: Handle,
+    lparam: isize,
+    dpi: u32,
+    palette: &ThemePalette,
+    items: &[(Handle, &str, &str)],
+    program_left: i32,
+    icon_size: i32,
+) -> bool {
+    let Some(dis) = list_draw_item(lparam) else {
+        return false;
+    };
+    let selected = (dis.item_state & ODS_SELECTED) != 0;
+    let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
+    fill_solid(dis.hdc, &dis.rc_item, list_item_color(dis, palette, selected));
+    if let Some(&(icon, title, program)) = items.get(dis.item_id as usize) {
+        let rc = dis.rc_item;
+        let pad = scale_dpi(6, dpi);
+        if !icon.is_null() {
+            let y = rc.top + (rc.bottom - rc.top - icon_size) / 2;
+            draw_icon(dis.hdc, icon, rc.left + pad, y, icon_size);
+        }
+        let title_rc = ThemeRect {
+            right: (rc.left + program_left - pad).max(rc.left),
+            ..rc
+        };
+        let wide: Vec<u16> = title.encode_utf16().collect();
+        let text_left = pad + icon_size + pad;
+        draw_owner_item_text(dis.hdc, dis.hwnd_item, title_rc, text_left, 0, palette.text_color, true, &wide);
+        let wide: Vec<u16> = program.encode_utf16().collect();
+        draw_owner_item_text(dis.hdc, dis.hwnd_item, rc, program_left, pad, palette.text_color, true, &wide);
+    }
+    if focus {
+        unsafe { DrawFocusRect(dis.hdc, &dis.rc_item) };
+    }
+    true
+}
+
 /// An item of the list of the excluded programs (owner drawn): its text as shown and whether it is
 /// found, in `items` (else gray after the warning icon, `warning` at `icon_size`), from
 /// `text_left` of the item (after the place of the icon while some item is not found). A selected
@@ -1584,18 +1641,7 @@ pub(crate) fn handle_owner_draw_excluded_item(
     let selected = (dis.item_state & ODS_SELECTED) != 0;
     let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
 
-    let bg = if selected && dis.item_id != u32::MAX {
-        let list_focused = unsafe { GetFocus() } == dis.hwnd_item;
-        if palette.dark {
-            blend(palette.surface_color, DARK_EXCL_SELECTED_BG, if list_focused { 0.7 } else { 0.4 })
-        } else {
-            let highlight = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
-            blend(palette.surface_color, highlight, if list_focused { 0.25 } else { 0.12 })
-        }
-    } else {
-        palette.surface_color
-    };
-    fill_solid(dis.hdc, &dis.rc_item, bg);
+    fill_solid(dis.hdc, &dis.rc_item, list_item_color(dis, palette, selected));
 
     if let Some((text, found)) = items.get(dis.item_id as usize) {
         let found = *found;
