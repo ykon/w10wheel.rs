@@ -3521,7 +3521,8 @@ impl SettingsState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         );
-        let mut changed = Vec::new();
+        let mut changed = false;
+        let mut retexted = Vec::new();
         for (entry, text) in results {
             self.excl_lookups.running = self.excl_lookups.running.saturating_sub(1);
             self.excl_lookups.looking_up.remove(&entry);
@@ -3532,18 +3533,25 @@ impl SettingsState {
                 self.excl_shown.iter().zip(self.excl_described.iter_mut()).enumerate()
             {
                 if *shown == entry && *described != text {
+                    if described.0 != text.0 {
+                        retexted.push(i);
+                    }
                     *described = text.clone();
-                    changed.push(i);
+                    changed = true;
                 }
             }
         }
-        if !changed.is_empty() {
-            let texts: Vec<(usize, &str)> = changed
+        if changed {
+            // The strings of the list replaced only if they changed (found alone: drawn again)
+            let texts: Vec<(usize, &str)> = retexted
                 .iter()
                 .map(|&i| (i, self.excl_described[i].0.as_str()))
                 .collect();
-            set_list_item_texts(self.excl_list, &texts);
+            if !texts.is_empty() {
+                set_list_item_texts(self.excl_list, &texts);
+            }
             self.fit_exclusions();
+            invalidate(self.excl_list);
         }
         self.start_exclusion_lookups();
     }
@@ -3590,12 +3598,16 @@ impl SettingsState {
 /// MAX_EXCLUSION_LOOKUPS at a time, the others waiting), as the .NET version: those being looked up
 /// or waiting (one is not looked up again meanwhile), those waiting, how many threads run, and
 /// their results (the text, None if it failed), taken on the UI thread
+/// An excluded program looked up: its entry, and its text with whether it is found (None if the
+/// lookup failed)
+type DescribedEntry = (String, Option<(String, bool)>);
+
 #[derive(Default)]
 struct ExclusionLookups {
     looking_up: HashSet<String>,
     waiting: VecDeque<String>,
     running: usize,
-    results: Arc<Mutex<Vec<(String, Option<(String, bool)>)>>>,
+    results: Arc<Mutex<Vec<DescribedEntry>>>,
 }
 
 const MAX_EXCLUSION_LOOKUPS: usize = 4;

@@ -857,7 +857,10 @@ pub(crate) fn set_list_item_texts(list: Handle, texts: &[(usize, &str)]) {
         send_msg(list, WM_HSCROLL, ((left as usize) << 16) | SB_THUMBPOSITION, 0);
     }
     send_msg(list, WM_SETREDRAW, 1, 0);
-    invalidate(list);
+    // With its scroll bars (not drawn while the redraw was off)
+    unsafe {
+        let _ = RedrawWindow(list, null(), null_mut(), RDW_ERASE | RDW_INVALIDATE | RDW_FRAME);
+    }
 }
 
 pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
