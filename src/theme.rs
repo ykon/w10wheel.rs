@@ -1518,115 +1518,100 @@ fn scale_dpi(px: i32, dpi: u32) -> i32 {
     (px * dpi as i32 + 48) / 96
 }
 
+/// An item of the list of the pages (owner drawn)
 pub(crate) fn handle_owner_draw_listbox(
     parent: Handle,
     lparam: isize,
     dpi: u32,
     palette: &ThemePalette,
-    is_nav: bool,
 ) -> bool {
-    if lparam == 0 {
+    let Some(dis) = list_draw_item(lparam) else {
         return false;
+    };
+    let selected = (dis.item_state & ODS_SELECTED) != 0;
+    let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
+    draw_nav_item(dis, dpi, palette, selected, focus);
+    true
+}
+
+fn list_draw_item<'a>(lparam: isize) -> Option<&'a DrawItemStruct> {
+    if lparam == 0 {
+        return None;
     }
     let dis = unsafe { &*(lparam as *const DrawItemStruct) };
-    if dis.ctl_type != ODT_LISTBOX || dis.hdc.is_null() || dis.hwnd_item.is_null() {
-        return false;
-    }
+    (dis.ctl_type == ODT_LISTBOX && !dis.hdc.is_null() && !dis.hwnd_item.is_null()).then_some(dis)
+}
 
-    let selected = (dis.item_state & ODS_SELECTED) != 0;
-    let focused = (dis.item_state & ODS_FOCUS) != 0;
-    let ui_state = if !parent.is_null() {
-        unsafe { SendMessageW(parent, WM_QUERYUISTATE, 0, 0) }
-    } else {
+/// The focus rectangles hidden (until the keyboard is used)
+fn hides_focus(parent: Handle) -> bool {
+    let ui_state = if parent.is_null() {
         0
+    } else {
+        unsafe { SendMessageW(parent, WM_QUERYUISTATE, 0, 0) }
     };
-    let hide_focus = (ui_state & UISF_HIDEFOCUS) != 0;
+    (ui_state & UISF_HIDEFOCUS) != 0
+}
 
-    if is_nav {
-        draw_nav_item(dis, dpi, palette, selected, focused && !hide_focus);
-        return true;
-    }
+/// `a` toward `b` by `t` (0: a, 1: b), of colors 0x00BBGGRR
+fn blend(a: u32, b: u32, t: f64) -> u32 {
+    let channel = |shift: u32| {
+        let x = ((a >> shift) & 0xFF) as f64;
+        let y = ((b >> shift) & 0xFF) as f64;
+        ((x + (y - x) * t).round() as u32) << shift
+    };
+    channel(0) | channel(8) | channel(16)
+}
 
-    if dis.item_id == u32::MAX {
-        unsafe {
-            FillRect(dis.hdc, &dis.rc_item, palette.surface_brush);
-            if focused && !hide_focus {
-                DrawFocusRect(dis.hdc, &dis.rc_item);
-            }
-        }
-        return true;
-    }
+/// An item of the list of the excluded programs (owner drawn): its text as shown and whether it is
+/// found, in `items` (else gray after the warning icon, `warning` at `icon_size`), from
+/// `text_left` of the item (after the place of the icon while some item is not found). A selected
+/// item on a tint of the highlight, stronger while the list has the focus: its text keeps its
+/// color (the gray of one not found), as the .NET version.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_owner_draw_excluded_item(
+    parent: Handle,
+    lparam: isize,
+    dpi: u32,
+    palette: &ThemePalette,
+    items: &[(String, bool)],
+    text_left: i32,
+    warning: Handle,
+    icon_size: i32,
+) -> bool {
+    let Some(dis) = list_draw_item(lparam) else {
+        return false;
+    };
+    let selected = (dis.item_state & ODS_SELECTED) != 0;
+    let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
 
-    let (bg_color, fg_color) = if is_nav {
-        if selected {
-            if palette.dark {
-                (DARK_NAV_SELECTED_BG, 0x00FF_FFFF)
-            } else {
-                (LIGHT_NAV_SELECTED_BG, LIGHT_TEXT)
-            }
-        } else {
-            (palette.surface_color, palette.text_color)
-        }
-    } else if selected {
+    let bg = if selected && dis.item_id != u32::MAX {
+        let list_focused = unsafe { GetFocus() } == dis.hwnd_item;
         if palette.dark {
-            (DARK_EXCL_SELECTED_BG, 0x00FF_FFFF)
+            blend(palette.surface_color, DARK_EXCL_SELECTED_BG, if list_focused { 0.7 } else { 0.4 })
         } else {
-            unsafe {
-                (
-                    GetSysColor(COLOR_HIGHLIGHT),
-                    GetSysColor(COLOR_HIGHLIGHTTEXT),
-                )
-            }
+            let highlight = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
+            blend(palette.surface_color, highlight, if list_focused { 0.25 } else { 0.12 })
         }
     } else {
-        (palette.surface_color, palette.text_color)
+        palette.surface_color
     };
+    fill_solid(dis.hdc, &dis.rc_item, bg);
 
-    let bg_brush = unsafe { CreateSolidBrush(bg_color) };
-    if !bg_brush.is_null() {
-        unsafe {
-            FillRect(dis.hdc, &dis.rc_item, bg_brush);
-            DeleteObject(bg_brush);
+    if let Some((text, found)) = items.get(dis.item_id as usize) {
+        let found = *found;
+        let rc = dis.rc_item;
+        if !found && !warning.is_null() {
+            let y = rc.top + (rc.bottom - rc.top - icon_size) / 2;
+            draw_icon(dis.hdc, warning, rc.left + scale_dpi(2, dpi), y, icon_size);
         }
+        let color = if found { palette.text_color } else { palette.muted_color };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        draw_owner_item_text(dis.hdc, dis.hwnd_item, rc, text_left, 0, color, false, &wide);
     }
 
-    if is_nav && selected {
-        draw_left_accent_bar(dis.hdc, dis.rc_item, dpi, palette.dark, 5);
+    if focus {
+        unsafe { DrawFocusRect(dis.hdc, &dis.rc_item) };
     }
-
-    let text_len = unsafe { SendMessageW(dis.hwnd_item, LB_GETTEXTLEN, dis.item_id as usize, 0) };
-    if text_len > 0 {
-        let mut buf = vec![0u16; text_len as usize + 1];
-        let copied = unsafe {
-            SendMessageW(
-                dis.hwnd_item,
-                LB_GETTEXT,
-                dis.item_id as usize,
-                buf.as_mut_ptr() as isize,
-            )
-        };
-        if copied > 0 {
-            let left_pad = scale_dpi(if is_nav { 11 } else { 6 }, dpi);
-            let right_pad = if is_nav { scale_dpi(4, dpi) } else { 0 };
-            draw_owner_item_text(
-                dis.hdc,
-                dis.hwnd_item,
-                dis.rc_item,
-                left_pad,
-                right_pad,
-                fg_color,
-                is_nav,
-                &buf[..copied as usize],
-            );
-        }
-    }
-
-    if focused && !hide_focus {
-        unsafe {
-            DrawFocusRect(dis.hdc, &dis.rc_item);
-        }
-    }
-
     true
 }
 

@@ -1,7 +1,9 @@
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::{AccelPreset, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod};
@@ -16,21 +18,24 @@ use w10wheel::{
     set_process_priority,
 };
 
+use crate::apps::describe_entry;
 use crate::dialogs::{ask_profile_name, confirm_warning, show_error_dialog, show_warning_dialog};
 use crate::icons::{IconHandle, StockIcon, cached_stock_icon, create_app_icon, system_icon_size};
 use crate::theme::{
     ControlTheme, MeasureItemStruct, ThemePalette, apply_control_theme, apply_updown_theme,
     apply_window_dark_mode, draw_icon, handle_dark_button_custom_draw, handle_owner_draw_combobox,
-    handle_owner_draw_listbox,
+    handle_owner_draw_excluded_item, handle_owner_draw_listbox,
 };
+use crate::list_search::ListSearch;
 use crate::ui_win32::{
-    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
+    ComApartment, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
     BST_CHECKED, BST_UNCHECKED, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
     CB_SETDROPPEDWIDTH, CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
     CBS_OWNERDRAWFIXED, CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, ES_NUMBER,
     FontHandle, Handle, LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETSELCOUNT, LB_GETSELITEMS,
-    LB_RESETCONTENT, LB_SETCURSEL, LB_SETITEMHEIGHT, LBN_SELCHANGE, LBS_EXTENDEDSEL,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT,
+    LB_GETCARETINDEX, LB_GETSEL, LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL,
+    LB_SETHORIZONTALEXTENT, LB_SETITEMHEIGHT, LB_SETSEL, LBN_SELCHANGE, LBS_EXTENDEDSEL,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_WANTKEYBOARDINPUT, WM_CHARTOITEM, WM_VKEYTOITEM, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT,
     TooltipManager, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
     UDS_SETBUDDYINT, UiFontKind, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_GROUP, WS_HSCROLL, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WM_CLOSE,
@@ -45,6 +50,7 @@ use crate::ui_win32::{
 };
 
 pub(crate) use w10wheel::wm_app::{ADMIN_RESTART_MESSAGE, DIALOG_STATE_MESSAGE, TRAY_SYNC_MESSAGE};
+use w10wheel::wm_app::EXCLUSION_DESCRIBED_MESSAGE;
 pub(crate) const ADMIN_RESTART_STARTED: usize = 0;
 pub(crate) const ADMIN_RESTART_CANCELED: usize = 1;
 pub(crate) const ADMIN_RESTART_FAILED: usize = 2;
@@ -189,6 +195,8 @@ const ID_FIRST_MIN_EDIT: u16 = 254;
 const ID_SWITCHING_EDIT: u16 = 255;
 
 // Page 6: Excluded Programs
+/// The page of the excluded programs
+const EXCLUSIONS_PAGE: u8 = 6;
 const ID_EXCL_LIST: u16 = 260;
 const ID_EXCL_ADD: u16 = 261;
 const ID_EXCL_REMOVE: u16 = 262;
@@ -441,6 +449,13 @@ struct SettingsState {
     excl_list: Handle,
     excl_add_btn: Handle,
     excl_remove_btn: Handle,
+    /// The excluded programs shown (their entries, as the store has them), and their texts as
+    /// shown with whether they are found (describe_entry): drawn here, and searched by the keys
+    /// typed (the list has no strings of its own)
+    excl_shown: Vec<String>,
+    excl_described: Vec<(String, bool)>,
+    excl_lookups: ExclusionLookups,
+    excl_search: ListSearch,
 }
 
 impl SettingsWindow {
@@ -572,6 +587,10 @@ impl SettingsWindow {
             excl_list: null_mut(),
             excl_add_btn: null_mut(),
             excl_remove_btn: null_mut(),
+            excl_shown: Vec::new(),
+            excl_described: Vec::new(),
+            excl_lookups: ExclusionLookups::default(),
+            excl_search: ListSearch::default(),
         });
 
         state.build_controls();
@@ -603,6 +622,7 @@ impl SettingsWindow {
         }
         show_window(self.hwnd, SW_SHOW);
         set_foreground(self.hwnd);
+        self.state.describe_exclusions_if_shown();
     }
 
     /// Shows the settings again, nothing having been loaded (e.g. the keyboard trigger turned off
@@ -677,6 +697,7 @@ unsafe extern "system" {
     fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> i32;
     fn InvalidateRect(hwnd: Handle, rect: *const Rect, erase: i32) -> i32;
     fn MapWindowPoints(from: Handle, to: Handle, points: *mut Rect, count: u32) -> i32;
+    fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 
 const LBN_SETFOCUS: u16 = 4;
@@ -743,11 +764,25 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_DRAWITEM => {
             let ctl_id = wparam as u16;
-            let is_nav = ctl_id == ID_NAV_LIST;
-            if (is_nav || ctl_id == ID_EXCL_LIST)
-                && handle_owner_draw_listbox(hwnd, lparam, state.dpi, &state.palette, is_nav)
+            if ctl_id == ID_NAV_LIST
+                && handle_owner_draw_listbox(hwnd, lparam, state.dpi, &state.palette)
             {
                 return 1;
+            }
+            if ctl_id == ID_EXCL_LIST {
+                let icon_size = scale(NOTE_ICON, state.dpi);
+                if handle_owner_draw_excluded_item(
+                    hwnd,
+                    lparam,
+                    state.dpi,
+                    &state.palette,
+                    &state.excl_described,
+                    state.exclusion_text_left(),
+                    cached_stock_icon(StockIcon::Warning, icon_size),
+                    icon_size,
+                ) {
+                    return 1;
+                }
             }
             if matches!(
                 ctl_id,
@@ -815,6 +850,21 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_SHOWWINDOW if wparam == 0 => {
             state.hide_disabled_tip();
+        }
+        EXCLUSION_DESCRIBED_MESSAGE => {
+            state.on_exclusions_described();
+            return 0;
+        }
+        // The keys of the list of the excluded programs (LBS_WANTKEYBOARDINPUT): a key down, then
+        // its character
+        WM_VKEYTOITEM if lparam as Handle == state.excl_list => {
+            return state.on_exclusion_key_down((wparam & 0xFFFF) as u32);
+        }
+        WM_CHARTOITEM if lparam as Handle == state.excl_list => {
+            if let Some(key) = char::from_u32((wparam & 0xFFFF) as u32) {
+                state.on_exclusion_char(key);
+            }
+            return -2;
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
@@ -1843,7 +1893,7 @@ impl SettingsState {
                 | LBS_NOTIFY
                 | LBS_EXTENDEDSEL
                 | LBS_OWNERDRAWFIXED
-                | LBS_HASSTRINGS
+                | LBS_WANTKEYBOARDINPUT
                 | LBS_NOINTEGRALHEIGHT,
             0,
             192,
@@ -1988,6 +2038,7 @@ impl SettingsState {
             send_msg(cb, CB_SETITEMHEIGHT, 0, scale(24, new_dpi) as isize);
         }
         self.relayout_dynamic_controls();
+        self.fit_exclusions();
         redraw_window_all(self.hwnd, false);
     }
 
@@ -2067,6 +2118,7 @@ impl SettingsState {
         }
         send_msg(self.nav_list, LB_SETCURSEL, page as usize, 0);
         redraw_window_all(self.hwnd, false);
+        self.describe_exclusions_if_shown();
     }
 
     fn retext_all(&mut self) {
@@ -2156,6 +2208,7 @@ impl SettingsState {
         self.refreshing = true;
         self.disabled_labels.clear();
         let keep_pending = !read_lists;
+        let mut excluded = None;
         {
             let shared = self.shared.borrow();
             let cfg = shared.store.config();
@@ -2390,14 +2443,10 @@ impl SettingsState {
                 cfg.switching_threshold,
             );
 
-            // Page 6: Excluded Programs (not changed when nothing is loaded: the selection stays)
-            if read_lists {
-                send_msg(self.excl_list, LB_RESETCONTENT, 0, 0);
-                for path in shared.store.exclusions().entries() {
-                    let w = to_wide(path);
-                    send_msg(self.excl_list, LB_ADDSTRING, 0, w.as_ptr() as isize);
-                }
-                enable_window(self.excl_remove_btn, false);
+            // Page 6: Excluded Programs (not changed when nothing is loaded, nor if they are the
+            // same: the selection stays)
+            if read_lists && shared.store.exclusions().entries() != self.excl_shown.as_slice() {
+                excluded = Some(shared.store.exclusions().entries().to_vec());
             }
 
             // Bottom status
@@ -2423,6 +2472,9 @@ impl SettingsState {
             NoteKind::Plain
         };
         self.set_note_kind(self.custom_status_lbl, custom_kind);
+        if let Some(entries) = excluded {
+            self.show_exclusions(entries);
+        }
 
         if !keep_pending {
             for nb in &mut self.numbers {
@@ -2937,10 +2989,16 @@ impl SettingsState {
 
             ID_EXCL_LIST if code == LBN_SETFOCUS || code == LBN_KILLFOCUS => {
                 self.invalidate_frame_of(self.excl_list);
+                // The selected items are tinted more while the list has the focus
+                invalidate(self.excl_list);
+                if code == LBN_KILLFOCUS {
+                    self.excl_search.end();
+                }
             }
             ID_EXCL_LIST if code == LBN_SELCHANGE => {
-                let sel_count = send_msg(self.excl_list, LB_GETSELCOUNT, 0, 0);
-                enable_window(self.excl_remove_btn, sel_count > 0);
+                // Selected otherwise (a click, the keys of the list): the search ends
+                self.excl_search.end();
+                self.update_exclusion_remove();
             }
             ID_EXCL_ADD if code == BN_CLICKED => self.on_add_exclusions(),
             ID_EXCL_REMOVE if code == BN_CLICKED => self.on_remove_exclusions(),
@@ -3327,6 +3385,179 @@ impl SettingsState {
         self.refresh_all();
     }
 
+    fn update_exclusion_remove(&self) {
+        let sel_count = send_msg(self.excl_list, LB_GETSELCOUNT, 0, 0);
+        enable_window(self.excl_remove_btn, sel_count > 0);
+    }
+
+    /// New excluded programs: shown as they were (an item already shown keeps its text until it
+    /// is looked up again), else as they are written and found, none selected. Looked up if the
+    /// list is shown.
+    fn show_exclusions(&mut self, entries: Vec<String>) {
+        let known: HashMap<&String, &(String, bool)> =
+            self.excl_shown.iter().zip(&self.excl_described).collect();
+        let described: Vec<(String, bool)> = entries
+            .iter()
+            .map(|entry| known.get(entry).map_or_else(|| (entry.clone(), true), |&d| d.clone()))
+            .collect();
+        self.excl_described = described;
+        self.excl_shown = entries;
+        send_msg(self.excl_list, LB_RESETCONTENT, 0, 0);
+        // Item data only (no strings): drawn from excl_described
+        for i in 0..self.excl_shown.len() {
+            send_msg(self.excl_list, LB_ADDSTRING, 0, i as isize);
+        }
+        self.fit_exclusions();
+        self.update_exclusion_remove();
+        self.describe_exclusions_if_shown();
+    }
+
+    /// Where the texts of the excluded programs start in their items: after the place of the
+    /// warning icon while some is not found
+    fn exclusion_text_left(&self) -> i32 {
+        if self.excl_described.iter().all(|(_, found)| *found) {
+            scale(6, self.dpi)
+        } else {
+            scale(2 + NOTE_ICON + 4, self.dpi)
+        }
+    }
+
+    /// The list as wide as its longest text (scrolled horizontally)
+    fn fit_exclusions(&self) {
+        let font = self.normal_font.as_ref().map_or(null_mut(), |f| f.raw());
+        let widest = self
+            .excl_described
+            .iter()
+            .map(|(text, _)| measure_text_width(self.hwnd, font, text))
+            .max()
+            .unwrap_or(0);
+        let extent = if widest == 0 { 0 } else { widest + self.exclusion_text_left() + scale(6, self.dpi) };
+        send_msg(self.excl_list, LB_SETHORIZONTALEXTENT, extent.max(0) as usize, 0);
+    }
+
+    /// The excluded programs looked up while their list is shown (its page, in the dialog shown):
+    /// when they change, and again when it is shown (a program may have been uninstalled meanwhile)
+    fn describe_exclusions_if_shown(&mut self) {
+        if self.selected_page == EXCLUSIONS_PAGE && is_window_visible(self.hwnd) {
+            self.describe_exclusions();
+        }
+    }
+
+    fn describe_exclusions(&mut self) {
+        let lookups = &mut self.excl_lookups;
+        for entry in &self.excl_shown {
+            if lookups.looking_up.insert(entry.clone()) {
+                lookups.waiting.push_back(entry.clone());
+            }
+        }
+        self.start_exclusion_lookups();
+    }
+
+    /// The waiting lookups started, up to MAX_EXCLUSION_LOOKUPS at a time: each on a thread of
+    /// its own (COM, STA, for the shell), which posts EXCLUSION_DESCRIBED_MESSAGE once done
+    fn start_exclusion_lookups(&mut self) {
+        let lookups = &mut self.excl_lookups;
+        while lookups.running < MAX_EXCLUSION_LOOKUPS {
+            let Some(entry) = lookups.waiting.pop_front() else {
+                break;
+            };
+            // Removed meanwhile: not looked up
+            if !self.excl_shown.contains(&entry) {
+                lookups.looking_up.remove(&entry);
+                continue;
+            }
+            let results = Arc::clone(&lookups.results);
+            let hwnd = self.hwnd as usize;
+            let looked_up = entry.clone();
+            let started = std::thread::Builder::new()
+                .name("Describe item".into())
+                .spawn(move || {
+                    let _com = ComApartment::init();
+                    let text = std::panic::catch_unwind(|| describe_entry(&looked_up)).ok();
+                    results
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((looked_up, text));
+                    unsafe { PostMessageW(hwnd as Handle, EXCLUSION_DESCRIBED_MESSAGE, 0, 0) };
+                });
+            match started {
+                Ok(_) => lookups.running += 1,
+                Err(_) => {
+                    lookups.looking_up.remove(&entry);
+                }
+            }
+        }
+    }
+
+    /// Excluded programs looked up: shown where they are still (they may have changed meanwhile),
+    /// their items drawn again (the list not filled again: its selection, its caret and its scroll
+    /// kept)
+    fn on_exclusions_described(&mut self) {
+        let results = std::mem::take(
+            &mut *self
+                .excl_lookups
+                .results
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        let mut changed = false;
+        for (entry, text) in results {
+            self.excl_lookups.running = self.excl_lookups.running.saturating_sub(1);
+            self.excl_lookups.looking_up.remove(&entry);
+            let Some(text) = text else {
+                continue;
+            };
+            for (shown, described) in self.excl_shown.iter().zip(self.excl_described.iter_mut()) {
+                if *shown == entry && *described != text {
+                    *described = text.clone();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.fit_exclusions();
+            invalidate(self.excl_list);
+        }
+        self.start_exclusion_lookups();
+    }
+
+    /// A key down in the list of the excluded programs (WM_VKEYTOITEM): -1 for what the list does
+    /// with it, -2 for nothing. The caret moved by a key: the search ends. Space in a search: a
+    /// key of it (its character comes), not the selection of the caret's item.
+    fn on_exclusion_key_down(&mut self, vk: u32) -> isize {
+        const VK_SPACE: u32 = 0x20;
+        if vk == VK_SPACE && self.excl_search.is_searching(Instant::now()) {
+            return -2;
+        }
+        // PageUp, PageDown, End, Home, the arrows (0x21..=0x28), Delete
+        if (0x21..=0x28).contains(&vk) || vk == 0x2E {
+            self.excl_search.end();
+        }
+        -1
+    }
+
+    /// A character typed in the list of the excluded programs (WM_CHARTOITEM): the next item whose
+    /// text as shown starts with the keys typed selected alone (ListSearch). Space only in a
+    /// search; the control characters are not searched.
+    fn on_exclusion_char(&mut self, key: char) {
+        let now = Instant::now();
+        if key.is_control() || (key == ' ' && !self.excl_search.is_searching(now)) {
+            return;
+        }
+        let texts: Vec<&str> = self.excl_described.iter().map(|(text, _)| text.as_str()).collect();
+        let caret = send_msg(self.excl_list, LB_GETCARETINDEX, 0, 0).max(0) as usize;
+        let caret_selected = send_msg(self.excl_list, LB_GETSEL, caret, 0) > 0;
+        if let Some(i) = self.excl_search.type_key(key, now, &texts, caret, caret_selected) {
+            // All unselected (-1), then the item alone, its caret and the anchor of a Shift
+            // selection
+            send_msg(self.excl_list, LB_SETSEL, 0, -1);
+            send_msg(self.excl_list, LB_SETSEL, 1, i as isize);
+            send_msg(self.excl_list, LB_SETANCHORINDEX, i, 0);
+            send_msg(self.excl_list, LB_SETCARETINDEX, i, 0);
+            self.update_exclusion_remove();
+        }
+    }
+
     fn on_remove_exclusions(&mut self) {
         let count = send_msg(self.excl_list, LB_GETCOUNT, 0, 0);
         let sel_count = send_msg(self.excl_list, LB_GETSELCOUNT, 0, 0);
@@ -3363,6 +3594,21 @@ impl SettingsState {
         self.refresh_all();
     }
 }
+
+/// The excluded programs being looked up (describe_entry) on threads of their own, not to stop the
+/// dialog (e.g. a network share that does not answer), nor the other items (at most
+/// MAX_EXCLUSION_LOOKUPS at a time, the others waiting), as the .NET version: those being looked up
+/// or waiting (one is not looked up again meanwhile), those waiting, how many threads run, and
+/// their results (the text, None if it failed), taken on the UI thread
+#[derive(Default)]
+struct ExclusionLookups {
+    looking_up: HashSet<String>,
+    waiting: VecDeque<String>,
+    running: usize,
+    results: Arc<Mutex<Vec<(String, Option<(String, bool)>)>>>,
+}
+
+const MAX_EXCLUSION_LOOKUPS: usize = 4;
 
 fn set_check(hwnd: Handle, checked: bool) {
     send_msg(

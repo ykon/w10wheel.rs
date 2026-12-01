@@ -110,6 +110,7 @@ pub(crate) const LBS_NOTIFY: u32 = 0x0001;
 pub(crate) const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 pub(crate) const LBS_HASSTRINGS: u32 = 0x0040;
 pub(crate) const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
+pub(crate) const LBS_WANTKEYBOARDINPUT: u32 = 0x0400;
 pub(crate) const LBS_EXTENDEDSEL: u32 = 0x0800;
 
 pub(crate) const UDS_SETBUDDYINT: u32 = 0x0002;
@@ -140,6 +141,15 @@ pub(crate) const LB_GETSELITEMS: u32 = 0x0191;
 pub(crate) const LB_SETCURSEL: u32 = 0x0186;
 pub(crate) const LB_GETCURSEL: u32 = 0x0188;
 pub(crate) const LB_SETITEMHEIGHT: u32 = 0x01A0;
+pub(crate) const LB_SETSEL: u32 = 0x0185;
+pub(crate) const LB_GETSEL: u32 = 0x0187;
+pub(crate) const LB_SETHORIZONTALEXTENT: u32 = 0x0194;
+pub(crate) const LB_SETANCHORINDEX: u32 = 0x019C;
+pub(crate) const LB_SETCARETINDEX: u32 = 0x019E;
+pub(crate) const LB_GETCARETINDEX: u32 = 0x019F;
+/// To the owner of a list box with LBS_WANTKEYBOARDINPUT: a key down, then its character
+pub(crate) const WM_VKEYTOITEM: u32 = 0x002E;
+pub(crate) const WM_CHARTOITEM: u32 = 0x002F;
 pub(crate) const STM_SETICON: u32 = 0x0170;
 pub(crate) const UDM_SETBUDDY: u32 = WM_USER + 105;
 pub(crate) const UDM_SETRANGE32: u32 = WM_USER + 111;
