@@ -341,6 +341,9 @@ impl HookApp {
 }
 
 fn handle_session_end() {
+    // The commands refused from now on (see ipc), before the GUI has taken the exit: one taken
+    // meanwhile would not run
+    ipc::request_exit();
     let _ = APP.try_with(|app| {
         if let Ok(mut app_opt) = app.try_borrow_mut()
             && let Some(app) = app_opt.as_mut()
