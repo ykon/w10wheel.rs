@@ -26,6 +26,8 @@ pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -
 
 const GA_ROOT: u32 = 2;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const WAIT_OBJECT_0: u32 = 0;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const ERROR_CANCELLED: u32 = 1223;
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
@@ -264,6 +266,7 @@ unsafe extern "system" {
         size: *mut u32,
     ) -> i32;
     fn CloseHandle(object: Handle) -> i32;
+    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn GetApplicationUserModelId(process: Handle, length: *mut u32, app_id: *mut u16) -> i32;
 }
 
@@ -1106,7 +1109,11 @@ struct KernelHandle(Handle);
 
 impl KernelHandle {
     fn open_process(pid: u32) -> Option<Self> {
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        Self::open_process_for(PROCESS_QUERY_LIMITED_INFORMATION, pid)
+    }
+
+    fn open_process_for(access: u32, pid: u32) -> Option<Self> {
+        let handle = unsafe { OpenProcess(access, 0, pid) };
         (!handle.is_null()).then_some(Self(handle))
     }
 
@@ -1125,6 +1132,25 @@ impl KernelHandle {
 impl Drop for KernelHandle {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The process of a window, opened to wait for its end
+pub(crate) struct WindowProcess(KernelHandle);
+
+impl WindowProcess {
+    /// None if it cannot be opened (e.g. it has ended)
+    pub(crate) fn open(window: usize) -> Option<Self> {
+        let mut pid = 0u32;
+        if unsafe { GetWindowThreadProcessId(window as Handle, &mut pid) } == 0 {
+            return None;
+        }
+        KernelHandle::open_process_for(SYNCHRONIZE, pid).map(Self)
+    }
+
+    /// Whether it has ended within `timeout_ms`
+    pub(crate) fn wait(&self, timeout_ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.0.0, timeout_ms) == WAIT_OBJECT_0 }
     }
 }
 

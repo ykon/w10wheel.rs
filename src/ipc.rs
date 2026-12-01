@@ -34,11 +34,17 @@
 //!   returns 1 if it has taken the command, else 0. It does not run it while answering: it runs it
 //!   later on its own thread, the commands in the order they are received. The sender exits with 0
 //!   if a window has taken it, else 1 (also if none is running: nothing is shown).
+//! - EXIT: the sender waits for the processes that have taken it to end (5000 ms at most each,
+//!   opened with SYNCHRONIZE before it is sent), so that W10Wheel can be started again right after
+//!   (its lock released). 1000 ms if one could not be opened. The exit code stays 0 (taken) if one
+//!   has not ended in time: it may still hold its lock then.
 //! - The receiver allows the message from the processes of a lower integrity
 //!   (ChangeWindowMessageFilterEx, MSGFLT_ALLOW): a command started as a user reaches W10Wheel
 //!   running as administrator (UIPI would drop it).
 
 use std::io;
+use std::thread;
+use std::time::Duration;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -59,6 +65,8 @@ const BOOL_GET_MASK: u32 = 0xF000_0000;
 const CLASS_NAME: &str = "W10Wheel.Command";
 const MESSAGE_NAME: &str = "W10Wheel.Command";
 const SEND_TIMEOUT_MS: u32 = 5000;
+const EXIT_WAIT_MS: u32 = 5000;
+const EXIT_WAIT_UNOPENED: Duration = Duration::from_millis(1000);
 
 /// The number of the message (RegisterWindowMessage), registered once, with its error (the Win32
 /// error code) read at once: the last error of a later call would be another's
@@ -97,17 +105,45 @@ pub fn decode_command(wparam: usize, lparam: isize) -> Option<IpcCommand> {
     }
 }
 
-/// To each W10Wheel running (see the protocol): true if one has taken it
+/// To each W10Wheel running (see the protocol): true if one has taken it. EXIT: then waits for the
+/// processes that have taken it to end.
 pub fn send_command(command: &IpcCommand) -> bool {
     let Ok(id) = message_id() else {
         return false;
     };
     let wparam = encode_command(command) as usize;
-    // Sent to each, also after one has taken it
-    win32::find_message_windows(CLASS_NAME)
+    let wait_exit = *command == IpcCommand::SendExit;
+    // Sent to each, also after one has taken it. Whether it has taken it, and its process (opened
+    // before: not another one given its ID after it has ended).
+    let results: Vec<(bool, Option<win32::WindowProcess>)> = win32::find_message_windows(CLASS_NAME)
         .into_iter()
-        .map(|window| win32::send_message_timeout(window, id, wparam, 0, SEND_TIMEOUT_MS) == Some(1))
-        .fold(false, |taken, one| taken | one)
+        .map(|window| {
+            let process = if wait_exit {
+                win32::WindowProcess::open(window)
+            } else {
+                None
+            };
+            let taken = win32::send_message_timeout(window, id, wparam, 0, SEND_TIMEOUT_MS) == Some(1);
+            (taken, process)
+        })
+        .collect();
+    if wait_exit {
+        let mut unopened = false;
+        for (taken, process) in &results {
+            match process {
+                // Not ended in time: taken all the same (it may still hold its lock)
+                Some(process) if *taken => {
+                    let _ = process.wait(EXIT_WAIT_MS);
+                }
+                None if *taken => unopened = true,
+                _ => {}
+            }
+        }
+        if unopened {
+            thread::sleep(EXIT_WAIT_UNOPENED);
+        }
+    }
+    results.iter().any(|(taken, _)| *taken)
 }
 
 // The window the commands taken are posted to (IPC_COMMAND_MESSAGE), and whether the exit has
