@@ -1387,12 +1387,14 @@ impl Drop for ComPtr {
     }
 }
 
-struct ComApartment {
+/// COM on this thread (STA) while it is kept: for the shell (shortcuts, the apps of the excluded
+/// programs)
+pub(crate) struct ComApartment {
     should_uninit: bool,
 }
 
 impl ComApartment {
-    fn init() -> Option<Self> {
+    pub(crate) fn init() -> Option<Self> {
         let hr =
             unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         if hr >= 0 {

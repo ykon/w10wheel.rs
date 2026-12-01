@@ -40,6 +40,11 @@ unsafe extern "system" {
 pub(crate) struct IconHandle(Handle);
 
 impl IconHandle {
+    /// An icon made elsewhere (e.g. by SHGetFileInfo), destroyed with the handle: None if null
+    pub fn from_raw(icon: Handle) -> Option<Self> {
+        (!icon.is_null()).then_some(Self(icon))
+    }
+
     pub fn raw(&self) -> Handle {
         self.0
     }

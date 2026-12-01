@@ -1044,15 +1044,14 @@ pub(crate) fn send_ipc_hwheel(point: Point, extra_info: usize) -> bool {
     )])
 }
 
-/// The path of a process excluded
-fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
-    let Some(process) = KernelHandle::open_process(pid) else {
-        return false;
-    };
+/// The full path of the program of a process (on the stack if short: it runs in the hook), given
+/// to `f`. None if it cannot be read (e.g. the process of an administrator).
+fn with_process_path<R>(pid: u32, f: impl FnOnce(&[u16]) -> R) -> Option<R> {
+    let process = KernelHandle::open_process(pid)?;
     let mut stack = [0u16; INITIAL_IMAGE_PATH_LEN];
     let mut size = stack.len() as u32;
     if unsafe { QueryFullProcessImageNameW(process.0, 0, stack.as_mut_ptr(), &mut size) } != 0 {
-        return matcher.matches_utf16(&stack[..size as usize]);
+        return Some(f(&stack[..size as usize]));
     }
     let mut cap = INITIAL_IMAGE_PATH_LEN * 2;
     while unsafe { GetLastError() } == ERROR_INSUFFICIENT_BUFFER && cap <= MAX_IMAGE_PATH_LEN {
@@ -1061,11 +1060,28 @@ fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
         if unsafe { QueryFullProcessImageNameW(process.0, 0, heap.as_mut_ptr(), &mut heap_size) }
             != 0
         {
-            return matcher.matches_utf16(&heap[..heap_size as usize]);
+            return Some(f(&heap[..heap_size as usize]));
         }
         cap *= 2;
     }
-    false
+    None
+}
+
+/// The path of a process excluded
+fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
+    with_process_path(pid, |path| matcher.matches_utf16(path)).unwrap_or(false)
+}
+
+/// The full path of the program of a process (as the settings dialog adds it)
+pub fn process_path(pid: u32) -> Option<String> {
+    with_process_path(pid, String::from_utf16_lossy)
+}
+
+/// The process of a window (its handle as a number, as post_window_message): 0 if none
+pub fn window_process_id(window: usize) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(window as Handle, &mut pid) };
+    pid
 }
 
 // The apps (UWP, and the packaged programs such as the Notepad of Windows 11) by their AUMID
@@ -1221,6 +1237,24 @@ fn frame_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> Option<&[u16]> {
     process_app_id(pid, buf)
 }
 
+/// The AUMID of a process (as the settings dialog adds an app): None if it is not of a packaged app
+pub fn app_id_of_process(pid: u32) -> Option<String> {
+    let mut buf = [0u16; APP_ID_BUF_LEN];
+    process_app_id(pid, &mut buf).map(String::from_utf16_lossy)
+}
+
+/// The AUMID of the app in a frame of ApplicationFrameHost.exe: None if it is not a frame, or its
+/// app is not found
+pub fn app_id_of_frame(window: usize) -> Option<String> {
+    let mut buf = [0u16; APP_ID_BUF_LEN];
+    frame_app_id(window as Handle, &mut buf).map(String::from_utf16_lossy)
+}
+
+/// A frame of a UWP app (a top-level window of ApplicationFrameHost.exe)
+pub fn is_app_frame_window(window: usize) -> bool {
+    is_app_frame(window as Handle)
+}
+
 /// What the check of an excluded window looks up (`is_window_excluded_at`): Windows, or a fake in
 /// the tests (which counts the lookups)
 pub(crate) trait ExclusionWindows {
@@ -1248,9 +1282,7 @@ impl ExclusionWindows for Win32Windows {
     }
 
     fn process_id(&self, hwnd: Handle) -> u32 {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        pid
+        window_process_id(hwnd as usize)
     }
 
     fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
