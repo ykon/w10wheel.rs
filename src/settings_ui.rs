@@ -3593,15 +3593,15 @@ impl SettingsState {
     }
 }
 
+/// An excluded program looked up: its entry, and its text with whether it is found (None if the
+/// lookup failed)
+type DescribedEntry = (String, Option<(String, bool)>);
+
 /// The excluded programs being looked up (describe_entry) on threads of their own, not to stop the
 /// dialog (e.g. a network share that does not answer), nor the other items (at most
 /// MAX_EXCLUSION_LOOKUPS at a time, the others waiting), as the .NET version: those being looked up
 /// or waiting (one is not looked up again meanwhile), those waiting, how many threads run, and
 /// their results (the text, None if it failed), taken on the UI thread
-/// An excluded program looked up: its entry, and its text with whether it is found (None if the
-/// lookup failed)
-type DescribedEntry = (String, Option<(String, bool)>);
-
 #[derive(Default)]
 struct ExclusionLookups {
     looking_up: HashSet<String>,

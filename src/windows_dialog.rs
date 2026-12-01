@@ -562,11 +562,17 @@ impl WindowsDialog {
         let selected = self.selected();
         enable_window(self.ok_btn, !selected.is_empty());
         // Enabled while the focus is not on a button (in the list or the filter): the default
-        // button, which the dialog does not make of a disabled one when the focus left a button
+        // button, which the dialog does not make of a disabled one when the focus left a button.
+        // The others not: one with the focus left by a click in the list (not through the dialog
+        // keys) stays the default otherwise.
         if !selected.is_empty() {
             let focus = unsafe { GetFocus() };
-            if !self.buttons().contains(&focus) {
-                send_msg(self.ok_btn, BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, 1);
+            let buttons = self.buttons();
+            if !buttons.contains(&focus) {
+                for button in buttons {
+                    let style = if button == self.ok_btn { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
+                    send_msg(button, BM_SETSTYLE, style as usize, 1);
+                }
             }
         }
         let caret = send_msg(self.list, LB_GETCARETINDEX, 0, 0);
