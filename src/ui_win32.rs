@@ -152,6 +152,9 @@ const LB_GETTOPINDEX: u32 = 0x018E;
 const LB_SETTOPINDEX: u32 = 0x0197;
 const LB_GETANCHORINDEX: u32 = 0x019D;
 const WM_SETREDRAW: u32 = 0x000B;
+const WM_HSCROLL: u32 = 0x0114;
+const SB_HORZ: i32 = 0;
+const SB_THUMBPOSITION: usize = 4;
 pub(crate) const STM_SETICON: u32 = 0x0170;
 pub(crate) const UDM_SETBUDDY: u32 = WM_USER + 105;
 pub(crate) const UDM_SETRANGE32: u32 = WM_USER + 111;
@@ -437,6 +440,7 @@ unsafe extern "system" fn cancel_system_dialog(hwnd: Handle, _: isize) -> i32 {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetScrollPos(hwnd: Handle, bar: i32) -> i32;
     fn RegisterClassExW(wnd_class: *const WndClassExW) -> u16;
     fn DefWindowProcW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn CreateWindowExW(
@@ -818,12 +822,13 @@ pub(crate) fn move_window(hwnd: Handle, x: i32, y: i32, w: i32, h: i32) {
 
 /// The strings of items of a list box (LBS_HASSTRINGS) replaced, `(index, text)`: their
 /// selection, the caret, the anchor of a Shift selection and the scroll kept (a string is replaced
-/// by deleting and inserting it)
+/// by deleting and inserting it: the list emptied, e.g. of its only item, scrolls back to the left)
 pub(crate) fn set_list_item_texts(list: Handle, texts: &[(usize, &str)]) {
     let count = send_msg(list, LB_GETCOUNT, 0, 0).max(0) as usize;
     let caret = send_msg(list, LB_GETCARETINDEX, 0, 0);
     let anchor = send_msg(list, LB_GETANCHORINDEX, 0, 0);
     let top = send_msg(list, LB_GETTOPINDEX, 0, 0);
+    let left = unsafe { GetScrollPos(list, SB_HORZ) };
     send_msg(list, WM_SETREDRAW, 0, 0);
     for &(i, text) in texts {
         if i >= count {
@@ -845,6 +850,9 @@ pub(crate) fn set_list_item_texts(list: Handle, texts: &[(usize, &str)]) {
     }
     if top >= 0 {
         send_msg(list, LB_SETTOPINDEX, top as usize, 0);
+    }
+    if left > 0 {
+        send_msg(list, WM_HSCROLL, ((left as usize) << 16) | SB_THUMBPOSITION, 0);
     }
     send_msg(list, WM_SETREDRAW, 1, 0);
     invalidate(list);
@@ -1668,6 +1676,35 @@ mod tests {
         let mut buf = vec![0u16; 256];
         let n = send_msg(list, 0x0189 /* LB_GETTEXT */, i, buf.as_mut_ptr() as isize);
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    #[test]
+    fn the_horizontal_scroll_of_a_list_of_one_item_is_kept_when_its_text_is_replaced() {
+        let list = create_window(
+            0,
+            "LISTBOX",
+            "",
+            WS_HSCROLL | LBS_EXTENDEDSEL | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+            0,
+            0,
+            200,
+            60,
+            null_mut(),
+            0,
+            null_mut(),
+        );
+        assert!(!list.is_null());
+        let w = to_wide("aumid:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        send_msg(list, LB_ADDSTRING, 0, w.as_ptr() as isize);
+        send_msg(list, LB_SETHORIZONTALEXTENT, 1000, 0);
+        send_msg(list, WM_HSCROLL, (150 << 16) | SB_THUMBPOSITION, 0);
+        assert_eq!(unsafe { GetScrollPos(list, SB_HORZ) }, 150);
+
+        set_list_item_texts(list, &[(0, "Calculator (Microsoft.WindowsCalculator_8wekyb3d8bbwe!App)")]);
+
+        assert_eq!(list_text(list, 0), "Calculator (Microsoft.WindowsCalculator_8wekyb3d8bbwe!App)");
+        assert_eq!(unsafe { GetScrollPos(list, SB_HORZ) }, 150);
+        destroy_window(list);
     }
 
     #[test]
