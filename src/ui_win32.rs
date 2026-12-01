@@ -140,6 +140,21 @@ pub(crate) const LB_GETSELITEMS: u32 = 0x0191;
 pub(crate) const LB_SETCURSEL: u32 = 0x0186;
 pub(crate) const LB_GETCURSEL: u32 = 0x0188;
 pub(crate) const LB_SETITEMHEIGHT: u32 = 0x01A0;
+pub(crate) const LB_SETSEL: u32 = 0x0185;
+pub(crate) const LB_GETSEL: u32 = 0x0187;
+pub(crate) const LB_SETHORIZONTALEXTENT: u32 = 0x0194;
+pub(crate) const LB_SETANCHORINDEX: u32 = 0x019C;
+pub(crate) const LB_SETCARETINDEX: u32 = 0x019E;
+pub(crate) const LB_GETCARETINDEX: u32 = 0x019F;
+const LB_INSERTSTRING: u32 = 0x0181;
+const LB_DELETESTRING: u32 = 0x0182;
+const LB_GETTOPINDEX: u32 = 0x018E;
+const LB_SETTOPINDEX: u32 = 0x0197;
+const LB_GETANCHORINDEX: u32 = 0x019D;
+const WM_SETREDRAW: u32 = 0x000B;
+const WM_HSCROLL: u32 = 0x0114;
+const SB_HORZ: i32 = 0;
+const SB_THUMBPOSITION: usize = 4;
 pub(crate) const STM_SETICON: u32 = 0x0170;
 pub(crate) const UDM_SETBUDDY: u32 = WM_USER + 105;
 pub(crate) const UDM_SETRANGE32: u32 = WM_USER + 111;
@@ -425,6 +440,7 @@ unsafe extern "system" fn cancel_system_dialog(hwnd: Handle, _: isize) -> i32 {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetScrollPos(hwnd: Handle, bar: i32) -> i32;
     fn RegisterClassExW(wnd_class: *const WndClassExW) -> u16;
     fn DefWindowProcW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn CreateWindowExW(
@@ -801,6 +817,49 @@ pub(crate) fn set_focus(hwnd: Handle) {
 pub(crate) fn move_window(hwnd: Handle, x: i32, y: i32, w: i32, h: i32) {
     if !hwnd.is_null() {
         unsafe { SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+}
+
+/// The strings of items of a list box (LBS_HASSTRINGS) replaced, `(index, text)`: their
+/// selection, the caret, the anchor of a Shift selection and the scroll kept (a string is replaced
+/// by deleting and inserting it: the list emptied, e.g. of its only item, scrolls back to the left)
+pub(crate) fn set_list_item_texts(list: Handle, texts: &[(usize, &str)]) {
+    let count = send_msg(list, LB_GETCOUNT, 0, 0).max(0) as usize;
+    let caret = send_msg(list, LB_GETCARETINDEX, 0, 0);
+    let anchor = send_msg(list, LB_GETANCHORINDEX, 0, 0);
+    let top = send_msg(list, LB_GETTOPINDEX, 0, 0);
+    let left = unsafe { GetScrollPos(list, SB_HORZ) };
+    send_msg(list, WM_SETREDRAW, 0, 0);
+    for &(i, text) in texts {
+        if i >= count {
+            continue;
+        }
+        let selected = send_msg(list, LB_GETSEL, i, 0) > 0;
+        let w = to_wide(text);
+        send_msg(list, LB_DELETESTRING, i, 0);
+        send_msg(list, LB_INSERTSTRING, i, w.as_ptr() as isize);
+        if selected {
+            send_msg(list, LB_SETSEL, 1, i as isize);
+        }
+    }
+    if anchor >= 0 {
+        send_msg(list, LB_SETANCHORINDEX, anchor as usize, 0);
+    }
+    if caret >= 0 {
+        send_msg(list, LB_SETCARETINDEX, caret as usize, 0);
+    }
+    if top >= 0 {
+        send_msg(list, LB_SETTOPINDEX, top as usize, 0);
+    }
+    // The position of SB_THUMBPOSITION has 16 bits: one past 65535 px (an item of some 12000
+    // characters) comes back to another place, left so (only the scroll is off)
+    if left > 0 {
+        send_msg(list, WM_HSCROLL, ((left as usize) << 16) | SB_THUMBPOSITION, 0);
+    }
+    send_msg(list, WM_SETREDRAW, 1, 0);
+    // With its scroll bars (not drawn while the redraw was off)
+    unsafe {
+        let _ = RedrawWindow(list, null(), null_mut(), RDW_ERASE | RDW_INVALIDATE | RDW_FRAME);
     }
 }
 
@@ -1387,12 +1446,14 @@ impl Drop for ComPtr {
     }
 }
 
-struct ComApartment {
+/// COM on this thread (STA) while it is kept: for the shell (shortcuts, the apps of the excluded
+/// programs)
+pub(crate) struct ComApartment {
     should_uninit: bool,
 }
 
 impl ComApartment {
-    fn init() -> Option<Self> {
+    pub(crate) fn init() -> Option<Self> {
         let hr =
             unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         if hr >= 0 {
@@ -1615,6 +1676,81 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    fn list_text(list: Handle, i: usize) -> String {
+        let mut buf = vec![0u16; 256];
+        let n = send_msg(list, 0x0189 /* LB_GETTEXT */, i, buf.as_mut_ptr() as isize);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    #[test]
+    fn the_horizontal_scroll_of_a_list_of_one_item_is_kept_when_its_text_is_replaced() {
+        let list = create_window(
+            0,
+            "LISTBOX",
+            "",
+            WS_HSCROLL | LBS_EXTENDEDSEL | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+            0,
+            0,
+            200,
+            60,
+            null_mut(),
+            0,
+            null_mut(),
+        );
+        assert!(!list.is_null());
+        let w = to_wide("aumid:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        send_msg(list, LB_ADDSTRING, 0, w.as_ptr() as isize);
+        send_msg(list, LB_SETHORIZONTALEXTENT, 1000, 0);
+        send_msg(list, WM_HSCROLL, (150 << 16) | SB_THUMBPOSITION, 0);
+        assert_eq!(unsafe { GetScrollPos(list, SB_HORZ) }, 150);
+
+        set_list_item_texts(list, &[(0, "Calculator (Microsoft.WindowsCalculator_8wekyb3d8bbwe!App)")]);
+
+        assert_eq!(list_text(list, 0), "Calculator (Microsoft.WindowsCalculator_8wekyb3d8bbwe!App)");
+        assert_eq!(unsafe { GetScrollPos(list, SB_HORZ) }, 150);
+        destroy_window(list);
+    }
+
+    #[test]
+    fn the_texts_of_list_items_are_replaced_keeping_their_selection_caret_and_scroll() {
+        let list = create_window(
+            0,
+            "LISTBOX",
+            "",
+            WS_VSCROLL | LBS_EXTENDEDSEL | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+            0,
+            0,
+            200,
+            60,
+            null_mut(),
+            0,
+            null_mut(),
+        );
+        assert!(!list.is_null());
+        for i in 0..20 {
+            let w = to_wide(&format!("item {i}"));
+            send_msg(list, LB_ADDSTRING, 0, w.as_ptr() as isize);
+        }
+        send_msg(list, LB_SETSEL, 1, 3);
+        send_msg(list, LB_SETSEL, 1, 5);
+        send_msg(list, LB_SETANCHORINDEX, 3, 0);
+        send_msg(list, LB_SETCARETINDEX, 5, 0);
+        send_msg(list, LB_SETTOPINDEX, 4, 0);
+
+        set_list_item_texts(list, &[(3, "three"), (4, "four"), (99, "none")]);
+
+        assert_eq!(list_text(list, 3), "three");
+        assert_eq!(list_text(list, 4), "four");
+        assert_eq!(list_text(list, 5), "item 5");
+        assert_eq!(send_msg(list, LB_GETCOUNT, 0, 0), 20);
+        let selected: Vec<usize> = (0..20).filter(|&i| send_msg(list, LB_GETSEL, i, 0) > 0).collect();
+        assert_eq!(selected, [3, 5]);
+        assert_eq!(send_msg(list, LB_GETCARETINDEX, 0, 0), 5);
+        assert_eq!(send_msg(list, LB_GETANCHORINDEX, 0, 0), 3);
+        assert_eq!(send_msg(list, LB_GETTOPINDEX, 0, 0), 4);
+        destroy_window(list);
+    }
 
     #[test]
     fn parses_single_and_multiselect_open_file_buffers() {

@@ -91,7 +91,7 @@ push と pull request でも同じテスト・ビルドが行われ、zip と `.
 
 ## 実装の概要
 
-Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップを実装しています。
+Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップ、2.12.0 の UWP アプリの除外を実装しています。
 
 - **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier`・文字コード（UTF-8 / BOM 付き UTF-16 / UTF-32）・改行コードを保持します。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
 - **設定画面・トレイ**:
@@ -99,7 +99,7 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
   - **日英切り替え**: `uiLanguage`（`en` / `ja`）に応じて設定画面・確認ダイアログ・トレイメニュー・ツールチップを即時に切り替えます。日本語の文言は Java 版・.NET 版と同じです。
   - **ライト / ダークモード**: `AppsUseLightTheme` をレジストリ監視し、実行中の切り替えにも追従します。
   - **トレイ常駐**: 起動時は設定画面を開かずタスクトレイに常駐します（設定画面から管理者として再起動したときは開きます）。左ダブルクリックで一時停止の切り替え、右クリックメニュー（**設定...** / リマップ設定... / 一時停止 / バージョン情報 / 終了）。
-  - **除外プログラムの選択**: ファイルダイアログ（`.exe` のみ表示、複数選択可）。ショートカット（`.lnk`）が選ばれた場合は `IShellLinkW` でリンク先の実行ファイルを追加します。
+  - **除外プログラムの選択**: 「ウィンドウから追加...」は開いているウィンドウ（タスクバーと同じ条件で `EnumWindows`）の一覧から選び、そのプログラムを追加します（一覧とアイコンは別スレッドで取得。上の欄に入力した文字でタイトル・プログラム・登録先を絞り込み、選んだウィンドウの登録先を一覧の下に表示）。「参照...」はファイルダイアログ（`.exe` のみ表示、複数選択可）で、ショートカット（`.lnk`）が選ばれた場合は `IShellLinkW` でリンク先の実行ファイルを追加します。一覧ではアプリを名前（`shell:AppsFolder`）で表示し、見つからない項目には警告アイコンを付けます（別スレッドで最大 4 件ずつ確認）。一覧の文字列は表示中の名前で、スクリーンリーダーで読め、キー入力ではリストボックス標準の頭文字検索になります。
 - **IPC・OS 統合**:
   - **W10Message**: `MOUSEEVENTF_HWHEEL`（`mouseData=1`、`dwExtraInfo=W10_MESSAGE_*`）で Java 版・.NET 版・Rust 版の間で `--sendExit` / `--sendPassMode [true|false]` / `--sendReloadProp` / `--sendInitState` を送受信します（一時停止中も受信可能）。
   - **管理者として再起動**: `TokenElevation` で判定し、`adminCheck=true` の起動時確認と設定画面の「管理者として再起動」（`ShellExecuteExW` + `"runas"` + `--restartAdmin`）に対応します。
@@ -111,6 +111,7 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
 - **除外プログラム**:
   - **共通ファイル**: `%USERPROFILE%\.W10Wheel.exclusions`（および `.W10Wheel.<名前>.exclusions`）をプロファイルの読み込み・追加・削除・初期化・保存と連動して管理します（空の場合は削除、シンボリックリンクはリンクを保ったまま空にします）。
   - **判定**: `WindowFromPoint` と `GetAncestor(GA_ROOT)` でカーソル下と親のトップレベルウィンドウのプロセスの実行ファイル（`QueryFullProcessImageNameW`）を取得し、`RtlUpcaseUnicodeChar` で大文字小文字を区別せずに比較します（WebView2 など別プロセスの子ウィンドウにも対応、除外リストが空なら判定しません）。
+  - **アプリ（AUMID）**: `aumid:<AUMID>` の行は UWP アプリやパッケージ版のアプリを AUMID で除外します（更新でパスが変わっても有効）。プロセスの AUMID（`GetApplicationUserModelId`）と、`ApplicationFrameHost.exe` のフレーム（`ApplicationFrameWindow`）に設定された AUMID（`SHGetPropertyStoreForWindow` の `PKEY_AppUserModel_ID`、なければ `CoreWindow` のプロセスの AUMID）で判定します。パスはパスの項目があるとき、AUMID はアプリの項目があるときだけ取得します。
 - **トリガー・入力**:
   - **マウスのトリガー（12 種類）**: `LR` / `Left` / `Right`（`pollTimeout` の同時押し判定）、`Middle` / `X1` / `X2`（`scrollLocktime` による固定、`sendMiddleClick`）、`LeftDrag` / `RightDrag` / `MiddleDrag` / `X1Drag` / `X2Drag`（`draggedLock`、動かさずに離したらクリックを再送）、`None`。
   - **キーボードトリガー**: `WH_KEYBOARD_LL` による 23 キーから選択（押し続けた時のリピートは抑止。`VK_PAUSE` も他のキーと同じ）、マウスとキーボードのトリガーの相互キャンセル。他のソフトが送ったキーは扱いません。

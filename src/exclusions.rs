@@ -74,15 +74,42 @@ fn full_path(path: &str) -> Option<String> {
     }
 }
 
+/// The prefix of an app's entry: an app (UWP, or a packaged program such as the Notepad of Windows
+/// 11) excluded by its AUMID (Application User Model ID), as .NET (Apps): the path of a packaged
+/// program changes at each of its updates, and the window of a UWP app is often of
+/// ApplicationFrameHost.exe, the same for all of them. An older version keeps such a line as a
+/// relative path, which matches no program.
+const APP_PREFIX: &str = "aumid:";
+
+/// The entry that excludes an app by its AUMID
+pub fn entry_of_app(app_id: &str) -> String {
+    format!("{APP_PREFIX}{app_id}")
+}
+
+/// The AUMID of an app's entry: its prefix in any case, the spaces after it dropped. None for a
+/// path, or for the prefix alone (kept as a path, never matched, as an older version keeps it).
+pub fn app_id_of_entry(entry: &str) -> Option<&str> {
+    let prefix = entry.get(..APP_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(APP_PREFIX) {
+        return None;
+    }
+    let id = entry[APP_PREFIX.len()..].trim();
+    (!id.is_empty()).then_some(id)
+}
+
 /// A line of the exclusions (or a path added) as it is kept and compared, as .NET
 /// (Ctx.Exclusion.SetPrograms): the spaces and the quotes around it dropped (e.g. pasted from
 /// "Copy as path" of Explorer: no path can have a quote), and a full path written as Windows gives
 /// the path of a process ("/" as "\", ".." resolved...). A relative one (e.g. written in the file by
-/// hand) is kept as it is: it would be taken from the current folder. None if empty.
+/// hand) is kept as it is: it would be taken from the current folder. An app's entry is kept as
+/// `entry_of_app` writes it. None if empty.
 pub fn normalize_exclusion_entry(line: &str) -> Option<String> {
     let unquoted = line.trim().trim_matches('"').trim();
     if unquoted.is_empty() {
         return None;
+    }
+    if let Some(id) = app_id_of_entry(unquoted) {
+        return Some(entry_of_app(id));
     }
     let path = unquoted.replace('/', "\\");
     if is_fully_qualified(&path) {
@@ -92,63 +119,75 @@ pub fn normalize_exclusion_entry(line: &str) -> Option<String> {
     }
 }
 
+/// Whether a set of upcased keys has `units` upcased (on the stack if short: it runs in the hook)
+fn contains_upcased(set: &HashSet<Box<[u16]>>, units: &[u16]) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    if units.len() <= STACK_PATH_LEN {
+        let mut stack = [0u16; STACK_PATH_LEN];
+        for (dst, &src) in stack.iter_mut().zip(units.iter()) {
+            *dst = ntfs_upcase_unit(src);
+        }
+        return set.contains(&stack[..units.len()]);
+    }
+    let mut heap = Vec::new();
+    ntfs_upcase_utf16_slice(units, &mut heap);
+    set.contains(heap.as_slice())
+}
+
+/// The excluded programs as the hooks look them up: the full paths of their .exe, and the apps by
+/// their AUMID, both without case (as the file system and Windows compare them). Each kind is
+/// looked up only if one of it is excluded (`has_paths`, `has_apps`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExclusionMatcher {
-    entries: HashSet<Box<[u16]>>,
+    paths: HashSet<Box<[u16]>>,
+    apps: HashSet<Box<[u16]>>,
 }
 
 impl ExclusionMatcher {
+    /// No program excluded (the default): nothing is looked up
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.paths.is_empty() && self.apps.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.paths.len() + self.apps.len()
+    }
+
+    /// No path excluded (only apps): the paths of the windows are not looked up
+    pub fn has_paths(&self) -> bool {
+        !self.paths.is_empty()
+    }
+
+    /// No app excluded: the AUMIDs of the windows are not looked up (only the paths)
+    pub fn has_apps(&self) -> bool {
+        !self.apps.is_empty()
     }
 
     pub fn matches_utf16(&self, units: &[u16]) -> bool {
-        if self.entries.is_empty() {
-            return false;
-        }
-        if units.len() <= STACK_PATH_LEN {
-            let mut stack = [0u16; STACK_PATH_LEN];
-            for (dst, &src) in stack.iter_mut().zip(units.iter()) {
-                *dst = ntfs_upcase_unit(src);
-            }
-            return self.entries.contains(&stack[..units.len()]);
-        }
-        let mut heap = Vec::new();
-        ntfs_upcase_utf16_slice(units, &mut heap);
-        self.entries.contains(heap.as_slice())
+        contains_upcased(&self.paths, units)
     }
 
     pub fn matches_path(&self, path: &str) -> bool {
-        if self.entries.is_empty() {
+        if self.paths.is_empty() {
             return false;
         }
-        let mut stack = [0u16; STACK_PATH_LEN];
-        let mut len = 0usize;
-        let mut heap = Vec::new();
-        for unit in path.encode_utf16() {
-            let up = ntfs_upcase_unit(unit);
-            if heap.is_empty() {
-                if len < STACK_PATH_LEN {
-                    stack[len] = up;
-                    len += 1;
-                } else {
-                    heap.reserve(STACK_PATH_LEN * 2);
-                    heap.extend_from_slice(&stack);
-                    heap.push(up);
-                }
-            } else {
-                heap.push(up);
-            }
+        let units: Vec<u16> = path.encode_utf16().collect();
+        contains_upcased(&self.paths, &units)
+    }
+
+    /// An app excluded by its AUMID (as GetApplicationUserModelId gives it, without its null)
+    pub fn matches_app_utf16(&self, units: &[u16]) -> bool {
+        contains_upcased(&self.apps, units)
+    }
+
+    pub fn matches_app(&self, app_id: &str) -> bool {
+        if self.apps.is_empty() {
+            return false;
         }
-        if heap.is_empty() {
-            self.entries.contains(&stack[..len])
-        } else {
-            self.entries.contains(heap.as_slice())
-        }
+        let units: Vec<u16> = app_id.encode_utf16().collect();
+        contains_upcased(&self.apps, &units)
     }
 }
 
@@ -233,9 +272,14 @@ impl ExclusionList {
     }
 
     pub fn to_matcher(&self) -> ExclusionMatcher {
-        ExclusionMatcher {
-            entries: self.keys.clone(),
+        let mut matcher = ExclusionMatcher::default();
+        for entry in &self.paths {
+            match app_id_of_entry(entry) {
+                Some(id) => matcher.apps.insert(ntfs_upcase_utf16(id)),
+                None => matcher.paths.insert(ntfs_upcase_utf16(entry)),
+            };
         }
+        matcher
     }
 }
 
@@ -501,5 +545,56 @@ mod tests {
         // Matched as the process path Windows gives
         let list = ExclusionList::from_lines(["C:/Games/old/../Game.EXE"]);
         assert!(list.to_matcher().matches_path("c:\\games\\game.exe"));
+    }
+
+    const UWP_APP: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+
+    #[test]
+    fn the_entries_of_the_apps_are_kept_as_written_once_beside_the_paths() {
+        let app = entry_of_app(UWP_APP);
+        let list = ExclusionList::from_lines([
+            format!(" AUMID: {UWP_APP} "),
+            "C:\\Games\\game.exe".to_owned(),
+            app.to_uppercase(),
+            "\"aumid:".to_owned() + UWP_APP + "\"",
+            // The prefix alone has no AUMID: kept as a path (never matched), as an older version
+            "aumid:".to_owned(),
+        ]);
+        assert_eq!(
+            list.entries(),
+            &[app.as_str(), "C:\\Games\\game.exe", "aumid:"]
+        );
+        assert!(list.contains(&app.to_lowercase()));
+
+        let matcher = list.to_matcher();
+        assert!(matcher.has_paths() && matcher.has_apps());
+        assert!(matcher.matches_app(&UWP_APP.to_lowercase()));
+        let wide: Vec<u16> = UWP_APP.encode_utf16().collect();
+        assert!(matcher.matches_app_utf16(&wide));
+        // An app is not a path, nor a path an app
+        assert!(!matcher.matches_path(&app));
+        assert!(!matcher.matches_app("C:\\Games\\game.exe"));
+        assert!(!matcher.matches_app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
+
+        let apps_only = ExclusionList::from_lines([&app]).to_matcher();
+        assert!(!apps_only.has_paths() && apps_only.has_apps());
+        let mut list = list;
+        assert!(list.remove(&format!("Aumid:{}", UWP_APP.to_lowercase())));
+        assert!(!list.to_matcher().has_apps());
+    }
+
+    #[test]
+    fn an_entry_is_an_apps_only_with_its_prefix() {
+        assert_eq!(app_id_of_entry(&format!("aumid:{UWP_APP}")), Some(UWP_APP));
+        assert_eq!(
+            app_id_of_entry(&format!("AUMID:  {UWP_APP}")),
+            Some(UWP_APP)
+        );
+        assert_eq!(app_id_of_entry("C:\\Games\\game.exe"), None);
+        assert_eq!(app_id_of_entry(&format!("C:\\aumid:{UWP_APP}")), None);
+        assert_eq!(app_id_of_entry("aumid:  "), None);
+        assert_eq!(app_id_of_entry("aum"), None);
+        // A multi-byte character where the prefix would end: no panic
+        assert_eq!(app_id_of_entry("aumiä"), None);
     }
 }

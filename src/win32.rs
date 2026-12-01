@@ -262,6 +262,7 @@ unsafe extern "system" {
         size: *mut u32,
     ) -> i32;
     fn CloseHandle(object: Handle) -> i32;
+    fn GetApplicationUserModelId(process: Handle, length: *mut u32, app_id: *mut u16) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -283,6 +284,12 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn ShellExecuteExW(exec_info: *mut ShellExecuteInfoW) -> i32;
+    fn SHGetPropertyStoreForWindow(hwnd: Handle, iid: *const Guid, store: *mut *mut c_void) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn PropVariantClear(value: *mut PropVariant) -> i32;
 }
 
 #[link(name = "user32")]
@@ -330,6 +337,13 @@ unsafe extern "system" {
     fn WindowFromPoint(point: Point) -> Handle;
     fn GetAncestor(hwnd: Handle, flags: u32) -> Handle;
     fn GetWindowThreadProcessId(hwnd: Handle, process_id: *mut u32) -> u32;
+    fn GetClassNameW(hwnd: Handle, class_name: *mut u16, max_count: i32) -> i32;
+    fn FindWindowExW(
+        parent: Handle,
+        child_after: Handle,
+        class: *const u16,
+        window: *const u16,
+    ) -> Handle;
 }
 
 fn module_handle() -> io::Result<Handle> {
@@ -1030,14 +1044,14 @@ pub(crate) fn send_ipc_hwheel(point: Point, extra_info: usize) -> bool {
     )])
 }
 
-fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
-    let Some(process) = KernelHandle::open_process(pid) else {
-        return false;
-    };
+/// The full path of the program of a process (on the stack if short: it runs in the hook), given
+/// to `f`. None if it cannot be read (e.g. the process of an administrator).
+fn with_process_path<R>(pid: u32, f: impl FnOnce(&[u16]) -> R) -> Option<R> {
+    let process = KernelHandle::open_process(pid)?;
     let mut stack = [0u16; INITIAL_IMAGE_PATH_LEN];
     let mut size = stack.len() as u32;
     if unsafe { QueryFullProcessImageNameW(process.0, 0, stack.as_mut_ptr(), &mut size) } != 0 {
-        return matcher.matches_utf16(&stack[..size as usize]);
+        return Some(f(&stack[..size as usize]));
     }
     let mut cap = INITIAL_IMAGE_PATH_LEN * 2;
     while unsafe { GetLastError() } == ERROR_INSUFFICIENT_BUFFER && cap <= MAX_IMAGE_PATH_LEN {
@@ -1046,35 +1060,293 @@ fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
         if unsafe { QueryFullProcessImageNameW(process.0, 0, heap.as_mut_ptr(), &mut heap_size) }
             != 0
         {
-            return matcher.matches_utf16(&heap[..heap_size as usize]);
+            return Some(f(&heap[..heap_size as usize]));
         }
         cap *= 2;
     }
-    false
+    None
 }
 
-pub(crate) fn is_point_excluded(point: Point, matcher: &ExclusionMatcher) -> bool {
+/// The path of a process excluded
+fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
+    with_process_path(pid, |path| matcher.matches_utf16(path)).unwrap_or(false)
+}
+
+/// The full path of the program of a process (as the settings dialog adds it)
+pub fn process_path(pid: u32) -> Option<String> {
+    with_process_path(pid, String::from_utf16_lossy)
+}
+
+/// The process of a window (its handle as a number, as post_window_message): 0 if none
+pub fn window_process_id(window: usize) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(window as Handle, &mut pid) };
+    pid
+}
+
+// The apps (UWP, and the packaged programs such as the Notepad of Windows 11) by their AUMID
+// (Application User Model ID), as .NET (Host.appIdOfProcess, Host.appIdOfFrame)
+
+/// APPLICATION_USER_MODEL_ID_MAX_LENGTH (with its null)
+const APP_ID_BUF_LEN: usize = 130 + 1;
+type AppIdBuf = [u16; APP_ID_BUF_LEN];
+
+/// The AUMID of a process (GetApplicationUserModelId): None if it is not of a packaged app or
+/// cannot be read
+fn process_app_id(pid: u32, buf: &mut AppIdBuf) -> Option<&[u16]> {
+    let process = KernelHandle::open_process(pid)?;
+    let mut len = buf.len() as u32;
+    if unsafe { GetApplicationUserModelId(process.0, &mut len, buf.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (n > 0).then_some(&buf[..n])
+}
+
+/// The frame of a UWP app: a top-level window of ApplicationFrameHost.exe, whose process is the
+/// same for all the UWP apps (e.g. Calculator, Settings), the app in a child window (CoreWindow) of
+/// its own
+fn is_app_frame(hwnd: Handle) -> bool {
+    const CLASS: &str = "ApplicationFrameWindow";
+    let mut name = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+    len > 0
+        && name[..len as usize]
+            .iter()
+            .copied()
+            .eq(CLASS.encode_utf16())
+}
+
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[repr(C)]
+struct PropertyKey {
+    fmtid: Guid,
+    pid: u32,
+}
+
+/// A PROPVARIANT (16 bytes, 24 on 64 bits): its type, 3 reserved words, then its value
+#[repr(C)]
+struct PropVariant {
+    vt: u16,
+    reserved: [u16; 3],
+    data: [usize; 2],
+}
+
+const VT_LPWSTR: u16 = 31;
+
+/// The table of IPropertyStore up to GetValue (after the 3 of IUnknown, GetCount and GetAt)
+#[repr(C)]
+struct PropertyStoreVtbl {
+    query_interface: usize,
+    add_ref: usize,
+    release: unsafe extern "system" fn(this: *mut c_void) -> u32,
+    get_count: usize,
+    get_at: usize,
+    get_value: unsafe extern "system" fn(
+        this: *mut c_void,
+        key: *const PropertyKey,
+        value: *mut PropVariant,
+    ) -> i32,
+}
+
+const IID_IPROPERTY_STORE: Guid = Guid {
+    data1: 0x886D_8EEB,
+    data2: 0x8CF2,
+    data3: 0x4446,
+    data4: [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99],
+};
+
+/// PKEY_AppUserModel_ID
+const PKEY_APP_USER_MODEL_ID: PropertyKey = PropertyKey {
+    fmtid: Guid {
+        data1: 0x9F4C_2855,
+        data2: 0x9F79,
+        data3: 0x4B39,
+        data4: [0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3],
+    },
+    pid: 5,
+};
+
+/// The AUMID set on a window (PKEY_AppUserModel_ID of SHGetPropertyStoreForWindow):
+/// ApplicationFrameHost sets the one of its app on a frame. Any success is one: GetValue gives it
+/// with S_FALSE on a thread without COM (the hook thread), as the Java version found. The store
+/// released and the value cleared however GetValue ends.
+fn window_property_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> usize {
+    let mut store: *mut c_void = null_mut();
+    if unsafe { SHGetPropertyStoreForWindow(hwnd, &IID_IPROPERTY_STORE, &mut store) } < 0
+        || store.is_null()
+    {
+        return 0;
+    }
+    let vtbl = unsafe { &**(store as *const *const PropertyStoreVtbl) };
+    let mut value = PropVariant {
+        vt: 0,
+        reserved: [0; 3],
+        data: [0; 2],
+    };
+    let hr = unsafe { (vtbl.get_value)(store, &PKEY_APP_USER_MODEL_ID, &mut value) };
+    let mut len = 0usize;
+    if hr >= 0 && value.vt == VT_LPWSTR && value.data[0] != 0 {
+        let text = value.data[0] as *const u16;
+        while len < buf.len() && unsafe { *text.add(len) } != 0 {
+            buf[len] = unsafe { *text.add(len) };
+            len += 1;
+        }
+        // Longer than an AUMID can be: none (it would match no app)
+        if len == buf.len() {
+            len = 0;
+        }
+    }
+    unsafe {
+        PropVariantClear(&mut value);
+        (vtbl.release)(store);
+    }
+    len
+}
+
+/// The AUMID of the app in a frame (is_app_frame): set on the frame, else of the process of its
+/// CoreWindow. None if it is not a frame, or its app is not found.
+fn frame_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> Option<&[u16]> {
+    if !is_app_frame(hwnd) {
+        return None;
+    }
+    let len = window_property_app_id(hwnd, buf);
+    if len > 0 {
+        return Some(&buf[..len]);
+    }
+    let class: Vec<u16> = "Windows.UI.Core.CoreWindow"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let core = unsafe { FindWindowExW(hwnd, null_mut(), class.as_ptr(), null()) };
+    if core.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(core, &mut pid) };
+    if pid == 0 {
+        return None;
+    }
+    process_app_id(pid, buf)
+}
+
+/// The AUMID of a process (as the settings dialog adds an app): None if it is not of a packaged app
+pub fn app_id_of_process(pid: u32) -> Option<String> {
+    let mut buf = [0u16; APP_ID_BUF_LEN];
+    process_app_id(pid, &mut buf).map(String::from_utf16_lossy)
+}
+
+/// The AUMID of the app in a frame of ApplicationFrameHost.exe: None if it is not a frame, or its
+/// app is not found
+pub fn app_id_of_frame(window: usize) -> Option<String> {
+    let mut buf = [0u16; APP_ID_BUF_LEN];
+    frame_app_id(window as Handle, &mut buf).map(String::from_utf16_lossy)
+}
+
+/// A frame of a UWP app (a top-level window of ApplicationFrameHost.exe)
+pub fn is_app_frame_window(window: usize) -> bool {
+    is_app_frame(window as Handle)
+}
+
+/// What the check of an excluded window looks up (`is_window_excluded_at`): Windows, or a fake in
+/// the tests (which counts the lookups)
+pub(crate) trait ExclusionWindows {
+    fn window_from_point(&self, point: Point) -> Handle;
+    /// Its top-level window (GetAncestor GA_ROOT): null if none
+    fn root_window(&self, hwnd: Handle) -> Handle;
+    fn process_id(&self, hwnd: Handle) -> u32;
+    /// The path of a process excluded
+    fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool;
+    /// The app of a process excluded (a packaged program, or the CoreWindow of a UWP app)
+    fn is_excluded_app(&self, pid: u32, matcher: &ExclusionMatcher) -> bool;
+    /// A frame of a UWP app (of ApplicationFrameHost.exe) whose app is excluded
+    fn is_excluded_frame(&self, hwnd: Handle, matcher: &ExclusionMatcher) -> bool;
+}
+
+struct Win32Windows;
+
+impl ExclusionWindows for Win32Windows {
+    fn window_from_point(&self, point: Point) -> Handle {
+        unsafe { WindowFromPoint(point) }
+    }
+
+    fn root_window(&self, hwnd: Handle) -> Handle {
+        unsafe { GetAncestor(hwnd, GA_ROOT) }
+    }
+
+    fn process_id(&self, hwnd: Handle) -> u32 {
+        window_process_id(hwnd as usize)
+    }
+
+    fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+        matches_process_id(pid, matcher)
+    }
+
+    fn is_excluded_app(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+        let mut buf = [0u16; APP_ID_BUF_LEN];
+        process_app_id(pid, &mut buf).is_some_and(|id| matcher.matches_app_utf16(id))
+    }
+
+    fn is_excluded_frame(&self, hwnd: Handle, matcher: &ExclusionMatcher) -> bool {
+        let mut buf = [0u16; APP_ID_BUF_LEN];
+        frame_app_id(hwnd, &mut buf).is_some_and(|id| matcher.matches_app_utf16(id))
+    }
+}
+
+/// The program of a process excluded: by its path, or by its app, each looked up only if one of
+/// its kind is excluded
+fn is_process_excluded(
+    windows: &impl ExclusionWindows,
+    pid: u32,
+    matcher: &ExclusionMatcher,
+) -> bool {
+    (matcher.has_paths() && windows.is_excluded_path(pid, matcher))
+        || (matcher.has_apps() && windows.is_excluded_app(pid, matcher))
+}
+
+/// Whether the window at `point` (physical coordinates, as WindowFromPoint takes them) is of an
+/// excluded program, the one the input goes to. The program of its top-level window too, if it is
+/// another: a child window can be of another process, e.g. the content of WebView2
+/// (msedgewebview2.exe) in the window of an app. A UWP app: the window found is often of
+/// ApplicationFrameHost.exe (its frame, the top-level window, e.g. its title bar), not of the app:
+/// the app of the frame is looked up then. It runs in the hook, at a down of a trigger only: with
+/// no program excluded (the default), nothing is looked up; with no app excluded, only the paths.
+pub(crate) fn is_window_excluded_at(
+    windows: &impl ExclusionWindows,
+    point: Point,
+    matcher: &ExclusionMatcher,
+) -> bool {
     if matcher.is_empty() {
         return false;
     }
-    let hwnd = unsafe { WindowFromPoint(point) };
+    let hwnd = windows.window_from_point(point);
     if hwnd.is_null() {
         return false;
     }
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid != 0 && matches_process_id(pid, matcher) {
+    let pid = windows.process_id(hwnd);
+    if pid != 0 && is_process_excluded(windows, pid, matcher) {
         return true;
     }
-    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    if !root.is_null() && root != hwnd {
-        let mut root_pid = 0u32;
-        unsafe { GetWindowThreadProcessId(root, &mut root_pid) };
-        if root_pid != 0 && root_pid != pid && matches_process_id(root_pid, matcher) {
-            return true;
-        }
-    }
-    false
+    let root = windows.root_window(hwnd);
+    let root = if root.is_null() { hwnd } else { root };
+    let root_pid = if root == hwnd {
+        pid
+    } else {
+        windows.process_id(root)
+    };
+    (root_pid != pid && root_pid != 0 && is_process_excluded(windows, root_pid, matcher))
+        || (matcher.has_apps() && windows.is_excluded_frame(root, matcher))
+}
+
+pub(crate) fn is_point_excluded(point: Point, matcher: &ExclusionMatcher) -> bool {
+    is_window_excluded_at(&Win32Windows, point, matcher)
 }
 
 impl MouseInputPacket {
@@ -1230,5 +1502,181 @@ mod tests {
         drop(first);
         drop(second);
         Ok(())
+    }
+
+    // The excluded programs by their AUMID (is_window_excluded_at), as the .NET version's
+    // ExclusionTests: a UWP app, whose top-level window is a frame of ApplicationFrameHost.exe with
+    // its CoreWindow in it (of the app's process), and a packaged program, whose path changes at its
+    // updates. A window's process is its handle.
+    mod app_exclusion {
+        use std::cell::Cell;
+        use std::collections::HashMap;
+
+        use super::super::*;
+        use crate::exclusions::{ExclusionList, entry_of_app};
+
+        const UWP_APP: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        const PACKAGED_APP: &str = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+        const EXCLUDED_PROGRAM: &str = "C:\\Games\\game.exe";
+        const FRAME_HOST: &str = "C:\\Windows\\System32\\ApplicationFrameHost.exe";
+
+        const OTHER_WINDOW: usize = 1;
+        const EXCLUDED_WINDOW: usize = 2;
+        const APP_FRAME: usize = 3;
+        const PACKAGED_WINDOW: usize = 4;
+        const APP_CORE: usize = 5;
+
+        #[derive(Default)]
+        struct FakeWindows {
+            points: HashMap<(i32, i32), usize>,
+            app_lookups: Cell<u32>,
+            path_lookups: Cell<u32>,
+        }
+
+        impl FakeWindows {
+            fn at(mut self, x: i32, y: i32, hwnd: usize) -> Self {
+                self.points.insert((x, y), hwnd);
+                self
+            }
+        }
+
+        impl ExclusionWindows for FakeWindows {
+            fn window_from_point(&self, point: Point) -> Handle {
+                *self
+                    .points
+                    .get(&(point.x, point.y))
+                    .unwrap_or(&OTHER_WINDOW) as Handle
+            }
+
+            fn root_window(&self, hwnd: Handle) -> Handle {
+                if hwnd as usize == APP_CORE {
+                    APP_FRAME as Handle
+                } else {
+                    hwnd
+                }
+            }
+
+            fn process_id(&self, hwnd: Handle) -> u32 {
+                hwnd as u32
+            }
+
+            fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+                self.path_lookups.set(self.path_lookups.get() + 1);
+                let path = match pid as usize {
+                    EXCLUDED_WINDOW => EXCLUDED_PROGRAM,
+                    APP_FRAME => FRAME_HOST,
+                    PACKAGED_WINDOW => {
+                        "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe"
+                    }
+                    APP_CORE => {
+                        "C:\\Program Files\\WindowsApps\\Microsoft.WindowsCalculator_11.2607.0.0_x64__8wekyb3d8bbwe\\CalculatorApp.exe"
+                    }
+                    _ => "C:\\Apps\\app.exe",
+                };
+                matcher.matches_path(path)
+            }
+
+            fn is_excluded_app(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+                self.app_lookups.set(self.app_lookups.get() + 1);
+                match pid as usize {
+                    APP_CORE => matcher.matches_app(UWP_APP),
+                    PACKAGED_WINDOW => matcher.matches_app(PACKAGED_APP),
+                    _ => false,
+                }
+            }
+
+            fn is_excluded_frame(&self, hwnd: Handle, matcher: &ExclusionMatcher) -> bool {
+                self.app_lookups.set(self.app_lookups.get() + 1);
+                hwnd as usize == APP_FRAME && matcher.matches_app(UWP_APP)
+            }
+        }
+
+        fn matcher(entries: &[&str]) -> ExclusionMatcher {
+            ExclusionList::from_lines(entries).to_matcher()
+        }
+
+        fn excluded_at(windows: &FakeWindows, x: i32, y: i32, matcher: &ExclusionMatcher) -> bool {
+            is_window_excluded_at(windows, Point { x, y }, matcher)
+        }
+
+        #[test]
+        fn a_uwp_app_is_excluded_by_its_aumid_on_its_frame_and_in_its_core_window() {
+            let windows = FakeWindows::default()
+                .at(100, 100, APP_FRAME)
+                .at(200, 200, APP_CORE)
+                .at(400, 400, EXCLUDED_WINDOW);
+            // The path of ApplicationFrameHost.exe is not that of the app
+            let paths = matcher(&[EXCLUDED_PROGRAM]);
+            assert!(!excluded_at(&windows, 100, 100, &paths));
+            assert!(!excluded_at(&windows, 200, 200, &paths));
+            assert!(excluded_at(&windows, 400, 400, &paths));
+
+            let both = matcher(&[EXCLUDED_PROGRAM, &entry_of_app(UWP_APP)]);
+            assert!(excluded_at(&windows, 100, 100, &both));
+            assert!(excluded_at(&windows, 200, 200, &both));
+            assert!(excluded_at(&windows, 400, 400, &both));
+            assert!(!excluded_at(&windows, 300, 300, &both));
+        }
+
+        #[test]
+        fn a_packaged_program_is_excluded_by_its_aumid_not_by_another_apps() {
+            let windows = FakeWindows::default().at(100, 100, PACKAGED_WINDOW);
+            assert!(!excluded_at(
+                &windows,
+                100,
+                100,
+                &matcher(&[&entry_of_app(UWP_APP)])
+            ));
+            assert!(excluded_at(
+                &windows,
+                100,
+                100,
+                &matcher(&[&entry_of_app(PACKAGED_APP)])
+            ));
+        }
+
+        #[test]
+        fn with_no_app_excluded_no_aumid_is_looked_up() {
+            let windows =
+                FakeWindows::default()
+                    .at(100, 100, APP_FRAME)
+                    .at(200, 200, PACKAGED_WINDOW);
+            let paths = matcher(&[EXCLUDED_PROGRAM]);
+            assert!(!excluded_at(&windows, 100, 100, &paths));
+            assert!(!excluded_at(&windows, 200, 200, &paths));
+            assert_eq!(windows.app_lookups.get(), 0);
+            assert!(windows.path_lookups.get() > 0);
+        }
+
+        #[test]
+        fn with_only_apps_excluded_no_path_is_looked_up() {
+            let windows = FakeWindows::default().at(100, 100, APP_CORE);
+            let apps = matcher(&[&entry_of_app(UWP_APP)]);
+            assert!(excluded_at(&windows, 100, 100, &apps));
+            assert!(!excluded_at(&windows, 300, 300, &apps));
+            assert_eq!(windows.path_lookups.get(), 0);
+        }
+
+        #[test]
+        fn with_nothing_excluded_nothing_is_looked_up() {
+            let windows = FakeWindows::default().at(100, 100, APP_CORE);
+            assert!(!excluded_at(
+                &windows,
+                100,
+                100,
+                &ExclusionMatcher::default()
+            ));
+            assert_eq!(windows.path_lookups.get() + windows.app_lookups.get(), 0);
+        }
+
+        #[test]
+        fn this_process_has_no_aumid_and_its_window_is_no_frame() -> io::Result<()> {
+            // The tests run unpackaged
+            let mut buf = [0u16; APP_ID_BUF_LEN];
+            assert!(process_app_id(std::process::id(), &mut buf).is_none());
+            let window = InputWindow::new()?;
+            assert!(frame_app_id(window.0, &mut buf).is_none());
+            Ok(())
+        }
     }
 }

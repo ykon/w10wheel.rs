@@ -33,6 +33,10 @@ pub use win32::{
     AdminStartResult, InstanceLock, allow_taskbar_created_message, is_process_elevated,
     post_window_message, restart_as_admin, set_process_priority, system_ui_language,
 };
+/// The program of a window as the settings dialog adds it to the excluded programs
+pub use win32::{
+    app_id_of_frame, app_id_of_process, is_app_frame_window, process_path, window_process_id,
+};
 
 thread_local! {
     // Low-level hooks, Wait timers, and the Raw Input loop run on the same thread.

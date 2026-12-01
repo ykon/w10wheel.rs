@@ -320,6 +320,9 @@ fn spawn_modal_shell(
     if hwnd.is_null() {
         return None;
     }
+    // Made on the main display: moved onto the owner's first, laid out at the DPI of the display
+    // it is on then
+    center_window(hwnd, owner);
     let dpi = dpi_for_window(hwnd);
     if dpi != base_dpi {
         resize_modal_client(hwnd, owner, dpi, scale(client_w, dpi), scale(client_h, dpi));
