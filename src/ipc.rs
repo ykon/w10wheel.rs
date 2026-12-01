@@ -1,8 +1,8 @@
-//! The commands (--sendExit, --sendPassMode, --sendReloadProp, --sendInitState) are sent by another
+//! The commands (--sendExit, --sendPause, --sendReloadProp, --sendInitState) are sent by another
 //! instance of W10Wheel, started with the command, to the one running, as window messages (no hook
-//! is needed to receive them). The protocol is shared by W10Wheel.NET, W10Wheel (Java) and
-//! W10Wheel.rs, so that the command of any of them reaches any of them running: keep it the same
-//! in all three.
+//! is needed to receive them: the mouse hook is removed while paused). The protocol is shared by
+//! W10Wheel.NET, W10Wheel (Java) and W10Wheel.rs, so that the command of any of them reaches any of
+//! them running: keep it the same in all three.
 //!
 //! Protocol (version 1):
 //! - The window: a message-only window (its parent HWND_MESSAGE) of the class "W10Wheel.Command",
@@ -48,7 +48,7 @@ use crate::wm_app::IPC_COMMAND_MESSAGE;
 
 const W10_MESSAGE_BASE: u32 = 264_816_059 & 0x0FFF_FFFF;
 pub const W10_MESSAGE_EXIT: u32 = W10_MESSAGE_BASE + 1;
-pub const W10_MESSAGE_PASSMODE: u32 = W10_MESSAGE_BASE + 2;
+pub const W10_MESSAGE_PAUSE: u32 = W10_MESSAGE_BASE + 2;
 pub const W10_MESSAGE_RELOAD_PROP: u32 = W10_MESSAGE_BASE + 3;
 pub const W10_MESSAGE_INIT_STATE: u32 = W10_MESSAGE_BASE + 4;
 
@@ -71,8 +71,8 @@ fn message_id() -> Result<u32, i32> {
 pub fn encode_command(command: &IpcCommand) -> u32 {
     match *command {
         IpcCommand::SendExit => W10_MESSAGE_EXIT,
-        IpcCommand::SendPassMode(true) => W10_MESSAGE_PASSMODE | BOOL_SET_BIT,
-        IpcCommand::SendPassMode(false) => W10_MESSAGE_PASSMODE,
+        IpcCommand::SendPause(true) => W10_MESSAGE_PAUSE | BOOL_SET_BIT,
+        IpcCommand::SendPause(false) => W10_MESSAGE_PAUSE,
         IpcCommand::SendReloadProp => W10_MESSAGE_RELOAD_PROP,
         IpcCommand::SendInitState => W10_MESSAGE_INIT_STATE,
     }
@@ -86,8 +86,8 @@ pub fn decode_command(wparam: usize, lparam: isize) -> Option<IpcCommand> {
     let raw = u32::try_from(wparam).ok()?;
     if raw == W10_MESSAGE_EXIT {
         Some(IpcCommand::SendExit)
-    } else if raw & FLAG_MASK == W10_MESSAGE_PASSMODE {
-        Some(IpcCommand::SendPassMode((raw & BOOL_GET_MASK) != 0))
+    } else if raw & FLAG_MASK == W10_MESSAGE_PAUSE {
+        Some(IpcCommand::SendPause((raw & BOOL_GET_MASK) != 0))
     } else if raw == W10_MESSAGE_RELOAD_PROP {
         Some(IpcCommand::SendReloadProp)
     } else if raw == W10_MESSAGE_INIT_STATE {
@@ -190,13 +190,13 @@ mod tests {
     #[test]
     fn the_values_of_the_commands_are_those_of_the_protocol() {
         assert_eq!(W10_MESSAGE_EXIT, 0x0FC8_C5BC);
-        assert_eq!(W10_MESSAGE_PASSMODE, 0x0FC8_C5BD);
+        assert_eq!(W10_MESSAGE_PAUSE, 0x0FC8_C5BD);
         assert_eq!(W10_MESSAGE_RELOAD_PROP, 0x0FC8_C5BE);
         assert_eq!(W10_MESSAGE_INIT_STATE, 0x0FC8_C5BF);
 
         assert_eq!(encode_command(&IpcCommand::SendExit), 0x0FC8_C5BC);
-        assert_eq!(encode_command(&IpcCommand::SendPassMode(true)), 0x1FC8_C5BD);
-        assert_eq!(encode_command(&IpcCommand::SendPassMode(false)), 0x0FC8_C5BD);
+        assert_eq!(encode_command(&IpcCommand::SendPause(true)), 0x1FC8_C5BD);
+        assert_eq!(encode_command(&IpcCommand::SendPause(false)), 0x0FC8_C5BD);
         assert_eq!(encode_command(&IpcCommand::SendReloadProp), 0x0FC8_C5BE);
         assert_eq!(encode_command(&IpcCommand::SendInitState), 0x0FC8_C5BF);
     }
@@ -204,8 +204,8 @@ mod tests {
     #[test]
     fn each_command_is_read_from_its_value() {
         assert_eq!(decode(0x0FC8_C5BC, 0), Some(IpcCommand::SendExit));
-        assert_eq!(decode(0x0FC8_C5BD, 0), Some(IpcCommand::SendPassMode(false)));
-        assert_eq!(decode(0x1FC8_C5BD, 0), Some(IpcCommand::SendPassMode(true)));
+        assert_eq!(decode(0x0FC8_C5BD, 0), Some(IpcCommand::SendPause(false)));
+        assert_eq!(decode(0x1FC8_C5BD, 0), Some(IpcCommand::SendPause(true)));
         assert_eq!(decode(0x0FC8_C5BE, 0), Some(IpcCommand::SendReloadProp));
         assert_eq!(decode(0x0FC8_C5BF, 0), Some(IpcCommand::SendInitState));
     }
@@ -215,7 +215,7 @@ mod tests {
         for top in [0x2u64, 0x4, 0x8, 0xF] {
             assert_eq!(
                 decode((top << 28) | 0x0FC8_C5BD, 0),
-                Some(IpcCommand::SendPassMode(true))
+                Some(IpcCommand::SendPause(true))
             );
         }
     }
@@ -242,8 +242,8 @@ mod tests {
     fn every_command_is_read_back_from_its_value() {
         for command in [
             IpcCommand::SendExit,
-            IpcCommand::SendPassMode(true),
-            IpcCommand::SendPassMode(false),
+            IpcCommand::SendPause(true),
+            IpcCommand::SendPause(false),
             IpcCommand::SendReloadProp,
             IpcCommand::SendInitState,
         ] {

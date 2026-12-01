@@ -656,7 +656,7 @@ fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
     }
     match cmd {
         IpcCommand::SendExit => shutdown_host(hwnd, state),
-        IpcCommand::SendPassMode(next) => set_paused(hwnd, state, next),
+        IpcCommand::SendPause(next) => set_paused(hwnd, state, next),
         IpcCommand::SendReloadProp => {
             if let Some(ref mut settings) = state.settings {
                 settings.on_reload_ipc();
@@ -820,7 +820,7 @@ fn unregister_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
 /// (e.g. X-Mouse Button Control). It is then called first, blocks the buttons it remaps and
 /// injects others, and W10Wheel ignores injected input: no mouse trigger works any more. The
 /// hooks are installed some time after the event, after the other software's, and once more later
-/// in case that software was late. Ending a pause that was not on (--sendPassMode false) does it
+/// in case that software was late. Ending a pause that was not on (--sendPause false) does it
 /// at once (see HookApp::set_paused). While paused, none is installed (both are removed).
 fn schedule_reinstall_hooks(hwnd: Handle, state: &mut TrayHostState) {
     state.reinstall_hooks_step = 1;
