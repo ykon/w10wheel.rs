@@ -101,11 +101,12 @@ struct WindowsDialog {
     refresh_btn: Handle,
     ok_btn: Handle,
     /// The windows listed, those shown (their indices, as the filter keeps them), the icons of
-    /// their programs (by entry, kept across Refresh), and where the program's column starts in an
-    /// item
+    /// their programs (by entry, kept across Refresh), the width of their widest program, and where
+    /// the program's column starts in an item
     windows: Vec<OpenWindow>,
     shown: Vec<usize>,
     icons: HashMap<String, IconHandle>,
+    program_width: i32,
     program_left: i32,
     /// The last listing started (an earlier one is dropped), and the listings done (taken here)
     listing: u32,
@@ -178,6 +179,7 @@ pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool) -> Vec<St
         windows: Vec::new(),
         shown: Vec::new(),
         icons: HashMap::new(),
+        program_width: 0,
         program_left: 0,
         listing: 0,
         results: Arc::new(Mutex::new(Vec::new())),
@@ -472,8 +474,8 @@ impl WindowsDialog {
             }
             if done.id == self.listing {
                 self.windows = done.windows;
+                self.measure_programs();
                 self.show(&HashSet::new());
-                self.fit_columns();
                 enable_window(self.refresh_btn, true);
             }
         }
@@ -496,26 +498,32 @@ impl WindowsDialog {
                 send_msg(self.list, LB_SETSEL, 1, row as isize);
             }
         }
+        self.fit_columns();
         self.update_choice();
     }
 
-    /// The program's column as wide as the programs of all the windows and its header (not moved
-    /// by the filter), the title the rest, at least half
-    fn fit_columns(&mut self) {
+    /// The program's column as wide as the programs of all the windows listed and its header:
+    /// measured once a listing is done (the filter does not change it)
+    fn measure_programs(&mut self) {
         let font = self.font();
-        let pad = scale(PAD, self.dpi);
-        let widest = self
+        self.program_width = self
             .windows
             .iter()
             .map(|w| measure_text_width(self.hwnd, font, &w.program))
             .chain(std::iter::once(measure_text_width(self.hwnd, font, tr(self.lang, "Program"))))
             .max()
             .unwrap_or(0);
-        // The vertical scroll bar is kept off the width when all the windows are shown
+    }
+
+    /// The program's column placed at the right of the list as it is now, the title the rest (at
+    /// least half): again whenever the windows shown change, the vertical scroll bar shown or
+    /// hidden by them
+    fn fit_columns(&mut self) {
+        let pad = scale(PAD, self.dpi);
         let mut client = Rect::default();
         unsafe { GetClientRect(self.list, &mut client) };
         let width = client.right - client.left;
-        self.program_left = (width - widest - 2 * pad).max(width / 2);
+        self.program_left = (width - self.program_width - 2 * pad).max(width / 2);
         let (l, _, r, _) = self.list_box();
         let x = l + scale(2, self.dpi) + self.program_left;
         move_window(self.program_lbl, x, scale(HEADER_Y, self.dpi), (r - x).max(0), scale(LINE_H, self.dpi));
