@@ -16,7 +16,7 @@ use w10wheel::remap::RemapStore;
 use w10wheel::wm_app::{DIALOG_STATE_MESSAGE, TRAY_CALLBACK_MESSAGE};
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, IPC_COMMAND_MESSAGE, InputEngine,
-    KEYBOARD_HOOK_FAILED_MESSAGE, KEYBOARD_HOOK_FAILED_ON_LOAD,
+    KEYBOARD_HOOK_FAILED_MESSAGE, KEYBOARD_HOOK_FAILED_ON_LOAD, MOUSE_HOOK_FAILED_MESSAGE,
     InstanceLock, SCROLL_ACTIVITY_MESSAGE, ScrollAxis, allow_taskbar_created_message,
     is_process_elevated, restart_as_admin, set_process_priority, system_ui_language,
 };
@@ -522,6 +522,10 @@ unsafe extern "system" fn tray_wnd_proc(
             handle_keyboard_hook_failed(state, wparam, lparam);
             return 0;
         }
+        MOUSE_HOOK_FAILED_MESSAGE => {
+            handle_mouse_hook_failed(hwnd, state, wparam);
+            return 0;
+        }
         THEME_CHANGED_MESSAGE => {
             let dark = is_windows_dark();
             flush_menu_themes();
@@ -736,6 +740,36 @@ fn handle_keyboard_hook_failed(state: &mut TrayHostState, wparam: usize, lparam:
     );
 }
 
+/// The mouse hook could not be installed at the end of a pause (HookApp::set_paused): the pause
+/// goes on. The tray shows it again (and the hook thread is told it again: a later end of the pause
+/// may have been asked meanwhile), then the error is shown.
+fn handle_mouse_hook_failed(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
+    if state.shutting_down {
+        return;
+    }
+    set_paused(hwnd, state, true);
+    let (lang, dark) = {
+        let s = state.shared.borrow();
+        (s.store.config().ui_language, s.dark)
+    };
+    let owner = state
+        .settings
+        .as_ref()
+        .filter(|s| s.is_visible())
+        .map_or(null_mut(), |s| s.hwnd());
+    let detail = std::io::Error::from_raw_os_error(wparam as u32 as i32).to_string();
+    show_error_dialog(
+        owner,
+        lang,
+        dark,
+        "W10Wheel",
+        tr(lang, "Failed mouse hook install"),
+        &detail,
+    );
+}
+
+/// The tray shows it at once; the hook thread follows (HookApp::set_paused), and tells if the
+/// pause could not end (handle_mouse_hook_failed)
 fn set_paused(hwnd: Handle, state: &mut TrayHostState, paused: bool) {
     let _ = state.control.set_paused(paused);
     state.paused = paused;
@@ -786,7 +820,8 @@ fn unregister_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
 /// (e.g. X-Mouse Button Control). It is then called first, blocks the buttons it remaps and
 /// injects others, and W10Wheel ignores injected input: no mouse trigger works any more. The
 /// hooks are installed some time after the event, after the other software's, and once more later
-/// in case that software was late. Pausing and resuming does it at once (see HookApp::set_paused).
+/// in case that software was late. Ending a pause that was not on (--sendPassMode false) does it
+/// at once (see HookApp::set_paused). While paused, none is installed (both are removed).
 fn schedule_reinstall_hooks(hwnd: Handle, state: &mut TrayHostState) {
     state.reinstall_hooks_step = 1;
     set_timer(hwnd, REINSTALL_HOOKS_TIMER, REINSTALL_HOOKS_DELAYS_MS[0]);

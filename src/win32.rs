@@ -779,20 +779,60 @@ impl Drop for KeyboardHook {
 
 /// The hooks of the hook thread
 pub(crate) struct Hooks {
-    mouse: MouseHook,
+    /// None while paused (see HookApp::set_paused)
+    mouse: Option<MouseHook>,
     pub(crate) keyboard: Option<KeyboardHook>,
 }
 
 impl Hooks {
+    pub(crate) fn has_mouse(&self) -> bool {
+        self.mouse.is_some()
+    }
+
+    /// Installs the mouse hook where there is none (at the end of a pause), up to `tries` times,
+    /// `retry_delay` apart: Err(the Win32 error code) of the last try
+    pub(crate) fn install_mouse(&mut self, tries: u32, retry_delay: Duration) -> Result<(), i32> {
+        if self.mouse.is_some() {
+            return Ok(());
+        }
+        let mut tries_left = tries.max(1);
+        loop {
+            match MouseHook::install() {
+                Ok(hook) => {
+                    self.mouse = Some(hook);
+                    return Ok(());
+                }
+                Err(err) => {
+                    tries_left -= 1;
+                    if tries_left == 0 {
+                        return Err(err.raw_os_error().unwrap_or(0));
+                    }
+                    thread::sleep(retry_delay);
+                }
+            }
+        }
+    }
+
+    /// Removes the mouse hook (at the start of a pause)
+    pub(crate) fn remove_mouse(&mut self) {
+        if let Some(hook) = self.mouse.take() {
+            let _ = hook.remove();
+        }
+    }
+
     /// Installs the mouse hook again: the newest hook is called first, so this puts it before
     /// the hooks installed after it (e.g. mouse software that installs its hook again after a
     /// resume and then sees the buttons first, and passes on only the ones it injects). The new
     /// hook is installed before the old one is removed (kept if that fails); no event is handled
     /// in between, as the hooks are called on this thread only when it takes its messages.
     /// Ok(true): Windows had removed the old one already (e.g. for a timeout; its
-    /// UnhookWindowsHookEx failed), so events may have been missed before.
+    /// UnhookWindowsHookEx failed), so events may have been missed before. None is installed
+    /// where there is none (paused): Ok(false).
     pub(crate) fn reinstall_mouse(&mut self) -> io::Result<bool> {
-        let old = std::mem::replace(&mut self.mouse, MouseHook::install()?);
+        let Some(old) = self.mouse.as_mut() else {
+            return Ok(false);
+        };
+        let old = std::mem::replace(old, MouseHook::install()?);
         Ok(!old.remove())
     }
 }
@@ -808,7 +848,7 @@ pub(crate) fn message_loop(
     mut on_event: impl FnMut(LoopEvent, &mut Hooks),
 ) -> io::Result<()> {
     let mut hooks = Hooks {
-        mouse: MouseHook::install()?,
+        mouse: Some(MouseHook::install()?),
         keyboard: None,
     };
     if initial_keyboard_hook {

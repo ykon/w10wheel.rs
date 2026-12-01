@@ -36,6 +36,9 @@ pub const WINDOWS_LISTED_MESSAGE: u32 = WM_APP + 11;
 /// To the dialog of the open windows: the focus moved, its default button to be set (after the
 /// keys of the dialog have set theirs)
 pub const DEFAULT_BUTTON_MESSAGE: u32 = WM_APP + 12;
+/// To the GUI: the mouse hook could not be installed at the end of a pause, which goes on.
+/// wparam is the Win32 error code.
+pub const MOUSE_HOOK_FAILED_MESSAGE: u32 = WM_APP + 13;
 
 #[cfg(test)]
 mod tests {
@@ -56,6 +59,7 @@ mod tests {
             EXCLUSION_DESCRIBED_MESSAGE,
             WINDOWS_LISTED_MESSAGE,
             DEFAULT_BUTTON_MESSAGE,
+            MOUSE_HOOK_FAILED_MESSAGE,
         ];
         for (i, a) in messages.iter().enumerate() {
             assert!((WM_APP..0xC000).contains(a));
