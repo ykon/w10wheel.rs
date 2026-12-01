@@ -744,7 +744,8 @@ fn handle_keyboard_hook_failed(state: &mut TrayHostState, wparam: usize, lparam:
 /// goes on. The tray shows it again (and the hook thread is told it again: a later end of the pause
 /// may have been asked meanwhile), then the error is shown.
 fn handle_mouse_hook_failed(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
-    if state.shutting_down {
+    // Exiting (also while it waits for the dialogs to close): nothing to show
+    if ipc::is_exit_requested() {
         return;
     }
     set_paused(hwnd, state, true);
