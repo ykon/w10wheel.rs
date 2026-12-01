@@ -420,6 +420,8 @@ impl WindowsDialog {
             BS_DEFPUSHBUTTON | WS_DISABLED,
         );
         self.button(tr(lang, "Cancel"), right - cancel_w, cancel_w, idcancel as usize, BS_PUSHBUTTON);
+        // As wide as its header until the windows are listed (e.g. a filter typed meanwhile)
+        self.measure_programs();
     }
 
     fn paint_background(&self, hdc: Handle) {
@@ -503,7 +505,8 @@ impl WindowsDialog {
     }
 
     /// The program's column as wide as the programs of all the windows listed and its header:
-    /// measured once a listing is done (the filter does not change it)
+    /// measured once a listing is done (the filter does not change it), and before the first (the
+    /// header alone)
     fn measure_programs(&mut self) {
         let font = self.font();
         self.program_width = self

@@ -851,6 +851,8 @@ pub(crate) fn set_list_item_texts(list: Handle, texts: &[(usize, &str)]) {
     if top >= 0 {
         send_msg(list, LB_SETTOPINDEX, top as usize, 0);
     }
+    // The position of SB_THUMBPOSITION has 16 bits: one past 65535 px (an item of some 12000
+    // characters) comes back to another place, left so (only the scroll is off)
     if left > 0 {
         send_msg(list, WM_HSCROLL, ((left as usize) << 16) | SB_THUMBPOSITION, 0);
     }
