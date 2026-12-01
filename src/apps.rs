@@ -6,9 +6,8 @@
 //! `ComApartment`), not on the UI thread (a lookup can wait, e.g. for a network share).
 
 use std::ffi::c_void;
-use std::fs;
 use std::mem::size_of;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::null_mut;
 
 use w10wheel::exclusions::{app_id_of_entry, entry_of_app};
@@ -84,7 +83,14 @@ unsafe extern "system" {
         buffer_length: *mut u32,
         buffer: *mut u16,
     ) -> i32;
-    fn GetPackagePathByFullName(full_name: *const u16, length: *mut u32, path: *mut u16) -> i32;
+    fn OpenPackageInfoByFullName(full_name: *const u16, reserved: u32, info: *mut Handle) -> i32;
+    fn GetPackageApplicationIds(
+        info: Handle,
+        length: *mut u32,
+        buffer: *mut u8,
+        count: *mut u32,
+    ) -> i32;
+    fn ClosePackageInfo(info: Handle) -> i32;
     fn GetCurrentProcessId() -> u32;
 }
 
@@ -199,80 +205,51 @@ fn packages_of_family(family: &str) -> Vec<String> {
         .collect()
 }
 
-/// The folder of a package
-fn package_path(full_name: &str) -> Option<PathBuf> {
+/// The AUMIDs of the apps of a package (GetPackageApplicationIds: as Windows reads its manifest,
+/// the ID of each Application after the family and "!")
+fn apps_of_package(full_name: &str) -> Vec<String> {
     let name = wide_z(full_name);
-    let mut length = 0u32;
-    // ERROR_INSUFFICIENT_BUFFER with the length, as no buffer is given: else no path
-    if unsafe { GetPackagePathByFullName(name.as_ptr(), &mut length, null_mut()) }
-        != ERROR_INSUFFICIENT_BUFFER
-        || length == 0
-    {
-        return None;
+    let mut info: Handle = null_mut();
+    if unsafe { OpenPackageInfoByFullName(name.as_ptr(), 0, &mut info) } != 0 || info.is_null() {
+        return Vec::new();
     }
-    let mut path = vec![0u16; length as usize + 1];
-    length = path.len() as u32;
-    if unsafe { GetPackagePathByFullName(name.as_ptr(), &mut length, path.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    Some(PathBuf::from(from_wide_z(&path)))
-}
-
-/// The value of an attribute in the attributes of a tag (`name="value"` or `name='value'`)
-fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
-    let mut rest = attributes;
-    loop {
-        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
-        let eq = rest.find('=')?;
-        let key = rest[..eq].trim();
-        let after = rest[eq + 1..].trim_start();
-        let quote = after.chars().next().filter(|&c| c == '"' || c == '\'')?;
-        let close = after[1..].find(quote)?;
-        if key == name {
-            return Some(&after[1..1 + close]);
-        }
-        rest = &after[1 + close + 1..];
-    }
-}
-
-/// The IDs of the apps of a manifest (AppxManifest.xml): the Id of each Application element, in
-/// any namespace (as .NET compares its local name). Read as text: no XML library is used.
-fn application_ids(xml: &str) -> Vec<String> {
     let mut ids = Vec::new();
-    let mut rest = xml;
-    while let Some(open) = rest.find('<') {
-        rest = &rest[open + 1..];
-        let end = rest.find('>').unwrap_or(rest.len());
-        let tag = &rest[..end];
-        let name_end = tag
-            .find(|c: char| c.is_whitespace() || c == '/')
-            .unwrap_or(tag.len());
-        let name = &tag[..name_end];
-        let local = name.rsplit(':').next().unwrap_or(name);
-        if local == "Application"
-            && let Some(id) = attribute(&tag[name_end..], "Id")
+    let mut length = 0u32;
+    let mut count = 0u32;
+    // ERROR_INSUFFICIENT_BUFFER with the size (in bytes), as no buffer is given
+    if unsafe { GetPackageApplicationIds(info, &mut length, null_mut(), &mut count) }
+        == ERROR_INSUFFICIENT_BUFFER
+        && length > 0
+    {
+        // The pointers to the IDs, then the IDs they point to: aligned for the pointers
+        let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+        if unsafe {
+            GetPackageApplicationIds(info, &mut length, buffer.as_mut_ptr().cast(), &mut count)
+        } == 0
         {
-            ids.push(id.to_owned());
+            // The IDs are in the buffer, each ended by a null
+            let base = buffer.as_ptr() as usize;
+            let units = unsafe {
+                std::slice::from_raw_parts(
+                    buffer.as_ptr().cast::<u16>(),
+                    buffer.len() * size_of::<usize>() / 2,
+                )
+            };
+            for &p in buffer.iter().take(count as usize) {
+                let start = p.wrapping_sub(base) / 2;
+                if p >= base && start < units.len() {
+                    ids.push(from_wide_z(&units[start..]));
+                }
+            }
         }
-        rest = &rest[end..];
     }
+    unsafe { ClosePackageInfo(info) };
     ids
 }
 
-/// The IDs of the apps of a package (its manifest)
-fn apps_of_package(full_name: &str) -> Vec<String> {
-    let Some(dir) = package_path(full_name) else {
-        return Vec::new();
-    };
-    match fs::read(dir.join("AppxManifest.xml")) {
-        Ok(bytes) => application_ids(&String::from_utf8_lossy(&bytes)),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// An app installed (for this user): a package of its family (the AUMID before "!") has it (the ID
-/// after "!", as the AUMID is matched whole). For an app not in shell:AppsFolder (hidden from the
-/// Start menu, e.g. AppListEntry="none" in its manifest): found then, by its AUMID only.
+/// An app installed (for this user): a package of its family (the AUMID before "!") has it, as the
+/// AUMID is matched whole. For an app not in shell:AppsFolder (hidden from the Start menu, e.g.
+/// AppListEntry="none" in its manifest): found then, by its AUMID only.
 fn is_app_installed(app_id: &str) -> bool {
     // Not an AUMID (no family, or no app after "!", e.g. written by hand): not found
     let Some((family, app)) = app_id.split_once('!') else {
@@ -281,11 +258,10 @@ fn is_app_installed(app_id: &str) -> bool {
     if family.is_empty() || app.is_empty() {
         return false;
     }
-    packages_of_family(family).iter().any(|package| {
-        apps_of_package(package)
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(app))
-    })
+    let app_id = app_id.to_lowercase();
+    packages_of_family(family)
+        .iter()
+        .any(|package| apps_of_package(package).iter().any(|id| id.to_lowercase() == app_id))
 }
 
 /// An entry as the settings dialog shows it: an app by its name and AUMID, a program by its path;
@@ -413,33 +389,10 @@ pub(crate) fn open_windows() -> Vec<OpenWindow> {
 #[cfg(test)]
 mod tests {
     use std::env;
+    use std::path::PathBuf;
 
     use super::*;
     use crate::ui_win32::ComApartment;
-
-    #[test]
-    fn the_ids_of_the_apps_are_read_from_a_manifest() {
-        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
-<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
-         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">
-  <Applications>
-    <Application Id="App" Executable="CalculatorApp.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="ms-resource:AppName" Id="NotAnApp"/>
-    </Application>
-    <Application
-        Executable='Second.exe' Id='Second'/>
-    <x:Application Id="Prefixed"></x:Application>
-    <ApplicationExtension Id="NotAnApp"/>
-  </Applications>
-</Package>"#;
-        assert_eq!(
-            application_ids(xml),
-            ["App", "Second", "Prefixed"]
-        );
-        assert!(application_ids("<Application Executable=\"a.exe\">").is_empty());
-        assert!(application_ids("<Application Id=\"Unclosed").is_empty());
-        assert!(application_ids("").is_empty());
-    }
 
     #[test]
     fn a_program_is_found_by_its_full_path_only() {
@@ -474,6 +427,10 @@ mod tests {
             return;
         }
         let id = format!("{family}!microsoft.windows.immersivecontrolpanel");
+        // The AUMIDs of the package, as Windows gives them
+        let package = &packages_of_family(family)[0];
+        assert!(apps_of_package(package).iter().any(|a| a.eq_ignore_ascii_case(&id)));
+        assert!(apps_of_package("W10Wheel.NoSuchPackage_1.0.0.0_x64__0000000000000").is_empty());
         assert!(is_app_installed(&id));
         assert!(is_app_installed(&id.to_uppercase()));
         assert!(!is_app_installed(&format!("{family}!NoSuchApp")));
