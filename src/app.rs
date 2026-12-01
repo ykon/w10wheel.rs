@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
+use w10wheel::ipc::{self, CommandWindow};
 use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
 use w10wheel::remap::RemapStore;
@@ -147,20 +148,12 @@ pub(crate) fn main() -> ExitCode {
 
     match parse_args(std::env::args().skip(1)) {
         CliAction::Run(options) => run(options),
+        // To each W10Wheel running (see ipc): 1 if none has taken it, with nothing shown (also if
+        // none is running)
         CliAction::Command(command) => {
-            if w10wheel::ipc::send_command(&command) {
-                std::thread::sleep(Duration::from_millis(1000));
+            if ipc::send_command(&command) {
                 ExitCode::SUCCESS
             } else {
-                let lang = detect_cli_language(None);
-                show_error_dialog(
-                    null_mut(),
-                    lang,
-                    is_windows_dark(),
-                    tr(lang, "Command Error"),
-                    tr(lang, "Failed to send IPC command."),
-                    "",
-                );
                 ExitCode::FAILURE
             }
         }
@@ -414,6 +407,15 @@ fn run(options: LaunchOptions) -> ExitCode {
 
     set_user_data(tray_host, Box::into_raw(host_state));
 
+    // The commands (--sendExit...) taken once all is ready, not if the exit has been asked: they
+    // run from the message loop (posted to the tray window). Not fatal: W10Wheel runs without
+    // them.
+    let command_window = if ipc::is_exit_requested() {
+        None
+    } else {
+        CommandWindow::create(tray_host as usize).ok()
+    };
+
     // The keys of the dialog (Tab, Esc...) to the one active
     let _exit_code = run_main_message_loop(|| {
         let active = unsafe { GetActiveWindow() };
@@ -424,6 +426,8 @@ fn run(options: LaunchOptions) -> ExitCode {
         }
     });
 
+    // First: no command is taken while exiting (one taken now would not run: the loop has ended)
+    drop(command_window);
     let _ = engine.control().watch_scroll(0);
     // The settings are not stored: the settings dialog stores each change at once (a number
     // 300 ms after its last change), and one that could not be stored then would mostly fail
@@ -638,9 +642,14 @@ fn handle_tray_callback(hwnd: Handle, state: &mut TrayHostState, lparam: isize) 
 }
 
 fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
-    let Some(cmd) = w10wheel::ipc::decode_command(wparam) else {
+    let Some(cmd) = ipc::decode_command(wparam, 0) else {
         return;
     };
+    // Taken before the exit was asked, but not run yet: not run (as in the other versions, where
+    // the exit ends the message loop the commands are posted to)
+    if ipc::is_exit_requested() && cmd != IpcCommand::SendExit {
+        return;
+    }
     match cmd {
         IpcCommand::SendExit => shutdown_host(hwnd, state),
         IpcCommand::SendPassMode(next) => set_paused(hwnd, state, next),
@@ -807,6 +816,8 @@ fn cleanup_tray_resources(hwnd: Handle, state: &mut TrayHostState) {
 }
 
 fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
+    // The commands refused from now on (see ipc): they would not run
+    ipc::request_exit();
     if state.shutting_down {
         return;
     }

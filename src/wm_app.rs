@@ -10,7 +10,9 @@ pub const TRAY_CALLBACK_MESSAGE: u32 = WM_APP + 1;
 // WM_APP + 2: not used
 /// To the GUI: scroll cursor state starts, changes axis, or stops
 pub const SCROLL_ACTIVITY_MESSAGE: u32 = WM_APP + 3;
-/// To the GUI: an injected W10Message IPC command arrived
+/// To the GUI: a command (--sendExit...) to be run, taken by the window of the commands (see ipc),
+/// or the exit at the end of the session (from the hook thread). wparam is its value (ipc), lparam
+/// 0.
 pub const IPC_COMMAND_MESSAGE: u32 = WM_APP + 4;
 /// To the tray window: the restart as administrator started, or failed
 pub const ADMIN_RESTART_MESSAGE: u32 = WM_APP + 5;

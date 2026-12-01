@@ -14,16 +14,15 @@ use std::time::{Duration, Instant};
 use crate::cli::{OpenDialog, build_restart_admin_args};
 use crate::config::{ProcessPriority, UiLanguage};
 use crate::exclusions::ExclusionMatcher;
-use crate::ipc;
 use crate::remap::RemapConfig;
 use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
 use crate::{EngineConfig, SCROLL_ACTIVITY_MESSAGE, ScrollAxis};
 
-type Handle = *mut c_void;
+pub(crate) type Handle = *mut c_void;
 type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
-type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
+pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
 
 const GA_ROOT: u32 = 2;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -53,11 +52,14 @@ const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MBUTTONUP: u32 = 0x0208;
 const WM_XBUTTONDOWN: u32 = 0x020B;
 const WM_XBUTTONUP: u32 = 0x020C;
-const WM_MOUSEHWHEEL: u32 = 0x020E;
 const XBUTTON1: u16 = 0x0001;
 const XBUTTON2: u16 = 0x0002;
 const POLL_WAIT_TIMER: usize = 1;
 const MSGFLT_ADD: u32 = 1;
+const HWND_MESSAGE: Handle = -3isize as Handle;
+const MSGFLT_ALLOW: u32 = 1;
+const SMTO_ABORTIFHUNG: u32 = 0x0002;
+const SMTO_ERRORONEXIT: u32 = 0x0020;
 const SW_SHOWNORMAL: i32 = 1;
 const TOKEN_QUERY: u32 = 0x0008;
 const TOKEN_ELEVATION_CLASS: u32 = 20;
@@ -297,6 +299,21 @@ unsafe extern "system" {
     fn RegisterClassExW(wnd_class: *const WndClassExW) -> u16;
     fn RegisterWindowMessageW(string: *const u16) -> u32;
     fn ChangeWindowMessageFilter(message: u32, flag: u32) -> i32;
+    fn ChangeWindowMessageFilterEx(
+        hwnd: Handle,
+        message: u32,
+        action: u32,
+        change_filter_struct: *mut c_void,
+    ) -> i32;
+    fn SendMessageTimeoutW(
+        hwnd: Handle,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> isize;
     fn CreateWindowExW(
         ex_style: u32,
         class: *const u16,
@@ -604,16 +621,6 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) ->
     if code == HC_ACTION && lparam != 0 {
         // Windows provides this structure for the duration of an HC_ACTION callback.
         let info = unsafe { &*(lparam as *const MouseHookInfo) };
-        // A W10Message command: a horizontal wheel of delta 1 (mouseData high word), as Java and
-        // .NET send and check it, with the command in dwExtraInfo
-        if wparam as u32 == WM_MOUSEHWHEEL
-            && (info.flags & MOUSE_INJECTED_FLAGS) != 0
-            && (info.mouse_data >> 16) == ipc::W10_MESSAGE_WHEEL_DELTA
-            && let Some(command) = ipc::decode_command(info.extra_info)
-        {
-            crate::handle_ipc_command(command, info.extra_info);
-            return 1;
-        }
         let kind = match wparam as u32 {
             WM_MOUSEMOVE => Some(HookMouseKind::Move),
             WM_LBUTTONDOWN => Some(HookMouseKind::Down(MouseButton::Left)),
@@ -866,10 +873,6 @@ pub(crate) fn message_loop(
     loop_result
 }
 
-pub(crate) fn current_thread_id() -> u32 {
-    unsafe { GetCurrentThreadId() }
-}
-
 pub(crate) fn post_wake(thread: u32) -> io::Result<()> {
     if unsafe { PostThreadMessageW(thread, COMMAND_WAKE_MESSAGE, 0, 0) } == 0 {
         return Err(io::Error::last_os_error());
@@ -910,6 +913,126 @@ pub fn allow_taskbar_created_message() -> bool {
     ];
     let msg = unsafe { RegisterWindowMessageW(name.as_ptr()) };
     msg != 0 && unsafe { ChangeWindowMessageFilter(msg, MSGFLT_ADD) } != 0
+}
+
+/// RegisterWindowMessage: the number of the message, the same in all the processes of the session
+/// (Err: the Win32 error code, read at once)
+pub(crate) fn register_window_message(name: &str) -> Result<u32, i32> {
+    let name = to_wide_null(std::ffi::OsStr::new(name));
+    match unsafe { RegisterWindowMessageW(name.as_ptr()) } {
+        0 => Err(io::Error::last_os_error().raw_os_error().unwrap_or(0)),
+        msg => Ok(msg),
+    }
+}
+
+/// A message-only window (its parent HWND_MESSAGE: not shown, not enumerated, and sent no
+/// broadcast) of its own class, destroyed when dropped. On the thread that made it, which takes
+/// its messages.
+pub(crate) struct MessageWindow(Handle);
+
+impl MessageWindow {
+    pub(crate) fn create(class_name: &str, wnd_proc: WndProc) -> io::Result<Self> {
+        let module = module_handle()?;
+        let class = to_wide_null(std::ffi::OsStr::new(class_name));
+        let wx = WndClassExW {
+            cb_size: size_of::<WndClassExW>() as u32,
+            style: 0,
+            wnd_proc,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: module,
+            icon: null_mut(),
+            cursor: null_mut(),
+            background: null_mut(),
+            menu_name: null(),
+            class_name: class.as_ptr(),
+            icon_sm: null_mut(),
+        };
+        if unsafe { RegisterClassExW(&wx) } == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_CLASS_ALREADY_EXISTS as i32) {
+                return Err(err);
+            }
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                module,
+                null_mut(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(hwnd))
+    }
+
+    /// The message taken also from the processes of a lower integrity (UIPI would drop it), for
+    /// this window only
+    pub(crate) fn allow_message(&self, message: u32) -> io::Result<()> {
+        if unsafe { ChangeWindowMessageFilterEx(self.0, message, MSGFLT_ALLOW, null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MessageWindow {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.0) };
+    }
+}
+
+pub(crate) fn def_window_proc(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// The message-only windows of the class (of this session), all found before any is used: a
+/// window destroyed meanwhile would end the search from it
+pub(crate) fn find_message_windows(class_name: &str) -> Vec<usize> {
+    let class = to_wide_null(std::ffi::OsStr::new(class_name));
+    let mut found = Vec::new();
+    let mut after: Handle = null_mut();
+    loop {
+        after = unsafe { FindWindowExW(HWND_MESSAGE, after, class.as_ptr(), null()) };
+        if after.is_null() {
+            return found;
+        }
+        found.push(after as usize);
+    }
+}
+
+/// SendMessageTimeout (SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT): the result of the window, None if
+/// it could not be sent or answered in time (or the window or its process has ended)
+pub(crate) fn send_message_timeout(
+    window: usize,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    timeout_ms: u32,
+) -> Option<usize> {
+    let mut result = 0usize;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window as Handle,
+            message,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            timeout_ms,
+            &mut result,
+        )
+    };
+    (sent != 0).then_some(result)
 }
 
 pub(crate) fn quit() {
@@ -1033,15 +1156,6 @@ pub fn restart_as_admin(profile: Option<&str>, open: OpenDialog) -> AdminStartRe
             AdminStartResult::Failed(err)
         }
     }
-}
-
-pub(crate) fn send_ipc_hwheel(point: Point, extra_info: usize) -> bool {
-    send_input(&[MouseInputPacket::new(
-        point,
-        MOUSEEVENTF_HWHEEL,
-        ipc::W10_MESSAGE_WHEEL_DELTA as i32,
-        extra_info,
-    )])
 }
 
 /// The full path of the program of a process (on the stack if short: it runs in the hook), given

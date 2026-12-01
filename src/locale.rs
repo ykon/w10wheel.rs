@@ -52,7 +52,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Failed mouse hook install" => "マウスフックのインストールに失敗しました",
         "Failed keyboard hook install" => "キーボードフックのインストールに失敗しました",
         "Failed to restart as administrator" => "管理者として再起動できませんでした",
-        "Failed to send IPC command." => "IPC コマンドの送信に失敗しました。",
         "Properties does not exist" => "設定ファイルが存在しません",
         "Unknown Command" => "不明なコマンド",
         "Invalid Command Argument" => "コマンド引数が不正です",
