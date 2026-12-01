@@ -50,6 +50,9 @@ const EN_SETFOCUS: u16 = 0x0100;
 const EN_KILLFOCUS: u16 = 0x0200;
 const SS_NOPREFIX: u32 = 0x0080;
 const SS_PATHELLIPSIS: u32 = 0x8000;
+const DM_GETDEFID: u32 = 0x0400;
+const DC_HASDEFID: isize = 0x534B;
+const BM_SETSTYLE: u32 = 0x00F4;
 
 // The layout at 96 DPI: the filter (in its box), the headers of the columns, the list (in its box),
 // the entry of the window chosen and the note under it, and Refresh on the left of the buttons, OK
@@ -76,6 +79,7 @@ const PAD: i32 = 6;
 unsafe extern "system" {
     fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
     fn GetFocus() -> Handle;
+    fn GetDlgItem(hwnd: Handle, id: i32) -> Handle;
     fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 
@@ -118,13 +122,9 @@ struct WindowsDialog {
 /// The programs of open windows chosen in a dialog modal to `owner` (the settings): their entries
 /// (an app by its AUMID), none if canceled
 pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool) -> Vec<String> {
-    let class_icon = create_app_icon(system_icon_size(96, true));
-    register_window_class(
-        CLASS,
-        windows_dialog_proc,
-        IDC_ARROW,
-        class_icon.as_ref().map_or(null_mut(), |i| i.raw()),
-    );
+    // No icon of the class: one made here would be destroyed with this call, the class kept for
+    // the next dialogs. The window has its own icons, kept until it is destroyed.
+    register_window_class(CLASS, windows_dialog_proc, IDC_ARROW, null_mut());
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let ex_style = WS_EX_CONTROLPARENT;
     let size_at = |dpi: u32| {
@@ -157,10 +157,13 @@ pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool) -> Vec<St
         move_window(hwnd, 0, 0, w, h);
         center_window(hwnd, owner);
     }
-    let window_icon = create_app_icon(system_icon_size(dpi, true));
-    if let Some(icon) = &window_icon {
-        set_window_icon(hwnd, true, icon.raw());
-    }
+    let window_icons = [true, false].map(|small| {
+        let icon = create_app_icon(system_icon_size(dpi, small));
+        if let Some(icon) = &icon {
+            set_window_icon(hwnd, small, icon.raw());
+        }
+        icon
+    });
     apply_window_dark_mode(hwnd, dark);
 
     let mut dialog = Box::new(WindowsDialog {
@@ -191,7 +194,7 @@ pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool) -> Vec<St
     dialog.start_listing();
     set_focus(dialog.filter_edit);
     run_modal_loop(hwnd, owner, &dialog.done);
-    drop(window_icon);
+    drop(window_icons);
     std::mem::take(&mut dialog.chosen)
 }
 
@@ -251,6 +254,12 @@ unsafe extern "system" fn windows_dialog_proc(
             let code = ((wparam >> 16) & 0xFFFF) as u16;
             d.on_command(id, code);
             return 0;
+        }
+        // The default button (OK), which IsDialogMessage makes the default again when the focus
+        // leaves another button (Tab): without it, the last button with the focus stays drawn so
+        DM_GETDEFID => {
+            let (idok, _) = dialog_ids();
+            return (DC_HASDEFID << 16) | idok as isize;
         }
         WM_CLOSE => {
             d.done.set(true);
@@ -420,8 +429,10 @@ impl WindowsDialog {
             BS_DEFPUSHBUTTON | WS_DISABLED,
         );
         self.button(tr(lang, "Cancel"), right - cancel_w, cancel_w, idcancel as usize, BS_PUSHBUTTON);
-        // As wide as its header until the windows are listed (e.g. a filter typed meanwhile)
+        // As wide as its header until the windows are listed (e.g. a filter typed meanwhile), and
+        // placed so from the first
         self.measure_programs();
+        self.fit_columns();
     }
 
     fn paint_background(&self, hdc: Handle) {
@@ -550,6 +561,14 @@ impl WindowsDialog {
     fn update_choice(&self) {
         let selected = self.selected();
         enable_window(self.ok_btn, !selected.is_empty());
+        // Enabled while the focus is not on a button (in the list or the filter): the default
+        // button, which the dialog does not make of a disabled one when the focus left a button
+        if !selected.is_empty() {
+            let focus = unsafe { GetFocus() };
+            if !self.buttons().contains(&focus) {
+                send_msg(self.ok_btn, BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, 1);
+            }
+        }
         let caret = send_msg(self.list, LB_GETCARETINDEX, 0, 0);
         let at_caret = usize::try_from(caret).ok().and_then(|row| self.shown.get(row)).copied();
         let window = at_caret
@@ -557,6 +576,11 @@ impl WindowsDialog {
             .or_else(|| selected.first().copied());
         let entry = window.map_or("", |i| self.windows[i].entry.as_str());
         set_window_text(self.entry_lbl, entry);
+    }
+
+    fn buttons(&self) -> [Handle; 3] {
+        let (_, idcancel) = dialog_ids();
+        [self.refresh_btn, self.ok_btn, unsafe { GetDlgItem(self.hwnd, idcancel) }]
     }
 
     fn on_command(&mut self, id: u16, code: u16) {
@@ -576,6 +600,10 @@ impl WindowsDialog {
             ID_FILTER if code == EN_SETFOCUS || code == EN_KILLFOCUS => invalidate(self.hwnd),
             ID_REFRESH if code == BN_CLICKED => {
                 self.start_listing();
+                // Refresh (disabled now) loses the focus: OK the default button again, as the
+                // dialog does when the focus leaves a button (Enter on Refresh made it the default)
+                send_msg(self.refresh_btn, BM_SETSTYLE, BS_PUSHBUTTON as usize, 1);
+                send_msg(self.ok_btn, BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, 1);
                 set_focus(self.list);
             }
             x if x == idok as u16 => self.choose(),
