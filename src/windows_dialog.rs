@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use w10wheel::config::UiLanguage;
 use w10wheel::locale::tr;
-use w10wheel::wm_app::WINDOWS_LISTED_MESSAGE;
+use w10wheel::wm_app::{DEFAULT_BUTTON_MESSAGE, WINDOWS_LISTED_MESSAGE};
 
 use crate::apps::{OpenWindow, entry_icon, open_windows};
 use crate::icons::{IconHandle, create_app_icon, system_icon_size};
@@ -53,6 +53,8 @@ const SS_PATHELLIPSIS: u32 = 0x8000;
 const DM_GETDEFID: u32 = 0x0400;
 const DC_HASDEFID: isize = 0x534B;
 const BM_SETSTYLE: u32 = 0x00F4;
+const BS_NOTIFY: u32 = 0x4000;
+const BN_SETFOCUS: u16 = 6;
 
 // The layout at 96 DPI: the filter (in its box), the headers of the columns, the list (in its box),
 // the entry of the window chosen and the note under it, and Refresh on the left of the buttons, OK
@@ -249,6 +251,10 @@ unsafe extern "system" fn windows_dialog_proc(
             d.on_listed();
             return 0;
         }
+        DEFAULT_BUTTON_MESSAGE => {
+            d.update_default_button();
+            return 0;
+        }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as u16;
             let code = ((wparam >> 16) & 0xFFFF) as u16;
@@ -310,7 +316,8 @@ impl WindowsDialog {
             0,
             "BUTTON",
             text,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+            // BS_NOTIFY: BN_SETFOCUS (update_default_button)
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_NOTIFY | style,
             x,
             scale(BUTTON_Y, self.dpi),
             w,
@@ -561,20 +568,8 @@ impl WindowsDialog {
     fn update_choice(&self) {
         let selected = self.selected();
         enable_window(self.ok_btn, !selected.is_empty());
-        // Enabled while the focus is not on a button (in the list or the filter): the default
-        // button, which the dialog does not make of a disabled one when the focus left a button.
-        // The others not: one with the focus left by a click in the list (not through the dialog
-        // keys) stays the default otherwise.
-        if !selected.is_empty() {
-            let focus = unsafe { GetFocus() };
-            let buttons = self.buttons();
-            if !buttons.contains(&focus) {
-                for button in buttons {
-                    let style = if button == self.ok_btn { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
-                    send_msg(button, BM_SETSTYLE, style as usize, 1);
-                }
-            }
-        }
+        // Enabled: the default button again (the dialog does not make a disabled one so)
+        self.update_default_button();
         let caret = send_msg(self.list, LB_GETCARETINDEX, 0, 0);
         let at_caret = usize::try_from(caret).ok().and_then(|row| self.shown.get(row)).copied();
         let window = at_caret
@@ -587,6 +582,25 @@ impl WindowsDialog {
     fn buttons(&self) -> [Handle; 3] {
         let (_, idcancel) = dialog_ids();
         [self.refresh_btn, self.ok_btn, unsafe { GetDlgItem(self.hwnd, idcancel) }]
+    }
+
+    /// The default button set once the focus has moved (posted: after the keys of the dialog,
+    /// IsDialogMessage, have set theirs, which this one replaces)
+    fn update_default_button_later(&self) {
+        unsafe { PostMessageW(self.hwnd, DEFAULT_BUTTON_MESSAGE, 0, 0) };
+    }
+
+    /// The button drawn as the default, as Enter chooses it: the one with the focus, else OK (as
+    /// DM_GETDEFID gives it). Set at each move of the focus: the keys of the dialog set it so, not
+    /// a click (on the filter, the list or a button), which moves the focus by itself.
+    fn update_default_button(&self) {
+        let focus = unsafe { GetFocus() };
+        let buttons = self.buttons();
+        let default = if buttons.contains(&focus) { focus } else { self.ok_btn };
+        for button in buttons {
+            let style = if button == default { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
+            send_msg(button, BM_SETSTYLE, style as usize, 1);
+        }
     }
 
     fn on_command(&mut self, id: u16, code: u16) {
@@ -602,18 +616,25 @@ impl WindowsDialog {
             ID_LIST if code == LBN_SETFOCUS || code == LBN_KILLFOCUS => {
                 invalidate(self.hwnd);
                 invalidate(self.list);
+                if code == LBN_SETFOCUS {
+                    self.update_default_button_later();
+                }
             }
-            ID_FILTER if code == EN_SETFOCUS || code == EN_KILLFOCUS => invalidate(self.hwnd),
+            ID_FILTER if code == EN_SETFOCUS || code == EN_KILLFOCUS => {
+                invalidate(self.hwnd);
+                if code == EN_SETFOCUS {
+                    self.update_default_button_later();
+                }
+            }
+            // A button with the focus (BS_NOTIFY)
+            _ if code == BN_SETFOCUS => self.update_default_button_later(),
+            // Refresh is disabled while the windows are listed: the focus goes to the list
             ID_REFRESH if code == BN_CLICKED => {
                 self.start_listing();
-                // Refresh (disabled now) loses the focus: OK the default button again, as the
-                // dialog does when the focus leaves a button (Enter on Refresh made it the default)
-                send_msg(self.refresh_btn, BM_SETSTYLE, BS_PUSHBUTTON as usize, 1);
-                send_msg(self.ok_btn, BM_SETSTYLE, BS_DEFPUSHBUTTON as usize, 1);
                 set_focus(self.list);
             }
-            x if x == idok as u16 => self.choose(),
-            x if x == idcancel as u16 => self.done.set(true),
+            x if x == idok as u16 && code == BN_CLICKED => self.choose(),
+            x if x == idcancel as u16 && code == BN_CLICKED => self.done.set(true),
             _ => {}
         }
     }

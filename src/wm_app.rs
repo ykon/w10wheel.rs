@@ -31,6 +31,9 @@ pub const DIALOG_STATE_MESSAGE: u32 = WM_APP + 9;
 pub const EXCLUSION_DESCRIBED_MESSAGE: u32 = WM_APP + 10;
 /// To the dialog of the open windows to exclude from: the windows were listed (queued for it)
 pub const WINDOWS_LISTED_MESSAGE: u32 = WM_APP + 11;
+/// To the dialog of the open windows: the focus moved, its default button to be set (after the
+/// keys of the dialog have set theirs)
+pub const DEFAULT_BUTTON_MESSAGE: u32 = WM_APP + 12;
 
 #[cfg(test)]
 mod tests {
@@ -50,6 +53,7 @@ mod tests {
             DIALOG_STATE_MESSAGE,
             EXCLUSION_DESCRIBED_MESSAGE,
             WINDOWS_LISTED_MESSAGE,
+            DEFAULT_BUTTON_MESSAGE,
         ];
         for (i, a) in messages.iter().enumerate() {
             assert!((WM_APP..0xC000).contains(a));
