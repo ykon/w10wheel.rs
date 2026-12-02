@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
+use w10wheel::ipc::{self, CommandWindow};
 use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
 use w10wheel::remap::RemapStore;
 use w10wheel::wm_app::{DIALOG_STATE_MESSAGE, TRAY_CALLBACK_MESSAGE};
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, IPC_COMMAND_MESSAGE, InputEngine,
-    KEYBOARD_HOOK_FAILED_MESSAGE, KEYBOARD_HOOK_FAILED_ON_LOAD,
+    KEYBOARD_HOOK_FAILED_MESSAGE, KEYBOARD_HOOK_FAILED_ON_LOAD, MOUSE_HOOK_FAILED_MESSAGE,
     InstanceLock, SCROLL_ACTIVITY_MESSAGE, ScrollAxis, allow_taskbar_created_message,
     is_process_elevated, restart_as_admin, set_process_priority, system_ui_language,
 };
@@ -147,20 +148,12 @@ pub(crate) fn main() -> ExitCode {
 
     match parse_args(std::env::args().skip(1)) {
         CliAction::Run(options) => run(options),
+        // To each W10Wheel running (see ipc): 1 if none has taken it, with nothing shown (also if
+        // none is running)
         CliAction::Command(command) => {
-            if w10wheel::ipc::send_command(&command) {
-                std::thread::sleep(Duration::from_millis(1000));
+            if ipc::send_command(&command) {
                 ExitCode::SUCCESS
             } else {
-                let lang = detect_cli_language(None);
-                show_error_dialog(
-                    null_mut(),
-                    lang,
-                    is_windows_dark(),
-                    tr(lang, "Command Error"),
-                    tr(lang, "Failed to send IPC command."),
-                    "",
-                );
                 ExitCode::FAILURE
             }
         }
@@ -414,6 +407,15 @@ fn run(options: LaunchOptions) -> ExitCode {
 
     set_user_data(tray_host, Box::into_raw(host_state));
 
+    // The commands (--sendExit...) taken once all is ready, not if the exit has been asked: they
+    // run from the message loop (posted to the tray window). Not fatal: W10Wheel runs without
+    // them.
+    let command_window = if ipc::is_exit_requested() {
+        None
+    } else {
+        CommandWindow::create(tray_host as usize).ok()
+    };
+
     // The keys of the dialog (Tab, Esc...) to the one active
     let _exit_code = run_main_message_loop(|| {
         let active = unsafe { GetActiveWindow() };
@@ -424,6 +426,8 @@ fn run(options: LaunchOptions) -> ExitCode {
         }
     });
 
+    // First: no command is taken while exiting (one taken now would not run: the loop has ended)
+    drop(command_window);
     let _ = engine.control().watch_scroll(0);
     // The settings are not stored: the settings dialog stores each change at once (a number
     // 300 ms after its last change), and one that could not be stored then would mostly fail
@@ -516,6 +520,10 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         KEYBOARD_HOOK_FAILED_MESSAGE => {
             handle_keyboard_hook_failed(state, wparam, lparam);
+            return 0;
+        }
+        MOUSE_HOOK_FAILED_MESSAGE => {
+            handle_mouse_hook_failed(hwnd, state, wparam);
             return 0;
         }
         THEME_CHANGED_MESSAGE => {
@@ -638,12 +646,17 @@ fn handle_tray_callback(hwnd: Handle, state: &mut TrayHostState, lparam: isize) 
 }
 
 fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
-    let Some(cmd) = w10wheel::ipc::decode_command(wparam) else {
+    let Some(cmd) = ipc::decode_command(wparam, 0) else {
         return;
     };
+    // Taken before the exit was asked, but not run yet: not run (as in the other versions, where
+    // the exit ends the message loop the commands are posted to)
+    if ipc::is_exit_requested() && cmd != IpcCommand::SendExit {
+        return;
+    }
     match cmd {
         IpcCommand::SendExit => shutdown_host(hwnd, state),
-        IpcCommand::SendPassMode(next) => set_paused(hwnd, state, next),
+        IpcCommand::SendPause(next) => set_paused(hwnd, state, next),
         IpcCommand::SendReloadProp => {
             if let Some(ref mut settings) = state.settings {
                 settings.on_reload_ipc();
@@ -727,6 +740,37 @@ fn handle_keyboard_hook_failed(state: &mut TrayHostState, wparam: usize, lparam:
     );
 }
 
+/// The mouse hook could not be installed at the end of a pause (HookApp::set_paused): the pause
+/// goes on. The tray shows it again (and the hook thread is told it again: a later end of the pause
+/// may have been asked meanwhile), then the error is shown.
+fn handle_mouse_hook_failed(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
+    // Exiting (also while it waits for the dialogs to close): nothing to show
+    if ipc::is_exit_requested() {
+        return;
+    }
+    set_paused(hwnd, state, true);
+    let (lang, dark) = {
+        let s = state.shared.borrow();
+        (s.store.config().ui_language, s.dark)
+    };
+    let owner = state
+        .settings
+        .as_ref()
+        .filter(|s| s.is_visible())
+        .map_or(null_mut(), |s| s.hwnd());
+    let detail = std::io::Error::from_raw_os_error(wparam as u32 as i32).to_string();
+    show_error_dialog(
+        owner,
+        lang,
+        dark,
+        "W10Wheel",
+        tr(lang, "Failed mouse hook install"),
+        &detail,
+    );
+}
+
+/// The tray shows it at once; the hook thread follows (HookApp::set_paused), and tells if the
+/// pause could not end (handle_mouse_hook_failed)
 fn set_paused(hwnd: Handle, state: &mut TrayHostState, paused: bool) {
     let _ = state.control.set_paused(paused);
     state.paused = paused;
@@ -777,7 +821,8 @@ fn unregister_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
 /// (e.g. X-Mouse Button Control). It is then called first, blocks the buttons it remaps and
 /// injects others, and W10Wheel ignores injected input: no mouse trigger works any more. The
 /// hooks are installed some time after the event, after the other software's, and once more later
-/// in case that software was late. Pausing and resuming does it at once (see HookApp::set_paused).
+/// in case that software was late. Ending a pause that was not on (--sendPause false) does it
+/// at once (see HookApp::set_paused). While paused, none is installed (both are removed).
 fn schedule_reinstall_hooks(hwnd: Handle, state: &mut TrayHostState) {
     state.reinstall_hooks_step = 1;
     set_timer(hwnd, REINSTALL_HOOKS_TIMER, REINSTALL_HOOKS_DELAYS_MS[0]);
@@ -807,6 +852,8 @@ fn cleanup_tray_resources(hwnd: Handle, state: &mut TrayHostState) {
 }
 
 fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
+    // The commands refused from now on (see ipc): they would not run
+    ipc::request_exit();
     if state.shutting_down {
         return;
     }

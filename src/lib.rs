@@ -15,13 +15,11 @@ mod win32;
 pub mod wm_app;
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use cli::IpcCommand;
 pub use exclusions::{ExclusionList, ExclusionMatcher, ExclusionsFile};
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
 pub use sender::MouseButton;
@@ -45,7 +43,14 @@ thread_local! {
 
 const GUI_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub use wm_app::{IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, SCROLL_ACTIVITY_MESSAGE};
+// How many times the mouse hook is tried at the end of a pause, and the wait in between
+const RESUME_HOOK_TRIES: u32 = 3;
+const RESUME_HOOK_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+pub use wm_app::{
+    IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
+    SCROLL_ACTIVITY_MESSAGE,
+};
 // The lparam of KEYBOARD_HOOK_FAILED_MESSAGE when the hook was installed for a load of the
 // properties
 pub const KEYBOARD_HOOK_FAILED_ON_LOAD: isize = 1;
@@ -53,7 +58,6 @@ pub const KEYBOARD_HOOK_FAILED_ON_LOAD: isize = 1;
 struct Win32Host {
     window: win32::InputWindow,
     sender: InputSenderHandle,
-    hook_thread_id: u32,
     scroll_window: usize,
     reported_axis: Option<ScrollAxis>,
     // A keyboard hook failure before the GUI watched (at startup): told when it does
@@ -61,11 +65,10 @@ struct Win32Host {
 }
 
 impl Win32Host {
-    fn new(window: win32::InputWindow, sender: InputSenderHandle, hook_thread_id: u32) -> Self {
+    fn new(window: win32::InputWindow, sender: InputSenderHandle) -> Self {
         Self {
             window,
             sender,
-            hook_thread_id,
             scroll_window: 0,
             reported_axis: None,
             pending_hook_failure: None,
@@ -86,6 +89,20 @@ impl Win32Host {
             )
         {
             self.pending_hook_failure = Some(failure);
+        }
+    }
+
+    /// The mouse hook could not be installed at the end of a pause: told to the GUI, which shows
+    /// the pause again, then the error. Not told if the GUI does not watch (it has asked the
+    /// end of the pause).
+    fn report_mouse_hook_failure(&mut self, error_code: i32) {
+        if self.scroll_window != 0 {
+            let _ = win32::post_window_message(
+                self.scroll_window,
+                MOUSE_HOOK_FAILED_MESSAGE,
+                error_code as u32 as usize,
+                0,
+            );
         }
     }
 }
@@ -178,23 +195,20 @@ struct HookApp {
     host: Win32Host,
     engine: TriggerEngine,
     commands: Receiver<Command>,
-    pending_ipc: VecDeque<IpcCommand>,
 }
 
 impl HookApp {
     fn new(
         window: win32::InputWindow,
         sender: InputSenderHandle,
-        hook_thread_id: u32,
         commands: Receiver<Command>,
         config: EngineConfig,
         tags: ResendTags,
     ) -> Self {
         Self {
-            host: Win32Host::new(window, sender, hook_thread_id),
+            host: Win32Host::new(window, sender),
             engine: TriggerEngine::new(config, tags),
             commands,
-            pending_ipc: VecDeque::new(),
         }
     }
 
@@ -207,17 +221,6 @@ impl HookApp {
                 self.engine.on_poll_timeout(&mut self.host);
             }
             LoopEvent::Wake => {
-                while let Some(ipc_cmd) = self.pending_ipc.pop_front() {
-                    match ipc_cmd {
-                        IpcCommand::SendExit => win32::quit(),
-                        IpcCommand::SendPassMode(paused) => self.set_paused(paused, hooks),
-                        IpcCommand::SendInitState => {
-                            self.engine.init_state(&mut self.host);
-                            self.sync_keyboard_hook(&mut hooks.keyboard, true);
-                        }
-                        IpcCommand::SendReloadProp => {}
-                    }
-                }
                 while let Ok(command) = self.commands.try_recv() {
                     match command {
                         Command::Pause(paused) => self.set_paused(paused, hooks),
@@ -256,28 +259,41 @@ impl HookApp {
         }
     }
 
-    /// While paused, the keyboard hook is removed (unlike .NET, which keeps it and passes the
-    /// keys): nothing of the keyboard is seen then. The up of a key held when the pause starts
-    /// passes alone; the trigger key held when it ends passes until its up
-    /// (on_keyboard_hook_installed), the other keys pass anyway.
-    /// The mouse hook stays, as it receives the commands (W10Message), and passes all.
-    /// When the pause ends, the hooks are installed again. Pausing and resuming (Pass Mode) is
-    /// then also the way to put them first again by hand, e.g. after mouse software that was
-    /// turned off and on installed its hook again.
+    /// While paused, both hooks are removed: nothing of the input goes through W10Wheel. The
+    /// state is reset first, as at the exit (TriggerEngine::set_paused: the buttons held as others
+    /// are released, the presses forgotten). The up of a key held when the pause starts passes
+    /// alone; the trigger key held when it ends passes until its up (on_keyboard_hook_installed),
+    /// the other keys and the buttons pass anyway.
+    /// When the pause ends, the mouse hook is installed again first (up to RESUME_HOOK_TRIES
+    /// times): if it cannot be, the pause goes on and the GUI is told (MOUSE_HOOK_FAILED_MESSAGE).
+    /// Then the keyboard hook. Ended while not paused, the hooks are installed again
+    /// (reinstall_hooks): the way to put them first again by hand, e.g. after mouse software that
+    /// was turned off and on installed its hook again.
     fn set_paused(&mut self, paused: bool, hooks: &mut win32::Hooks) {
-        self.engine.set_paused(paused, &mut self.host);
         if paused {
+            self.engine.set_paused(true, &mut self.host);
+            hooks.remove_mouse();
             self.sync_keyboard_hook(&mut hooks.keyboard, false);
-        } else {
+        } else if hooks.has_mouse() {
+            self.engine.set_paused(false, &mut self.host);
             self.reinstall_hooks(hooks);
+        } else {
+            match hooks.install_mouse(RESUME_HOOK_TRIES, RESUME_HOOK_RETRY_DELAY) {
+                Ok(()) => {
+                    self.engine.set_paused(false, &mut self.host);
+                    self.sync_keyboard_hook(&mut hooks.keyboard, true);
+                }
+                Err(error_code) => self.host.report_mouse_hook_failure(error_code),
+            }
         }
     }
 
     /// Installs the hooks again, to be first in the chain again (the newest hook is called
     /// first). Each new hook is installed before the old one is removed: a scroll in progress
     /// goes on. If one cannot be installed now, the old one stays and nothing is reported. While
-    /// paused, the keyboard hook stays removed; at the end of a pause it is installed where there
-    /// was none, and a failure is reported as at a load (the setting turned off, not stored).
+    /// paused, none is installed (both are removed: see set_paused). At the end of a pause the
+    /// keyboard hook is installed where there was none, and a failure is reported as at a load
+    /// (the setting turned off, not stored).
     /// Only a hook that Windows had removed already has its records reset (events may have been
     /// missed); the input missed while the session was locked or the system asleep is reset by
     /// the InputLost sent then (see app.rs, on_input_lost).
@@ -324,27 +340,10 @@ impl HookApp {
     }
 }
 
-fn handle_ipc_command(command: IpcCommand, encoded: usize) {
-    let _ = APP.try_with(|app| {
-        if let Ok(mut app_opt) = app.try_borrow_mut()
-            && let Some(app) = app_opt.as_mut()
-        {
-            if app.host.scroll_window != 0 {
-                let _ = win32::post_window_message(
-                    app.host.scroll_window,
-                    IPC_COMMAND_MESSAGE,
-                    encoded,
-                    0,
-                );
-            } else {
-                app.pending_ipc.push_back(command);
-                let _ = win32::post_wake(app.host.hook_thread_id);
-            }
-        }
-    });
-}
-
 fn handle_session_end() {
+    // The commands refused from now on (see ipc), before the GUI has taken the exit: one taken
+    // meanwhile would not run
+    ipc::request_exit();
     let _ = APP.try_with(|app| {
         if let Ok(mut app_opt) = app.try_borrow_mut()
             && let Some(app) = app_opt.as_mut()
@@ -400,13 +399,10 @@ fn run_input_loop(
     let mut sender = InputSender::start(win32::Win32SendSink);
     let begin_close_handle = sender.handle();
 
-    let hook_thread_id = win32::current_thread_id();
-
     APP.with(|app| {
         app.replace(Some(HookApp::new(
             window,
             sender.handle(),
-            hook_thread_id,
             commands,
             config,
             tags,

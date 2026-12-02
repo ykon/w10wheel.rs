@@ -10,7 +10,9 @@ pub const TRAY_CALLBACK_MESSAGE: u32 = WM_APP + 1;
 // WM_APP + 2: not used
 /// To the GUI: scroll cursor state starts, changes axis, or stops
 pub const SCROLL_ACTIVITY_MESSAGE: u32 = WM_APP + 3;
-/// To the GUI: an injected W10Message IPC command arrived
+/// To the GUI: a command (--sendExit...) to be run, taken by the window of the commands (see ipc),
+/// or the exit at the end of the session (from the hook thread). wparam is its value (ipc), lparam
+/// 0.
 pub const IPC_COMMAND_MESSAGE: u32 = WM_APP + 4;
 /// To the tray window: the restart as administrator started, or failed
 pub const ADMIN_RESTART_MESSAGE: u32 = WM_APP + 5;
@@ -34,6 +36,9 @@ pub const WINDOWS_LISTED_MESSAGE: u32 = WM_APP + 11;
 /// To the dialog of the open windows: the focus moved, its default button to be set (after the
 /// keys of the dialog have set theirs)
 pub const DEFAULT_BUTTON_MESSAGE: u32 = WM_APP + 12;
+/// To the GUI: the mouse hook could not be installed at the end of a pause, which goes on.
+/// wparam is the Win32 error code.
+pub const MOUSE_HOOK_FAILED_MESSAGE: u32 = WM_APP + 13;
 
 #[cfg(test)]
 mod tests {
@@ -54,6 +59,7 @@ mod tests {
             EXCLUSION_DESCRIBED_MESSAGE,
             WINDOWS_LISTED_MESSAGE,
             DEFAULT_BUTTON_MESSAGE,
+            MOUSE_HOOK_FAILED_MESSAGE,
         ];
         for (i, a) in messages.iter().enumerate() {
             assert!((WM_APP..0xC000).contains(a));

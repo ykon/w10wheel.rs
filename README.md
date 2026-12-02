@@ -28,7 +28,7 @@ Choose Remap Settings... to replace mouse buttons with other buttons (as adminis
 
 The settings files (`.W10Wheel*.properties` and `.W10Wheel*.exclusions` in your user folder) are shared with the Java and .NET versions, and `.W10Wheel.remap` with the .NET version. Only one W10Wheel runs at a time: exit the running one first.
 
-Commands for the running W10Wheel (also of the Java and .NET versions): `W10Wheel.exe --sendExit`, `--sendPassMode [true | false]`, `--sendReloadProp` and `--sendInitState`.
+Commands for the running W10Wheel (also of the Java and .NET versions): `W10Wheel.exe --sendExit`, `--sendPause [true | false]` (formerly `--sendPassMode`), `--sendReloadProp` and `--sendInitState`.
 See `Readme.ja.txt` in the zip for the details (in Japanese).
 The [Wiki of the .NET version](https://github.com/ykon/w10wheel.net/wiki) may also help: it describes the .NET version, which works the same in most ways, though not every detail may match.
 
@@ -101,13 +101,13 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
   - **トレイ常駐**: 起動時は設定画面を開かずタスクトレイに常駐します（設定画面から管理者として再起動したときは開きます）。左ダブルクリックで一時停止の切り替え、右クリックメニュー（**設定...** / リマップ設定... / 一時停止 / バージョン情報 / 終了）。
   - **除外プログラムの選択**: 「ウィンドウから追加...」は開いているウィンドウ（タスクバーと同じ条件で `EnumWindows`）の一覧から選び、そのプログラムを追加します（一覧とアイコンは別スレッドで取得。上の欄に入力した文字でタイトル・プログラム・登録先を絞り込み、選んだウィンドウの登録先を一覧の下に表示）。「参照...」はファイルダイアログ（`.exe` のみ表示、複数選択可）で、ショートカット（`.lnk`）が選ばれた場合は `IShellLinkW` でリンク先の実行ファイルを追加します。一覧ではアプリを名前（`shell:AppsFolder`）で表示し、見つからない項目には警告アイコンを付けます（別スレッドで最大 4 件ずつ確認）。一覧の文字列は表示中の名前で、スクリーンリーダーで読め、キー入力ではリストボックス標準の頭文字検索になります。
 - **IPC・OS 統合**:
-  - **W10Message**: `MOUSEEVENTF_HWHEEL`（`mouseData=1`、`dwExtraInfo=W10_MESSAGE_*`）で Java 版・.NET 版・Rust 版の間で `--sendExit` / `--sendPassMode [true|false]` / `--sendReloadProp` / `--sendInitState` を送受信します（一時停止中も受信可能）。
+  - **W10Message**: メッセージ専用ウィンドウ（クラス名 `W10Wheel.Command`）に `RegisterWindowMessage("W10Wheel.Command")` のメッセージ（`wParam=W10_MESSAGE_*`）を送り、Java 版・.NET 版・Rust 版の間で `--sendExit` / `--sendPause [true|false]` / `--sendReloadProp` / `--sendInitState` を送受信します（プロトコルは `src/ipc.rs` の先頭）。届かなければ終了コード 1、`--sendExit` は終了を待ちます。
   - **管理者として再起動**: `TokenElevation` で判定し、`adminCheck=true` の起動時確認と設定画面の「管理者として再起動」（`ShellExecuteExW` + `"runas"` + `--restartAdmin`）に対応します。
   - **セッション終了（`WM_ENDSESSION`）**: フック側の隠しウィンドウ（`W10Wheel_WM`）と GUI の両方で検知し、フック解除・カーソル復元・設定保存を行います。ダイアログ表示中の終了は、ダイアログが閉じてから行います。
   - **トレイの復帰**: `ChangeWindowMessageFilter(TaskbarCreated, MSGFLT_ADD)` で、管理者として実行中も Explorer 再起動後にトレイアイコンを復帰します。
-  - **フックの再登録**: スリープからの復帰（`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`。モダンスタンバイでも届くよう `RegisterSuspendResumeNotification` で登録）とロック解除（`WTS_SESSION_UNLOCK`）の 2 秒後と 10 秒後、また一時停止の解除時に、マウスとキーボードのフックを登録し直してフックチェーンの先頭に戻ります。X-Mouse Button Control などが復帰時にフックを登録し直すと、そちらが先に呼ばれます。割り当て直したボタンは注入された入力として届き、W10Wheel は無視するので、マウスのトリガーが効かなくなるためです。マウスもキーボードも新しいフックを登録してから古いフックを外すので、スクロール中でもそのまま続きます（登録に失敗したら古いフックを残します）。古いフックがタイムアウトなどで Windows に外されていた場合だけ、離した通知を取り逃した可能性があるので、そのフックのトリガーの状態を初期化します。
+  - **フックの再登録**: スリープからの復帰（`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`。モダンスタンバイでも届くよう `RegisterSuspendResumeNotification` で登録）とロック解除（`WTS_SESSION_UNLOCK`）の 2 秒後と 10 秒後（一時停止中を除く）、また一時停止していないときの解除操作で、マウスとキーボードのフックを登録し直してフックチェーンの先頭に戻ります。X-Mouse Button Control などが復帰時にフックを登録し直すと、そちらが先に呼ばれます。割り当て直したボタンは注入された入力として届き、W10Wheel は無視するので、マウスのトリガーが効かなくなるためです。マウスもキーボードも新しいフックを登録してから古いフックを外すので、スクロール中でもそのまま続きます（登録に失敗したら古いフックを残します）。古いフックがタイムアウトなどで Windows に外されていた場合だけ、離した通知を取り逃した可能性があるので、そのフックのトリガーの状態を初期化します。
   - **ロック・スリープ中の入力**: ロック中（セキュアデスクトップ）とスリープ中の入力はフックに届かないため、ロック・ロック解除（`WTS_SESSION_LOCK` / `WTS_SESSION_UNLOCK`）とスリープ・復帰の時点で、スクロールを終え、すべてのキーとボタンの記録を初期化します（その間に離したキーやボタンの記録が残らないように）。復帰は `PBT_APMRESUMEAUTOMATIC` の後、ユーザーの操作で `PBT_APMRESUMESUSPEND` も届くことがあるため、初期化は最初の通知でだけ行います（その間に押したキーの記録が消えないように）。初期化より前に押され、すでに押されているキーは、リピートも離したときもそのまま通します。`WTSRegisterSessionNotification` は起動直後に依存サービスの準備前だと失敗することがあるため、10 秒ごとに 3 回まで再試行します。
-  - **一時停止中のキーボードフック**: 一時停止中はキーボードフックを外し、解除時に登録し直します。マウスフックはコマンド（W10Message）を受け取るために残し、すべての入力をそのまま通します。
+  - **一時停止中のフック**: 一時停止に入るときは終了時と同じく状態を初期化し（リマップ中のボタンを離す、スクロールを終えるなど）、マウスとキーボードのフックを外して、すべての入力をそのまま通します。解除時に登録し直します（マウスのフックは 3 回まで試し、登録できなければ一時停止のままエラーを表示）。
 - **除外プログラム**:
   - **共通ファイル**: `%USERPROFILE%\.W10Wheel.exclusions`（および `.W10Wheel.<名前>.exclusions`）をプロファイルの読み込み・追加・削除・初期化・保存と連動して管理します（空の場合は削除、シンボリックリンクはリンクを保ったまま空にします）。
   - **判定**: `WindowFromPoint` と `GetAncestor(GA_ROOT)` でカーソル下と親のトップレベルウィンドウのプロセスの実行ファイル（`QueryFullProcessImageNameW`）を取得し、`RtlUpcaseUnicodeChar` で大文字小文字を区別せずに比較します（WebView2 など別プロセスの子ウィンドウにも対応、除外リストが空なら判定しません）。

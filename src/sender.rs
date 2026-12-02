@@ -221,7 +221,7 @@ enum SenderMsg {
 }
 
 /// Pause and the generation of the wheel events that may be sent, set by the hook thread and read
-/// by the sender when it sends a wheel event, as .NET (Windows.sendUnlessPassMode): not queued
+/// by the sender when it sends a wheel event, as .NET (Windows.sendUnlessPaused): not queued
 /// behind the wheel events, which would be sent before them (e.g. after Pause was turned on, or the
 /// scroll mode they were for has ended)
 #[derive(Default)]
@@ -231,9 +231,12 @@ struct SendGate {
 }
 
 impl SendGate {
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
     fn allows_wheel(&self, generation: u64) -> bool {
-        !self.paused.load(Ordering::Acquire)
-            && self.valid_generation.load(Ordering::Acquire) == generation
+        !self.is_paused() && self.valid_generation.load(Ordering::Acquire) == generation
     }
 }
 
@@ -301,7 +304,8 @@ impl InputSenderHandle {
         }));
     }
 
-    /// At once: the wheel events still queued are not sent any more
+    /// At once: the wheel events and the downs sent alone still queued are not sent any more (see
+    /// SenderWorker::is_sendable_while_paused)
     pub fn set_paused(&self, paused: bool) {
         self.gate.paused.store(paused, Ordering::Release);
     }
@@ -434,6 +438,27 @@ impl<S: SendSink> SenderWorker<S> {
     /// (Windows.isSendableAtExit).
     fn is_sendable_at_exit(&self, action: &ButtonAction) -> bool {
         match *action {
+            ButtonAction::Up { .. } => self.is_sendable_up(action),
+            _ => false,
+        }
+    }
+
+    /// While paused the mouse hook is removed (see TriggerEngine::set_paused), as at the exit: a
+    /// down sent alone (resent or remapped) still queued is not sent, as the hook that would drop
+    /// it (its physical up passed already) is gone and nothing would release it. Its up is not
+    /// sent either (see is_sendable_up). The clicks are whole: sent.
+    fn is_sendable_while_paused(&self, action: &ButtonAction) -> bool {
+        match *action {
+            ButtonAction::Down { .. } => false,
+            ButtonAction::Up { .. } => self.is_sendable_up(action),
+            ButtonAction::Click { .. } | ButtonAction::DiffPointClick { .. } => true,
+        }
+    }
+
+    /// The up resent for a down resent alone is sent only if that down was, or it would be an up
+    /// without a down (e.g. a right up opens a context menu)
+    fn is_sendable_up(&self, action: &ButtonAction) -> bool {
+        match *action {
             ButtonAction::Up {
                 button, extra_info, ..
             } => {
@@ -489,6 +514,9 @@ impl<S: SendSink> SenderWorker<S> {
 
     fn execute_button_action(&mut self, action: ButtonAction) {
         if self.closing && !self.is_sendable_at_exit(&action) {
+            return;
+        }
+        if self.gate.is_paused() && !self.is_sendable_while_paused(&action) {
             return;
         }
         // Ups still unsent are sent first, in order. While some remain (SendInput keeps failing),
@@ -853,6 +881,52 @@ mod tests {
                     axis: ScrollAxis::Vertical,
                     delta: 3,
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn queued_downs_sent_alone_and_their_ups_are_not_sent_while_paused() {
+        let (mut sender, packets, entered, release) = start_held();
+        let handle = sender.handle();
+        let tags = ResendTags::next_unique();
+        let point = Point { x: 1, y: 2 };
+        let left_down = tags.encode(ResendKind::Down, MouseButton::Left, 1);
+        let left_up = tags.encode(ResendKind::Release, MouseButton::Left, 1);
+        // Remapped: X1 sent as Right
+        let right_down = tags.encode(ResendKind::Down, MouseButton::X1, 2);
+        let right_up = tags.encode(ResendKind::Release, MouseButton::X1, 2);
+        handle.send_down(MouseButton::Left, point, left_down); // held in the sink: sent
+        handle.send_down(MouseButton::Right, point, right_down);
+        handle.send_up(MouseButton::Left, point, left_up);
+        handle.send_up(MouseButton::Right, point, right_up);
+        handle.send_click(MouseButton::Middle, point, tags.click_tag());
+        entered.recv().unwrap();
+        handle.set_paused(true);
+        release.send(()).unwrap();
+        // All sent before the close (which sends no click)
+        thread::sleep(Duration::from_millis(50));
+        sender.close();
+
+        let sent: Vec<(bool, MouseButton, usize)> = packets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|packet| match *packet {
+                SendPacket::ButtonDown { button, extra_info, .. } => Some((true, button, extra_info)),
+                SendPacket::ButtonUp { button, extra_info, .. } => Some((false, button, extra_info)),
+                SendPacket::Wheel { .. } => None,
+            })
+            .collect();
+        // The down sent before the pause has its up; the one still queued neither; the click is
+        // whole
+        assert_eq!(
+            sent,
+            vec![
+                (true, MouseButton::Left, left_down),
+                (false, MouseButton::Left, left_up),
+                (true, MouseButton::Middle, tags.click_tag()),
+                (false, MouseButton::Middle, tags.click_tag()),
             ]
         );
     }

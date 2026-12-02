@@ -165,8 +165,8 @@ struct Press {
     /// button, until the up of that button is sent for it (at its physical up, or at a reset)
     remapped: Option<(u32, MouseButton)>,
     /// The press whose down sent as another button reached the application, until its up does (0:
-    /// none). Apart from down_passed_id, which a physical down passed meanwhile (paused, or the
-    /// mapping turned off) sets: that button's up would be dropped, and it stay pressed. One is
+    /// none). Apart from down_passed_id, which a physical down passed meanwhile (the mapping turned
+    /// off, or paused by the trigger) sets: that button's up would be dropped, and it stay pressed. One is
     /// enough: the events sent come in their order.
     remapped_passed_id: u32,
     /// Its down was sent as another button, released at a reset (release_all_remapped): its
@@ -526,6 +526,7 @@ enum KeyRecords {
 /// |--------------------|----------|--------|--------|
 /// | INIT_STATE         | Any      | Reset  | LoneUp |
 /// | INPUT_LOST         | Any      | Forget | Clear  |
+/// | PAUSE              | Any      | Forget | Clear  |
 /// | MOUSE_HOOK_LOST    | Mouse    | Forget | Keep   |
 /// | KEYBOARD_HOOK_GONE | Keyboard | Keep   | Clear  |
 /// | LOAD               | Any      | Keep   | Keep   |
@@ -545,6 +546,13 @@ impl Reset {
     };
     /// on_input_lost: a lock, an unlock, a suspend or a resume (none of the input was seen)
     const INPUT_LOST: Self = Self {
+        scroll: EndScroll::Any,
+        mouse: MouseRecords::Forget,
+        keys: KeyRecords::Clear,
+    };
+    /// set_paused(true): the hooks are removed while paused, none of the ups will be seen (as
+    /// INPUT_LOST; the buttons held as others are released, see MouseRecords::Forget)
+    const PAUSE: Self = Self {
         scroll: EndScroll::Any,
         mouse: MouseRecords::Forget,
         keys: KeyRecords::Clear,
@@ -703,6 +711,8 @@ impl TriggerEngine {
             return self.finish_physical_mouse(btn, false, event.point, true, host);
         }
 
+        // The mouse hook is removed while paused (HookApp::set_paused): none comes here then, but
+        // if one did, it would pass
         if self.paused {
             return self.finish_physical_mouse(btn, is_down, event.point, true, host);
         }
@@ -1244,6 +1254,12 @@ impl TriggerEngine {
         }
     }
 
+    /// Paused, the hooks are removed (see HookApp::set_paused): nothing of the input is seen. So
+    /// all is reset when the pause starts, as at the exit: the LR wait is ended (it would resend a
+    /// down after the up has passed), the scroll is ended, the buttons held as others are
+    /// released, and the presses are forgotten (Reset::PAUSE). The sender sends no down alone
+    /// while paused (SenderWorker::is_sendable_while_paused). The hooks installed again when it
+    /// ends see no button held from before: their ups pass.
     pub fn set_paused(&mut self, paused: bool, host: &mut impl TriggerHost) {
         if self.paused == paused {
             return;
@@ -1251,7 +1267,7 @@ impl TriggerEngine {
         self.paused = paused;
         host.set_sender_paused(paused);
         if paused {
-            self.init_state(host);
+            self.reset(Reset::PAUSE, host);
         }
     }
 
@@ -1271,7 +1287,7 @@ impl TriggerEngine {
         }
     }
 
-    /// --sendInitState, Pass Mode turned on, the trigger changed, Escape down at a button's up, the
+    /// --sendInitState, the trigger changed, Escape down at a button's up, the
     /// exit: see Reset::INIT_STATE
     pub fn init_state(&mut self, host: &mut impl TriggerHost) {
         self.reset(Reset::INIT_STATE, host);
@@ -3794,21 +3810,29 @@ mod tests {
     }
 
     #[test]
-    fn remap_is_not_applied_while_paused_but_a_held_button_is_released() {
-        let (mut engine, _tags, mut host) = remap_engine(Trigger::RightDrag, [NC, NC, NC, to(MouseButton::Middle), NC]);
+    fn remap_held_button_is_released_when_the_pause_starts() {
+        // The mouse hook is removed while paused: the button held as another is released at
+        // once, as at the exit, not at its physical up (not seen)
+        let (mut engine, tags, mut host) = remap_engine(Trigger::RightDrag, [NC, NC, NC, to(MouseButton::Middle), NC]);
         use HookMouseKind::{Down, Up};
 
         phys(&mut engine, &mut host, Down(MouseButton::X1), 100);
         let down = host.take_calls();
         feed_back(&mut engine, &mut host, &down);
         engine.set_paused(true, &mut host);
-        host.take_calls();
-        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 150), HookDecision::Suppress);
-        assert!(matches!(host.take_calls().as_slice(), [HostCall::Up(MouseButton::Middle, ..)]));
+        let release = HostCall::Up(MouseButton::Middle, host.cursor, tags.encode(ResendKind::Release, MouseButton::X1, 1));
+        let calls = host.take_calls();
+        assert!(calls.contains(&release), "{calls:?}");
 
-        assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 200), HookDecision::Pass);
-        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 250), HookDecision::Pass);
-        assert_eq!(host.take_calls(), vec![]);
+        // Its X1 up passed while paused (no hook). Resumed, a new hook: no button held from before,
+        // and the mapping applies again
+        engine.set_paused(false, &mut host);
+        host.take_calls();
+        assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 200), HookDecision::Suppress);
+        assert!(matches!(host.take_calls().as_slice(), [HostCall::Down(MouseButton::Middle, ..)]));
+        engine.shutdown(&mut host);
+        assert!(matches!(host.take_calls().as_slice(), [HostCall::Up(MouseButton::Middle, ..)]));
+        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 250), HookDecision::Suppress);
     }
 
     #[test]
@@ -3903,9 +3927,11 @@ mod tests {
         let down = host.take_calls();
         assert_eq!(feed_back(&mut engine, &mut host, &down), vec![HookDecision::Pass]);
         phys(&mut engine, &mut host, Up(MouseButton::X1), 150);
-        // Its Right up still in the sender's queue when X1 is pressed again, paused (it passes)
+        // Its Right up still in the sender's queue when X1 is pressed again, the mapping turned
+        // off (it passes)
         let up = host.take_calls();
-        engine.set_paused(true, &mut host);
+        engine.set_remap(RemapConfig::default(), &mut host);
+        assert_eq!(host.take_calls(), vec![]);
         assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 160), HookDecision::Pass);
         // The Right up is not dropped: Right would stay pressed
         assert_eq!(feed_back(&mut engine, &mut host, &up), vec![HookDecision::Pass]);
@@ -3917,11 +3943,13 @@ mod tests {
         let (mut engine, _tags, mut host) = remap_engine(Trigger::RightDrag, [NC, NC, NC, to(MouseButton::Middle), NC]);
         use HookMouseKind::{Down, Up};
 
-        // Its Middle down and up both still in the sender's queue when X1 is pressed again, paused
+        // Its Middle down and up both still in the sender's queue when X1 is pressed again, the
+        // mapping turned off
         phys(&mut engine, &mut host, Down(MouseButton::X1), 100);
         phys(&mut engine, &mut host, Up(MouseButton::X1), 110);
         let click = host.take_calls();
-        engine.set_paused(true, &mut host);
+        engine.set_remap(RemapConfig::default(), &mut host);
+        assert_eq!(host.take_calls(), vec![]);
         assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 120), HookDecision::Pass);
         assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 130), HookDecision::Pass);
         // The Middle click is whole
@@ -4007,29 +4035,28 @@ mod tests {
     }
 
     #[test]
-    fn remap_lr_down_resent_still_queued_when_its_up_is_handled_paused_passes_whole() {
-        // Left sent as Right at the timeout, Pass Mode turned on and the Left up handled before the
-        // Right down comes back: the Right up is queued after it, both pass (the down not dropped),
-        // and nothing is sent at the exit (an up alone would open a context menu)
+    fn remap_lr_down_resent_still_queued_when_the_pause_starts_is_released_at_once() {
+        // Left sent as Right at the timeout, the pause turned on before the Right down is sent:
+        // its Right up is queued at once (the sender sends neither while paused if the down was
+        // not sent yet, see SenderWorker::is_sendable_while_paused), and nothing is sent at the
+        // exit (an up alone would open a context menu)
         let (mut engine, tags, mut host) = remap_engine(Trigger::Lr, [to(MouseButton::Right), to(MouseButton::Left), NC, NC, NC]);
-        use HookMouseKind::{Down, Up};
+        use HookMouseKind::Down;
 
         assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::Left), 100), HookDecision::Suppress);
         engine.on_poll_timeout(&mut host);
         let down = host.take_calls();
-        engine.set_paused(true, &mut host);
-        host.take_calls();
-        assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::Left), 200), HookDecision::Suppress);
-        let up = host.take_calls();
-        assert_eq!(
-            up,
-            vec![HostCall::Up(MouseButton::Right, PT, tags.encode(ResendKind::Release, MouseButton::Left, 1))]
+        assert!(
+            down.contains(&HostCall::Down(MouseButton::Right, PT, tags.encode(ResendKind::Down, MouseButton::Left, 1))),
+            "{down:?}"
         );
+        engine.set_paused(true, &mut host);
+        let release = HostCall::Up(MouseButton::Right, host.cursor, tags.encode(ResendKind::Release, MouseButton::Left, 1));
+        let calls = host.take_calls();
+        assert!(calls.contains(&release), "{calls:?}");
         engine.set_paused(false, &mut host);
         host.take_calls();
 
-        assert_eq!(feed_back(&mut engine, &mut host, &down), vec![HookDecision::Pass]);
-        assert_eq!(feed_back(&mut engine, &mut host, &up), vec![HookDecision::Pass]);
         engine.shutdown(&mut host);
         assert!(!host.take_calls().iter().any(|c| matches!(c, HostCall::Up(..) | HostCall::Down(..))));
     }

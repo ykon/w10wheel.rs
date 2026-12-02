@@ -1,7 +1,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcCommand {
     SendExit,
-    SendPassMode(bool),
+    SendPause(bool),
     SendReloadProp,
     SendInitState,
 }
@@ -54,13 +54,13 @@ where
 
     match first.as_str() {
         "--sendExit" => CliAction::Command(IpcCommand::SendExit),
-        "--sendPassMode" => match args.get(1) {
-            None => CliAction::Command(IpcCommand::SendPassMode(true)),
+        "--sendPause" => match args.get(1) {
+            None => CliAction::Command(IpcCommand::SendPause(true)),
             Some(value) if value.eq_ignore_ascii_case("true") => {
-                CliAction::Command(IpcCommand::SendPassMode(true))
+                CliAction::Command(IpcCommand::SendPause(true))
             }
             Some(value) if value.eq_ignore_ascii_case("false") => {
-                CliAction::Command(IpcCommand::SendPassMode(false))
+                CliAction::Command(IpcCommand::SendPause(false))
             }
             Some(value) => CliAction::InvalidBoolArg {
                 command: first.clone(),
@@ -123,21 +123,21 @@ mod tests {
             CliAction::Command(IpcCommand::SendExit)
         );
         assert_eq!(
-            parse_args(["--sendPassMode"]),
-            CliAction::Command(IpcCommand::SendPassMode(true))
+            parse_args(["--sendPause"]),
+            CliAction::Command(IpcCommand::SendPause(true))
         );
         assert_eq!(
-            parse_args(["--sendPassMode", "True"]),
-            CliAction::Command(IpcCommand::SendPassMode(true))
+            parse_args(["--sendPause", "True"]),
+            CliAction::Command(IpcCommand::SendPause(true))
         );
         assert_eq!(
-            parse_args(["--sendPassMode", "FALSE"]),
-            CliAction::Command(IpcCommand::SendPassMode(false))
+            parse_args(["--sendPause", "FALSE"]),
+            CliAction::Command(IpcCommand::SendPause(false))
         );
         assert_eq!(
-            parse_args(["--sendPassMode", "nope"]),
+            parse_args(["--sendPause", "nope"]),
             CliAction::InvalidBoolArg {
-                command: "--sendPassMode".into(),
+                command: "--sendPause".into(),
                 value: "nope".into(),
             }
         );
@@ -148,6 +148,11 @@ mod tests {
         assert_eq!(
             parse_args(["--sendInitState"]),
             CliAction::Command(IpcCommand::SendInitState)
+        );
+        // Replaced by --sendPause
+        assert_eq!(
+            parse_args(["--sendPassMode"]),
+            CliAction::UnknownCommand("--sendPassMode".into())
         );
         assert_eq!(
             parse_args(["--unknown"]),
