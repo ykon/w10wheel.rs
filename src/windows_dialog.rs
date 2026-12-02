@@ -5,7 +5,7 @@
 //! shell), not to stop the dialog: listed once found (Refresh disabled meanwhile), and again by
 //! Refresh, e.g. after the window of a program not listed is opened.
 //!
-//! Unlike .NET and Java, the windows are filtered by a text typed above the list (their title,
+//! As in .NET and Java, the windows are filtered by a text typed above the list (their title,
 //! program or entry), and the entry of the window chosen (the full path, or the AUMID) is shown
 //! under it: two windows of the same title and program name can be told apart.
 
@@ -280,7 +280,8 @@ unsafe extern "system" fn windows_dialog_proc(
     def_window_proc(hwnd, msg, wparam, lparam)
 }
 
-/// Whether a window is kept by the filter (lowercase): its title, program or entry has it
+/// Whether a window is kept by the filter (lowercase): its title, program or entry has it, in any
+/// case (str::to_lowercase, the comparison of Rust)
 fn is_kept(window: &OpenWindow, filter: &str) -> bool {
     filter.is_empty()
         || [&window.title, &window.program, &window.entry]
