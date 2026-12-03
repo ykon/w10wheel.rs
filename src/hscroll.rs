@@ -158,8 +158,8 @@ pub(crate) fn target_of(windows: &impl BarWindows, hwnd: usize) -> Option<Target
         let parent = windows.parent(bar);
         (parent != 0 && windows.root(bar) != bar).then_some(Target { hwnd: parent, bar })
     };
-    // Not out of the windows it is in (`around`, up to hwnd: hidden by them, shown still to
-    // IsWindowVisible): its rectangle cut by their client areas (a child is shown only in its
+    // Not out of the windows it is in (`around`, up to the top-level window: hidden by them, shown
+    // still to IsWindowVisible): its rectangle cut by their client areas (a child is shown only in its
     // parent's: not in its title bar or frame), something is left (not only overlapping each, e.g.
     // over a parent out of hwnd and hwnd, not where they overlap)
     let is_in = |around: &[usize], bar: usize| {
@@ -171,20 +171,34 @@ pub(crate) fn target_of(windows: &impl BarWindows, hwnd: usize) -> Option<Target
             .try_fold(rect, |r, &w| windows.client_rect(w).and_then(|wr| r.intersect(wr)))
             .is_some()
     };
-    // In the children of hwnd, and in theirs if they are shown (in a child hidden, none is)
+    // In the children of hwnd, and in theirs if they are shown (in a child hidden, none is).
+    // Hidden by the parents of hwnd too (e.g. a pane out of the client area of its parent).
     let only_bar_in = || {
         let children = windows.children(hwnd);
+        // hwnd and its parents, up to a top-level window: not the desktop (its parent, of the
+        // primary screen only)
+        let mut up = vec![hwnd];
+        let mut at = hwnd;
+        while windows.root(at) != at {
+            let parent = windows.parent(at);
+            if parent == 0 {
+                break;
+            }
+            up.push(parent);
+            at = parent;
+        }
         let mut bars: Vec<usize> = children
             .iter()
             .copied()
-            .filter(|&b| is_hscroll_bar(windows, b) && is_in(&[hwnd], b))
+            .filter(|&b| is_hscroll_bar(windows, b) && is_in(&up, b))
             .collect();
         for &child in children.iter().filter(|&&c| windows.is_visible(c)) {
+            let around: Vec<usize> = std::iter::once(child).chain(up.iter().copied()).collect();
             bars.extend(
                 windows
                     .children(child)
                     .into_iter()
-                    .filter(|&b| is_hscroll_bar(windows, b) && is_in(&[child, hwnd], b)),
+                    .filter(|&b| is_hscroll_bar(windows, b) && is_in(&around, b)),
             );
         }
         match bars.as_slice() {
@@ -754,6 +768,25 @@ mod tests {
         assert_eq!(target_of(&framed, LIST), Some(Target { hwnd: SINK_H, bar: HBAR }));
         let out = explorer().client(SINK_H, rect(0, 800, 780, 800));
         assert_eq!(target_of(&out, LIST), None);
+    }
+
+    #[test]
+    fn a_scroll_bar_hidden_by_a_parent_of_the_window_is_not_counted() {
+        // The window (a pane) out of the client area of its parent in part, another bar in that
+        // part (hidden): the one shown, in part, is the only one
+        let clipped = explorer()
+            .client(TOP, rect(0, 0, 1000, 790))
+            .bar(50, LIST, 0, rect(0, 792, 100, 800));
+        assert_eq!(target_of(&clipped, LIST), Some(Target { hwnd: SINK_H, bar: HBAR }));
+        // In a child of the window too
+        let deeper = explorer()
+            .client(TOP, rect(0, 0, 1000, 790))
+            .window(60, LIST, rect(0, 790, 400, 800))
+            .bar(61, 60, 0, rect(0, 792, 100, 800));
+        assert_eq!(target_of(&deeper, LIST), Some(Target { hwnd: SINK_H, bar: HBAR }));
+        // Not hidden by them: both counted
+        let shown = explorer().bar(50, LIST, 0, rect(0, 792, 100, 800));
+        assert_eq!(target_of(&shown, LIST), None);
     }
 
     #[test]

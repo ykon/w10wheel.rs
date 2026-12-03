@@ -114,7 +114,7 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
   - **アプリ（AUMID）**: `aumid:<AUMID>` の行は UWP アプリやパッケージ版のアプリを AUMID で除外します（更新でパスが変わっても有効）。プロセスの AUMID（`GetApplicationUserModelId`）と、`ApplicationFrameHost.exe` のフレーム（`ApplicationFrameWindow`）に設定された AUMID（`SHGetPropertyStoreForWindow` の `PKEY_AppUserModel_ID`、なければ `CoreWindow` のプロセスの AUMID）で判定します。パスはパスの項目があるとき、AUMID はアプリの項目があるときだけ取得します。
 - **横スクロール互換**（.NET 版・Java 版と共通）:
   - **共通ファイル**: `%USERPROFILE%\.W10Wheel.hscroll`（および `.W10Wheel.<名前>.hscroll`）を除外リストと同じ形式・判定で管理します。ファイルがなければエクスプローラー（`GetSystemWindowsDirectoryW` の `explorer.exe`）が登録された状態で、空にすると空のファイル、既定に戻ると削除します。
-  - **スクロールバーの検索**: スクロール開始時に一度だけ、カーソル下のウィンドウが一覧のプログラムなら、ウィンドウ自身の横スクロールバー（`WS_HSCROLL`）、ウィンドウ自体が横の `ScrollBar`（`RealGetWindowClassW`）ならそれ、それ以外は子と孫（`FindWindowExW`）の中で、表示されていて親のクライアント領域（`GetWindowInfo`）内にある横の `ScrollBar` が 1 つだけならそれを使います（メッセージは送らず、スタイルと矩形だけを読みます）。
+  - **スクロールバーの検索**: スクロール開始時に一度だけ、カーソル下のウィンドウが一覧のプログラムなら、ウィンドウ自身の横スクロールバー（`WS_HSCROLL`）、ウィンドウ自体が横の `ScrollBar`（`RealGetWindowClassW`）ならそれ、それ以外は子と孫（`FindWindowExW`）の中で、表示されていて親と祖先（トップレベルまで）のクライアント領域（`GetWindowInfo`）内にある横の `ScrollBar` が 1 つだけならそれを使います（メッセージは送らず、スタイルと矩形だけを読みます）。
   - **送信**: 横ホイールの値を `SPI_GETWHEELSCROLLCHARS`（100 まで、`WHEEL_PAGESCROLL` ならページ単位）で行数にし、`WM_HSCROLL`（`SB_LINE*` / `SB_PAGE*`、1 回の移動で 100 行まで、最後に `SB_ENDSCROLL`）をフックのスレッドから `PostMessageW` します。リアルホイールモードの 1 回の移動のノッチはまとめて送ります。送れなかったときやスクロールバーが破棄されたときは、行を 1 つも送れなかったノッチを横ホイールとして送り直し、以降のスクロールも横ホイールにします。
 - **トリガー・入力**:
   - **マウスのトリガー（12 種類）**: `LR` / `Left` / `Right`（`pollTimeout` の同時押し判定）、`Middle` / `X1` / `X2`（`scrollLocktime` による固定、`sendMiddleClick`）、`LeftDrag` / `RightDrag` / `MiddleDrag` / `X1Drag` / `X2Drag`（`draggedLock`、動かさずに離したらクリックを再送）、`None`。
