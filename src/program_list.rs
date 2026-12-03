@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::properties::{TextEncoding, TextFile};
 
@@ -75,13 +76,13 @@ fn full_path(path: &str) -> Option<String> {
 }
 
 /// The prefix of an app's entry: an app (UWP, or a packaged program such as the Notepad of Windows
-/// 11) excluded by its AUMID (Application User Model ID), as .NET (Apps): the path of a packaged
+/// 11) in a list by its AUMID (Application User Model ID), as .NET (Apps): the path of a packaged
 /// program changes at each of its updates, and the window of a UWP app is often of
 /// ApplicationFrameHost.exe, the same for all of them. An older version keeps such a line as a
 /// relative path, which matches no program.
 const APP_PREFIX: &str = "aumid:";
 
-/// The entry that excludes an app by its AUMID
+/// The entry of an app by its AUMID
 pub fn entry_of_app(app_id: &str) -> String {
     format!("{APP_PREFIX}{app_id}")
 }
@@ -97,13 +98,13 @@ pub fn app_id_of_entry(entry: &str) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
-/// A line of the exclusions (or a path added) as it is kept and compared, as .NET
-/// (Ctx.Exclusion.SetPrograms): the spaces and the quotes around it dropped (e.g. pasted from
+/// A line of a list of programs (or a path added) as it is kept and compared, as .NET
+/// (Ctx.ProgramList.SetPrograms): the spaces and the quotes around it dropped (e.g. pasted from
 /// "Copy as path" of Explorer: no path can have a quote), and a full path written as Windows gives
 /// the path of a process ("/" as "\", ".." resolved...). A relative one (e.g. written in the file by
 /// hand) is kept as it is: it would be taken from the current folder. An app's entry is kept as
 /// `entry_of_app` writes it. None if empty.
-pub fn normalize_exclusion_entry(line: &str) -> Option<String> {
+pub fn normalize_program_entry(line: &str) -> Option<String> {
     let unquoted = line.trim().trim_matches('"').trim();
     if unquoted.is_empty() {
         return None;
@@ -136,17 +137,18 @@ fn contains_upcased(set: &HashSet<Box<[u16]>>, units: &[u16]) -> bool {
     set.contains(heap.as_slice())
 }
 
-/// The excluded programs as the hooks look them up: the full paths of their .exe, and the apps by
-/// their AUMID, both without case (as the file system and Windows compare them). Each kind is
-/// looked up only if one of it is excluded (`has_paths`, `has_apps`).
+/// A list of programs (e.g. those in whose windows the triggers do nothing) as the hooks look them
+/// up: the full paths of their .exe, and the apps by their AUMID, both without case (as the file
+/// system and Windows compare them). Each kind is looked up only if one of it is in the list
+/// (`has_paths`, `has_apps`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ExclusionMatcher {
+pub struct ProgramMatcher {
     paths: HashSet<Box<[u16]>>,
     apps: HashSet<Box<[u16]>>,
 }
 
-impl ExclusionMatcher {
-    /// No program excluded (the default): nothing is looked up
+impl ProgramMatcher {
+    /// None (e.g. no program excluded, the default): nothing is looked up
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty() && self.apps.is_empty()
     }
@@ -155,12 +157,12 @@ impl ExclusionMatcher {
         self.paths.len() + self.apps.len()
     }
 
-    /// No path excluded (only apps): the paths of the windows are not looked up
+    /// No path (only apps): the paths of the windows are not looked up
     pub fn has_paths(&self) -> bool {
         !self.paths.is_empty()
     }
 
-    /// No app excluded: the AUMIDs of the windows are not looked up (only the paths)
+    /// No app: the AUMIDs of the windows are not looked up (only the paths)
     pub fn has_apps(&self) -> bool {
         !self.apps.is_empty()
     }
@@ -177,7 +179,7 @@ impl ExclusionMatcher {
         contains_upcased(&self.paths, &units)
     }
 
-    /// An app excluded by its AUMID (as GetApplicationUserModelId gives it, without its null)
+    /// An app in the list by its AUMID (as GetApplicationUserModelId gives it, without its null)
     pub fn matches_app_utf16(&self, units: &[u16]) -> bool {
         contains_upcased(&self.apps, units)
     }
@@ -192,12 +194,12 @@ impl ExclusionMatcher {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ExclusionList {
+pub struct ProgramList {
     paths: Vec<String>,
     keys: HashSet<Box<[u16]>>,
 }
 
-impl ExclusionList {
+impl ProgramList {
     pub fn new() -> Self {
         Self::default()
     }
@@ -227,7 +229,7 @@ impl ExclusionList {
     }
 
     pub fn contains(&self, path: &str) -> bool {
-        let Some(norm) = normalize_exclusion_entry(path) else {
+        let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
         let key = ntfs_upcase_utf16(&norm);
@@ -235,7 +237,7 @@ impl ExclusionList {
     }
 
     pub fn add(&mut self, path: &str) -> bool {
-        let Some(norm) = normalize_exclusion_entry(path) else {
+        let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
         let key = ntfs_upcase_utf16(&norm);
@@ -248,7 +250,7 @@ impl ExclusionList {
     }
 
     pub fn remove(&mut self, path: &str) -> bool {
-        let Some(norm) = normalize_exclusion_entry(path) else {
+        let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
         let key = ntfs_upcase_utf16(&norm);
@@ -271,8 +273,18 @@ impl ExclusionList {
         self.keys.clear();
     }
 
-    pub fn to_matcher(&self) -> ExclusionMatcher {
-        let mut matcher = ExclusionMatcher::default();
+    /// The same entries in the same order, a path without case (as they are looked up)
+    pub fn same_entries(&self, other: &ProgramList) -> bool {
+        self.paths.len() == other.paths.len()
+            && self
+                .paths
+                .iter()
+                .zip(&other.paths)
+                .all(|(a, b)| ntfs_upcase_utf16(a) == ntfs_upcase_utf16(b))
+    }
+
+    pub fn to_matcher(&self) -> ProgramMatcher {
+        let mut matcher = ProgramMatcher::default();
         for entry in &self.paths {
             match app_id_of_entry(entry) {
                 Some(id) => matcher.apps.insert(ntfs_upcase_utf16(id)),
@@ -283,33 +295,83 @@ impl ExclusionList {
     }
 }
 
-pub struct ExclusionsFile;
+/// The lists of programs of the properties, each in a file of its own
+/// (`crate::properties::list_path`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ListKind {
+    /// The programs in whose windows the triggers do nothing
+    Exclusions,
+    /// The programs sent the horizontal scroll as WM_HSCROLL (H-Scroll Compatibility), which
+    /// ignore WM_MOUSEHWHEEL (e.g. Explorer)
+    HScroll,
+}
 
-impl ExclusionsFile {
-    pub fn read(path: &Path) -> io::Result<ExclusionList> {
+impl ListKind {
+    /// In this order (e.g. the lists written by an Add of properties, their errors told)
+    pub const ALL: [ListKind; 2] = [ListKind::Exclusions, ListKind::HScroll];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The extension of its files
+    pub fn ext(self) -> &'static str {
+        match self {
+            ListKind::Exclusions => "exclusions",
+            ListKind::HScroll => "hscroll",
+        }
+    }
+
+    /// Its entries when its file is not found: none excluded; Explorer for H-Scroll
+    /// Compatibility. Removed, it stays removed (its file written empty).
+    pub fn defaults(self) -> &'static ProgramList {
+        static NONE: OnceLock<ProgramList> = OnceLock::new();
+        static EXPLORER: OnceLock<ProgramList> = OnceLock::new();
+        match self {
+            ListKind::Exclusions => NONE.get_or_init(ProgramList::new),
+            ListKind::HScroll => EXPLORER.get_or_init(|| {
+                let dir = system_windows_dir().unwrap_or_else(|| "C:\\Windows".to_owned());
+                ProgramList::from_lines([format!("{dir}\\explorer.exe")])
+            }),
+        }
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetSystemWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+}
+
+/// The folder of Windows (e.g. C:\Windows), None if it cannot be read
+fn system_windows_dir() -> Option<String> {
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (len > 0 && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+/// A list of programs in a file of its own, a line each
+pub struct ProgramListFile;
+
+impl ProgramListFile {
+    /// Its lines (the spaces at the ends and the empty lines dropped). Not found: the defaults of
+    /// the list (an empty file: none). Another error (e.g. locked) is returned.
+    pub fn read(path: &Path, defaults: &ProgramList) -> io::Result<ProgramList> {
         match TextFile::read(path) {
-            Ok(file) => Ok(ExclusionList::from_lines(file.lines)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(ExclusionList::new()),
+            Ok(file) => Ok(ProgramList::from_lines(file.lines)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(defaults.clone()),
             Err(err) => Err(err),
         }
     }
 
-    pub fn write(path: &Path, list: &ExclusionList) -> io::Result<()> {
-        if list.is_empty() {
+    /// Written whole (a write that fails leaves the file as it was), or deleted when the list is
+    /// its defaults (not found: the defaults; none for the excluded programs). A symbolic link is
+    /// written instead: it stays a link, as the properties file.
+    pub fn write(path: &Path, defaults: &ProgramList, list: &ProgramList) -> io::Result<()> {
+        if list.same_entries(defaults) {
             match fs::symlink_metadata(path) {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(err) => return Err(err),
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    let (encoding, newline) = read_format_or_default(path);
-                    return TextFile::write(
-                        path,
-                        &TextFile {
-                            lines: Vec::new(),
-                            newline,
-                            encoding,
-                        },
-                    );
-                }
+                Ok(meta) if meta.file_type().is_symlink() => {}
                 Ok(meta) => {
                     // Windows' own error (in its language), as for the properties file
                     if meta.is_dir() || meta.permissions().readonly() {
@@ -379,7 +441,7 @@ mod tests {
 
     #[test]
     fn normalization_deduplication_and_ntfs_case_rules() {
-        let mut list = ExclusionList::from_lines([
+        let mut list = ProgramList::from_lines([
             "",
             "   ",
             "\" C:/Games/My#App/game.exe \"",
@@ -419,14 +481,14 @@ mod tests {
 
     #[test]
     fn empty_matcher_always_false_and_long_paths_work() {
-        let empty = ExclusionMatcher::default();
+        let empty = ProgramMatcher::default();
         assert!(empty.is_empty());
         assert!(!empty.matches_path("C:\\Windows\\notepad.exe"));
         assert!(!empty.matches_utf16(&[b'C' as u16, b':' as u16]));
 
         let long_dir = "a\\".repeat(300);
         let long_path = format!("C:\\{long_dir}long_app.exe");
-        let list = ExclusionList::from_lines([&long_path]);
+        let list = ProgramList::from_lines([&long_path]);
         let matcher = list.to_matcher();
         let wide_upper: Vec<u16> = long_path.to_uppercase().encode_utf16().collect();
         assert!(matcher.matches_utf16(&wide_upper));
@@ -440,8 +502,8 @@ mod tests {
         let path = dir.0.join(".W10Wheel.exclusions");
 
         // Missing file reads as empty and writing empty does not create a file.
-        assert!(ExclusionsFile::read(&path)?.is_empty());
-        ExclusionsFile::write(&path, &ExclusionList::new())?;
+        assert!(ProgramListFile::read(&path, &ProgramList::new())?.is_empty());
+        ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())?;
         assert!(!path.exists());
 
         // Write UTF-16 LE BOM + LF file, read it back, and re-write preserving format.
@@ -455,10 +517,10 @@ mod tests {
         };
         TextFile::write(&path, &initial)?;
 
-        let mut list = ExclusionsFile::read(&path)?;
+        let mut list = ProgramListFile::read(&path, &ProgramList::new())?;
         assert_eq!(list.len(), 2);
         list.remove("c:\\tools\\TOOL.EXE");
-        ExclusionsFile::write(&path, &list)?;
+        ProgramListFile::write(&path, &ProgramList::new(), &list)?;
 
         let reread_raw = TextFile::read(&path)?;
         assert_eq!(reread_raw.encoding, TextEncoding::Utf16Le);
@@ -470,7 +532,7 @@ mod tests {
         perms.set_readonly(true);
         fs::set_permissions(&path, perms.clone())?;
         assert_eq!(
-            ExclusionsFile::write(&path, &ExclusionList::new())
+            ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::PermissionDenied
@@ -480,8 +542,36 @@ mod tests {
         fs::set_permissions(&path, perms)?;
 
         // Writing empty list removes a regular file.
-        ExclusionsFile::write(&path, &ExclusionList::new())?;
+        ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())?;
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_list_with_defaults_is_deleted_as_them_and_written_empty() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join(".W10Wheel.hscroll");
+        let defaults = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]);
+
+        // Not found: the defaults, and they are not written
+        assert_eq!(ProgramListFile::read(&path, &defaults)?, defaults);
+        ProgramListFile::write(&path, &defaults, &defaults)?;
+        assert!(!path.exists());
+
+        // None: an empty file, read as none
+        ProgramListFile::write(&path, &defaults, &ProgramList::new())?;
+        assert!(path.exists());
+        assert!(ProgramListFile::read(&path, &defaults)?.is_empty());
+
+        // Back to the defaults (a path without case): deleted
+        let same = ProgramList::from_lines(["c:\\windows\\EXPLORER.EXE"]);
+        ProgramListFile::write(&path, &defaults, &same)?;
+        assert!(!path.exists());
+
+        // More than them: written
+        let more = ProgramList::from_lines(["C:\\Windows\\explorer.exe", "C:\\Apps\\a.exe"]);
+        ProgramListFile::write(&path, &defaults, &more)?;
+        assert_eq!(ProgramListFile::read(&path, &defaults)?, more);
         Ok(())
     }
 
@@ -504,7 +594,7 @@ mod tests {
             return Ok(());
         }
 
-        ExclusionsFile::write(&link, &ExclusionList::new())?;
+        ProgramListFile::write(&link, &ProgramList::new(), &ProgramList::new())?;
         assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
         // Emptied, its encoding kept: the BOM alone (no line, so no newline to keep)
         assert_eq!(fs::read(&target)?, [0xEF, 0xBB, 0xBF]);
@@ -518,32 +608,32 @@ mod tests {
     fn full_paths_are_normalized_as_windows_writes_process_paths() {
         // Quotes trimmed at either end (as .NET Trim('"')), then the spaces inside them
         assert_eq!(
-            normalize_exclusion_entry("  \" C:\\Games\\game.exe \"  ").as_deref(),
+            normalize_program_entry("  \" C:\\Games\\game.exe \"  ").as_deref(),
             Some("C:\\Games\\game.exe")
         );
         assert_eq!(
-            normalize_exclusion_entry("\"C:\\Games\\game.exe").as_deref(),
+            normalize_program_entry("\"C:\\Games\\game.exe").as_deref(),
             Some("C:\\Games\\game.exe")
         );
         // "/" ".", ".." and trailing dots resolved for a full path
         assert_eq!(
-            normalize_exclusion_entry("C:/Games/./old/../game.exe.").as_deref(),
+            normalize_program_entry("C:/Games/./old/../game.exe.").as_deref(),
             Some("C:\\Games\\game.exe")
         );
         assert_eq!(
-            normalize_exclusion_entry("\\\\server\\share\\x\\..\\app.exe").as_deref(),
+            normalize_program_entry("\\\\server\\share\\x\\..\\app.exe").as_deref(),
             Some("\\\\server\\share\\app.exe")
         );
         // A relative one is kept as written (not taken from the current folder)
-        assert_eq!(normalize_exclusion_entry("game.exe").as_deref(), Some("game.exe"));
+        assert_eq!(normalize_program_entry("game.exe").as_deref(), Some("game.exe"));
         assert_eq!(
-            normalize_exclusion_entry("..\\game.exe").as_deref(),
+            normalize_program_entry("..\\game.exe").as_deref(),
             Some("..\\game.exe")
         );
-        assert_eq!(normalize_exclusion_entry(" \"\" "), None);
+        assert_eq!(normalize_program_entry(" \"\" "), None);
 
         // Matched as the process path Windows gives
-        let list = ExclusionList::from_lines(["C:/Games/old/../Game.EXE"]);
+        let list = ProgramList::from_lines(["C:/Games/old/../Game.EXE"]);
         assert!(list.to_matcher().matches_path("c:\\games\\game.exe"));
     }
 
@@ -552,7 +642,7 @@ mod tests {
     #[test]
     fn the_entries_of_the_apps_are_kept_as_written_once_beside_the_paths() {
         let app = entry_of_app(UWP_APP);
-        let list = ExclusionList::from_lines([
+        let list = ProgramList::from_lines([
             format!(" AUMID: {UWP_APP} "),
             "C:\\Games\\game.exe".to_owned(),
             app.to_uppercase(),
@@ -576,7 +666,7 @@ mod tests {
         assert!(!matcher.matches_app("C:\\Games\\game.exe"));
         assert!(!matcher.matches_app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
 
-        let apps_only = ExclusionList::from_lines([&app]).to_matcher();
+        let apps_only = ProgramList::from_lines([&app]).to_matcher();
         assert!(!apps_only.has_paths() && apps_only.has_apps());
         let mut list = list;
         assert!(list.remove(&format!("Aumid:{}", UWP_APP.to_lowercase())));

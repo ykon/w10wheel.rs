@@ -201,6 +201,8 @@ pub(crate) enum UiFontKind {
     Normal,
     Bold,
     Link,
+    /// A heading: bold, 1.3 times larger (as the .NET and Java versions)
+    Heading,
 }
 
 #[repr(C)]
@@ -1082,9 +1084,10 @@ pub(crate) fn create_ui_font(dpi: u32, kind: UiFontKind) -> Option<FontHandle> {
         fallback.lf_face_name[..n].copy_from_slice(&face[..n]);
         fallback
     };
-    lf.lf_height = -((scale(12, dpi).abs()).max(9));
+    let size = if matches!(kind, UiFontKind::Heading) { 16 } else { 12 };
+    lf.lf_height = -((scale(size, dpi).abs()).max(9));
     lf.lf_weight = match kind {
-        UiFontKind::Bold => FW_BOLD,
+        UiFontKind::Bold | UiFontKind::Heading => FW_BOLD,
         UiFontKind::Normal | UiFontKind::Link => FW_NORMAL,
     };
     lf.lf_underline = u8::from(matches!(kind, UiFontKind::Link));

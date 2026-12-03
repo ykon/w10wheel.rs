@@ -3,9 +3,10 @@ compile_error!("This crate targets 64-bit x86 Windows.");
 
 pub mod cli;
 pub mod config;
-pub mod exclusions;
+mod hscroll;
 pub mod ipc;
 pub mod locale;
+pub mod program_list;
 pub mod properties;
 pub mod remap;
 pub mod scroll;
@@ -20,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-pub use exclusions::{ExclusionList, ExclusionMatcher, ExclusionsFile};
+pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMatcher};
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
 pub use sender::MouseButton;
 use sender::{InputSender, InputSenderHandle, Point, ResendTags};
@@ -62,6 +63,8 @@ struct Win32Host {
     reported_axis: Option<ScrollAxis>,
     // A keyboard hook failure before the GUI watched (at startup): told when it does
     pending_hook_failure: Option<(usize, isize)>,
+    /// The scroll bar of H-Scroll Compatibility of the scroll mode, None to send WM_MOUSEHWHEEL
+    hscroll: Option<hscroll::HScroll>,
 }
 
 impl Win32Host {
@@ -72,6 +75,7 @@ impl Win32Host {
             scroll_window: 0,
             reported_axis: None,
             pending_hook_failure: None,
+            hscroll: None,
         }
     }
 
@@ -135,8 +139,32 @@ impl TriggerHost for Win32Host {
 
     fn notify_scroll_activity(&mut self) {}
 
-    fn send_wheel(&mut self, event: WheelEvent, generation: u64) {
-        self.sender.send_wheel(event, generation);
+    fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>) {
+        self.hscroll = programs.and_then(|programs| hscroll::HScroll::find(point, programs));
+    }
+
+    /// Deltas of the horizontal wheel: to the scroll bar of H-Scroll Compatibility if there is one,
+    /// together. If it is gone, or a message cannot be posted, the rest of the scroll is sent as
+    /// WM_MOUSEHWHEEL, and so are the deltas none of whose lines was posted, each an input (see
+    /// hscroll::Sent).
+    fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64) {
+        let mut wheels = count;
+        if let (WheelEvent::Horizontal(delta), Some(h)) = (event, self.hscroll.as_mut()) {
+            if h.is_gone() {
+                self.hscroll = None;
+            } else {
+                match h.send(delta, count, hscroll::post) {
+                    hscroll::Sent::Posted => wheels = 0,
+                    hscroll::Sent::Stopped { unposted } => {
+                        self.hscroll = None;
+                        wheels = unposted;
+                    }
+                }
+            }
+        }
+        for _ in 0..wheels {
+            self.sender.send_wheel(event, generation);
+        }
     }
 
     fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize) {
@@ -186,7 +214,7 @@ impl TriggerHost for Win32Host {
         win32::is_key_down(vk_code)
     }
 
-    fn is_excluded(&self, point: Point, exclusions: &ExclusionMatcher) -> bool {
+    fn is_excluded(&self, point: Point, exclusions: &ProgramMatcher) -> bool {
         win32::is_point_excluded(point, exclusions)
     }
 }
