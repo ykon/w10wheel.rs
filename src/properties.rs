@@ -8,14 +8,13 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config::{Config, CustomTableState, UiLanguage};
-use crate::exclusions::{ExclusionList, ExclusionsFile};
+use crate::program_list::{ListKind, ProgramList, ProgramListFile};
 
 pub const PROGRAM_NAME: &str = "W10Wheel";
 pub const DEFAULT_PROFILE: &str = "Default";
 
 const PROP_PREFIX: &str = ".W10Wheel";
 const PROP_EXT: &str = "properties";
-const EXCLUSIONS_EXT: &str = "exclusions";
 const INVALID_FILE_CHARS: &str = "\"<>|:*?\\/";
 const REPLACE_RETRY_COUNT: usize = 3;
 const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(10);
@@ -561,12 +560,21 @@ pub fn profile_path(dir: &Path, name: &str) -> PathBuf {
     }
 }
 
-pub fn exclusions_path(dir: &Path, name: &str) -> PathBuf {
+/// The lists of programs of the properties of `name` are in files of their own, beside theirs, one
+/// of each kind: .W10Wheel.<ext> (Default), .W10Wheel.<name>.<ext>. Not keys of the properties: a
+/// path can have "#", which starts a comment there. Not .txt files, which could be edited by mistake.
+pub fn list_path(dir: &Path, kind: ListKind, name: &str) -> PathBuf {
+    let ext = kind.ext();
     if name == DEFAULT_PROFILE {
-        dir.join(format!("{PROP_PREFIX}.{EXCLUSIONS_EXT}"))
+        dir.join(format!("{PROP_PREFIX}.{ext}"))
     } else {
-        dir.join(format!("{PROP_PREFIX}.{name}.{EXCLUSIONS_EXT}"))
+        dir.join(format!("{PROP_PREFIX}.{name}.{ext}"))
     }
+}
+
+#[cfg(test)]
+fn exclusions_path(dir: &Path, name: &str) -> PathBuf {
+    list_path(dir, ListKind::Exclusions, name)
 }
 
 fn extract_profile_name(file_name: &str) -> Option<&str> {
@@ -732,21 +740,31 @@ pub fn delete_profile(dir: &Path, name: &str) -> io::Result<()> {
         ));
     }
     fs::remove_file(profile_path(dir, name))?;
-    // The properties are deleted: their excluded programs that cannot be deleted (e.g. the file
+    // The properties are deleted: their lists of programs that cannot be deleted (e.g. the file
     // locked) are not an error, as in .NET (Ctx.deleteProperties). Else the deletion would stop
-    // halfway, with the properties gone and still selected. The file left is a leftover that is
+    // halfway, with the properties gone and still selected. A file left is a leftover that is
     // never loaded (no properties of its name), and replaced if properties of this name are added
     // again (ConfigStore::add_profile).
-    let _ = fs::remove_file(exclusions_path(dir, name));
+    for kind in ListKind::ALL {
+        let _ = fs::remove_file(list_path(dir, kind, name));
+    }
     Ok(())
+}
+
+/// The lists of programs of the properties as read from their files, in the order of
+/// ListKind::ALL
+type ReadLists = [io::Result<ProgramList>; 2];
+
+fn read_lists(dir: &Path, name: &str) -> ReadLists {
+    ListKind::ALL.map(|kind| ProgramListFile::read(&list_path(dir, kind, name), kind.defaults()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreStatus {
     PropertiesUnreadableNotSaved,
     PropertiesSaveFailed,
-    ExclusionsUnreadableNotSaved,
-    ExclusionsSaveFailed,
+    ListUnreadableNotSaved(ListKind),
+    ListSaveFailed(ListKind),
     PropertiesReadFailed,
 }
 
@@ -755,7 +773,7 @@ pub struct StartupLoadReport {
     pub missing_profile: Option<String>,
 }
 
-/// What is known of a file of the selected properties (the properties, or the excluded programs)
+/// What is known of a file of the selected properties (the properties, or a list of programs)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct FileState {
     /// Read at the load: its changes are stored. Not read (an error, or no settings folder): they
@@ -788,22 +806,36 @@ impl FileState {
     }
 }
 
+/// A list of programs of the selected properties: as it runs, and as it was read from its file or
+/// last stored (written when they differ)
+#[derive(Clone, Debug, Default)]
+struct ListState {
+    list: ProgramList,
+    stored: ProgramList,
+    file: FileState,
+    /// Written at the next store even if unchanged (reset_to_defaults: a file made meanwhile
+    /// outside W10Wheel is replaced)
+    rewrite: bool,
+}
+
+impl ListState {
+    /// Its changes are not stored yet (or could not be)
+    fn unstored(&self) -> bool {
+        self.list != self.stored
+    }
+}
+
 /// Manages active settings, profile switching, partial persistence, and read/write error states.
 pub struct ConfigStore {
     dir: Option<PathBuf>,
     selected: String,
     config: Config,
     custom_table: CustomTableState,
-    exclusions: ExclusionList,
-    stored_exclusions: ExclusionList,
+    /// The lists of programs, in the order of ListKind::ALL
+    lists: [ListState; 2],
     system_lang: UiLanguage,
     /// The properties file
     properties_file: FileState,
-    /// The excluded programs' file
-    exclusions_file: FileState,
-    /// The excluded programs are written at the next store even if unchanged (reset_to_defaults:
-    /// a file made meanwhile outside W10Wheel is replaced)
-    exclusions_rewrite: bool,
     stored_map: BTreeMap<String, String>,
 }
 
@@ -821,12 +853,9 @@ impl ConfigStore {
             selected: DEFAULT_PROFILE.to_owned(),
             config,
             custom_table: CustomTableState::NotWritten,
-            exclusions: ExclusionList::new(),
-            stored_exclusions: ExclusionList::new(),
+            lists: Default::default(),
             system_lang,
             properties_file: FileState::default(),
-            exclusions_file: FileState::default(),
-            exclusions_rewrite: false,
             stored_map,
         }
     }
@@ -839,12 +868,9 @@ impl ConfigStore {
             selected: DEFAULT_PROFILE.to_owned(),
             config,
             custom_table: CustomTableState::NotWritten,
-            exclusions: ExclusionList::new(),
-            stored_exclusions: ExclusionList::new(),
+            lists: Default::default(),
             system_lang,
             properties_file: FileState::unreadable(error),
-            exclusions_file: FileState::default(),
-            exclusions_rewrite: false,
             stored_map,
         }
     }
@@ -881,20 +907,28 @@ impl ConfigStore {
         &self.custom_table
     }
 
-    pub fn exclusions(&self) -> &ExclusionList {
-        &self.exclusions
+    pub fn list(&self, kind: ListKind) -> &ProgramList {
+        &self.lists[kind.index()].list
     }
 
-    pub fn exclusions_mut(&mut self) -> &mut ExclusionList {
-        &mut self.exclusions
+    pub fn list_mut(&mut self, kind: ListKind) -> &mut ProgramList {
+        &mut self.lists[kind.index()].list
+    }
+
+    pub fn exclusions(&self) -> &ProgramList {
+        self.list(ListKind::Exclusions)
+    }
+
+    pub fn exclusions_mut(&mut self) -> &mut ProgramList {
+        self.list_mut(ListKind::Exclusions)
     }
 
     pub fn is_loaded(&self) -> bool {
         self.properties_file.loaded
     }
 
-    pub fn exclusions_loaded(&self) -> bool {
-        self.exclusions_file.loaded
+    pub fn list_loaded(&self, kind: ListKind) -> bool {
+        self.lists[kind.index()].file.loaded
     }
 
     pub fn load_error(&self) -> Option<&str> {
@@ -905,44 +939,61 @@ impl ConfigStore {
         self.properties_file.store_error.as_deref()
     }
 
-    pub fn exclusions_load_error(&self) -> Option<&str> {
-        self.exclusions_file.load_error.as_deref()
+    pub fn list_load_error(&self, kind: ListKind) -> Option<&str> {
+        self.lists[kind.index()].file.load_error.as_deref()
     }
 
-    pub fn exclusions_store_error(&self) -> Option<&str> {
-        self.exclusions_file.store_error.as_deref()
+    pub fn list_store_error(&self, kind: ListKind) -> Option<&str> {
+        self.lists[kind.index()].file.store_error.as_deref()
+    }
+
+    /// The lists whose errors are told: those whose changes are left first (not one only not
+    /// read, unchanged), each in the order of ListKind::ALL
+    fn lists_unstored_first(&self) -> impl Iterator<Item = (ListKind, &ListState)> {
+        let unstored = |s: &ListState| s.unstored();
+        let all = ListKind::ALL.into_iter().map(|kind| (kind, &self.lists[kind.index()]));
+        all.clone()
+            .filter(move |(_, s)| unstored(s))
+            .chain(all.filter(move |(_, s)| !unstored(s)))
     }
 
     /// Why the changes left unsaved could not be saved (has_unsaved_changes), as .NET tells it when
     /// asking before they are lost (Ctx.confirmUnstoredLoss): the error of the settings first if
-    /// settings are left (that of the store, else of the load), else of the excluded programs
+    /// settings are left (that of the store, else of the load), else of the lists of programs
     pub fn unsaved_reason(&self) -> Option<&str> {
         let settings_unsaved =
             !changed_keys(&self.config.to_property_map(), &self.stored_map).is_empty();
         let of_settings = self.properties_file.reason();
-        let of_exclusions = self.exclusions_file.reason();
+        let of_lists = self.lists_unstored_first().find_map(|(_, s)| s.file.reason());
         if settings_unsaved {
-            of_settings.or(of_exclusions)
+            of_settings.or(of_lists)
         } else {
-            of_exclusions.or(of_settings)
+            of_lists.or(of_settings)
         }
     }
 
     pub fn has_unsaved_changes(&self) -> bool {
         !changed_keys(&self.config.to_property_map(), &self.stored_map).is_empty()
-            || self.exclusions != self.stored_exclusions
+            || self.lists.iter().any(ListState::unstored)
     }
 
     pub fn store_status(&self) -> Option<StoreStatus> {
-        let (properties, exclusions) = (&self.properties_file, &self.exclusions_file);
+        let properties = &self.properties_file;
+        let of_lists = self.lists_unstored_first().find_map(|(kind, s)| {
+            if !s.file.loaded {
+                Some(StoreStatus::ListUnreadableNotSaved(kind))
+            } else if s.file.store_error.is_some() {
+                Some(StoreStatus::ListSaveFailed(kind))
+            } else {
+                None
+            }
+        });
         if !properties.loaded {
             Some(StoreStatus::PropertiesUnreadableNotSaved)
         } else if properties.store_error.is_some() {
             Some(StoreStatus::PropertiesSaveFailed)
-        } else if !exclusions.loaded {
-            Some(StoreStatus::ExclusionsUnreadableNotSaved)
-        } else if exclusions.store_error.is_some() {
-            Some(StoreStatus::ExclusionsSaveFailed)
+        } else if of_lists.is_some() {
+            of_lists
         } else if properties.load_error.is_some() {
             Some(StoreStatus::PropertiesReadFailed)
         } else {
@@ -978,7 +1029,8 @@ impl ConfigStore {
                 self.properties_file = FileState::unreadable(err.to_string());
             }
         }
-        self.apply_exclusions(ExclusionsFile::read(&exclusions_path(&dir, &target)), false);
+        let lists = read_lists(&dir, &target);
+        self.apply_lists(lists, false);
         report
     }
 
@@ -992,12 +1044,13 @@ impl ConfigStore {
         } else {
             Ok(())
         };
-        let excl_result = if self.exclusions_file.loaded {
-            self.store_exclusions(&dir)
-        } else {
-            Ok(())
-        };
-        prop_result.and(excl_result)
+        let mut lists_result = Ok(());
+        for kind in ListKind::ALL {
+            if self.list_loaded(kind) {
+                lists_result = lists_result.and(self.store_list(&dir, kind));
+            }
+        }
+        prop_result.and(lists_result)
     }
 
     fn store_properties(&mut self, dir: &Path) -> io::Result<()> {
@@ -1033,27 +1086,30 @@ impl ConfigStore {
         }
     }
 
-    fn store_exclusions(&mut self, dir: &Path) -> io::Result<()> {
-        if !self.exclusions_rewrite && self.exclusions == self.stored_exclusions {
-            self.exclusions_file.store_error = None;
+    /// A list written whole if it has changed, or deleted if it is its defaults
+    fn store_list(&mut self, dir: &Path, kind: ListKind) -> io::Result<()> {
+        let missing = !profile_path(dir, &self.selected).exists() && self.selected != DEFAULT_PROFILE;
+        let not_found = missing.then(|| not_found_error(self.lang(), &self.selected));
+        let path = list_path(dir, kind, &self.selected);
+        let state = &mut self.lists[kind.index()];
+        if !state.rewrite && !state.unstored() {
+            state.file.store_error = None;
             return Ok(());
         }
-        if !profile_path(dir, &self.selected).exists() && self.selected != DEFAULT_PROFILE {
-            let err = not_found_error(self.lang(), &self.selected);
-            self.exclusions_file.store_error = Some(err.to_string());
+        if let Some(err) = not_found {
+            state.file.store_error = Some(err.to_string());
             return Err(err);
         }
 
-        let excl_path = exclusions_path(dir, &self.selected);
-        match ExclusionsFile::write(&excl_path, &self.exclusions) {
+        match ProgramListFile::write(&path, kind.defaults(), &state.list) {
             Ok(()) => {
-                self.stored_exclusions = self.exclusions.clone();
-                self.exclusions_rewrite = false;
-                self.exclusions_file.store_error = None;
+                state.stored = state.list.clone();
+                state.rewrite = false;
+                state.file.store_error = None;
                 Ok(())
             }
             Err(err) => {
-                self.exclusions_file.store_error = Some(err.to_string());
+                state.file.store_error = Some(err.to_string());
                 Err(err)
             }
         }
@@ -1072,10 +1128,10 @@ impl ConfigStore {
                 return Err(err);
             }
         };
-        // The excluded programs that cannot be read (e.g. the file locked) do not keep the
+        // The lists of programs that cannot be read (e.g. the file locked) do not keep the
         // properties from being loaded: those running are kept (see apply_loaded)
-        let exclusions = ExclusionsFile::read(&exclusions_path(&dir, &name));
-        self.apply_loaded(name, &map, exclusions);
+        let lists = read_lists(&dir, &name);
+        self.apply_loaded(name, &map, lists);
         Ok(())
     }
 
@@ -1084,8 +1140,8 @@ impl ConfigStore {
             return Err(self.no_dir_error());
         };
         let map = read_profile_map(&dir, name, self.lang())?;
-        let exclusions = ExclusionsFile::read(&exclusions_path(&dir, name));
-        self.apply_loaded(name.to_owned(), &map, exclusions);
+        let lists = read_lists(&dir, name);
+        self.apply_loaded(name.to_owned(), &map, lists);
         Ok(())
     }
 
@@ -1103,7 +1159,6 @@ impl ConfigStore {
         let _ = self.store();
         let src_path = profile_path(&dir, &self.selected);
         let dest_path = profile_path(&dir, name);
-        let dest_excl = exclusions_path(&dir, name);
         let current = self.config.to_property_map();
         let all_keys: Vec<String> = current.keys().cloned().collect();
 
@@ -1133,23 +1188,27 @@ impl ConfigStore {
             }
         })?;
 
-        // The excluded programs running, always, as .NET (Ctx.addProperties): an exclusions file
-        // of this name without its properties is a leftover of earlier properties (e.g. deleted
-        // while the file was locked, see delete_profile, or outside W10Wheel). It is replaced by
-        // the list, or deleted if there is none, so that it does not come back as the list of the
-        // new properties. Written whole or not at all (the old one stays).
-        if let Err(err) = ExclusionsFile::write(&dest_excl, &self.exclusions) {
-            // Not left half made: the properties file made by this Add is deleted (that file, held
-            // since: nothing else can be at its path), they can be added again
-            let _ = new_file.discard();
-            return Err(err);
+        // The lists of programs running, always, as .NET (Ctx.addProperties): a list file of this
+        // name without its properties is a leftover of earlier properties (e.g. deleted while the
+        // file was locked, see delete_profile, or outside W10Wheel). It is replaced by the list,
+        // or deleted if it is its defaults, so that it does not come back as the list of the new
+        // properties. Each written whole or not at all (the old one stays).
+        for kind in ListKind::ALL {
+            let path = list_path(&dir, kind, name);
+            if let Err(err) = ProgramListFile::write(&path, kind.defaults(), self.list(kind)) {
+                // Not left half made: the properties file made by this Add is deleted (that file,
+                // held since: nothing else can be at its path), they can be added again. A list
+                // written is left: it is replaced if properties of this name are added again.
+                let _ = new_file.discard();
+                return Err(err);
+            }
         }
         drop(new_file);
 
         // Loaded from what was written, not read again from the files (released now)
         let map = PropertiesFile::map_of(&contents);
-        let exclusions = self.exclusions.clone();
-        self.apply_loaded(name.to_owned(), &map, Ok(exclusions));
+        let lists = ListKind::ALL.map(|kind| Ok(self.list(kind).clone()));
+        self.apply_loaded(name.to_owned(), &map, lists);
         Ok(())
     }
 
@@ -1164,12 +1223,12 @@ impl ConfigStore {
             return Err(self.no_dir_error());
         };
 
-        // Ensure Default properties can still be read before deleting the profile (its excluded
+        // Ensure Default properties can still be read before deleting the profile (its lists of
         // programs that cannot be read are none until they can, as at startup)
         let default_map = read_profile_map(&dir, DEFAULT_PROFILE, self.lang())?;
-        let default_exclusions = ExclusionsFile::read(&exclusions_path(&dir, DEFAULT_PROFILE));
+        let default_lists = read_lists(&dir, DEFAULT_PROFILE);
         delete_profile(&dir, name)?;
-        self.apply_loaded(DEFAULT_PROFILE.to_owned(), &default_map, default_exclusions);
+        self.apply_loaded(DEFAULT_PROFILE.to_owned(), &default_map, default_lists);
         Ok(())
     }
 
@@ -1192,25 +1251,25 @@ impl ConfigStore {
         let lang = self.config.ui_language;
         self.config = Config::default_for_language(lang);
         self.stored_map.clear();
-        self.exclusions.clear();
-        self.exclusions_rewrite = true;
+        // The lists back to their defaults (no program excluded): their files deleted, also if a
+        // list was as its defaults (the file may have been made since it was read)
+        for kind in ListKind::ALL {
+            let state = &mut self.lists[kind.index()];
+            state.list = kind.defaults().clone();
+            state.rewrite = true;
+        }
         self.store()
     }
 
-    /// The properties of `name` applied as read (`map`), with their excluded programs. If those
+    /// The properties of `name` applied as read (`map`), with their lists of programs. If one
     /// could not be read: at a Reload (the same properties) the list running is kept, with its
-    /// changes not stored yet, as .NET does (Ctx.loadExclusions); else (switching) there are none.
-    /// Their changes are not stored until the file can be read again (exclusions_loaded).
-    fn apply_loaded(
-        &mut self,
-        name: String,
-        map: &BTreeMap<String, String>,
-        exclusions: io::Result<ExclusionList>,
-    ) {
+    /// changes not stored yet, as .NET does (Ctx.loadList); else (switching) there are none. Its
+    /// changes are not stored until the file can be read again (list_loaded).
+    fn apply_loaded(&mut self, name: String, map: &BTreeMap<String, String>, lists: ReadLists) {
         let same_profile = self.selected == name;
         self.selected = name;
         self.apply_properties(map);
-        self.apply_exclusions(exclusions, same_profile);
+        self.apply_lists(lists, same_profile);
     }
 
     /// The properties as read (`map`): running, and stored from now
@@ -1222,26 +1281,30 @@ impl ConfigStore {
         self.properties_file = FileState::loaded();
     }
 
-    /// The excluded programs as read, or none if they could not be: not stored then. With
+    /// The lists of programs as read, each none if it could not be: not stored then. With
     /// `keep_running` (a Reload of the same properties), the list running is kept instead, with
     /// its changes and the error of its last store.
-    fn apply_exclusions(&mut self, exclusions: io::Result<ExclusionList>, keep_running: bool) {
-        match exclusions {
-            Ok(list) => {
-                self.exclusions = list.clone();
-                self.stored_exclusions = list;
-                self.exclusions_rewrite = false;
-                self.exclusions_file = FileState::loaded();
-            }
-            Err(err) if keep_running => {
-                self.exclusions_file.loaded = false;
-                self.exclusions_file.load_error = Some(err.to_string());
-            }
-            Err(err) => {
-                self.exclusions = ExclusionList::new();
-                self.stored_exclusions = ExclusionList::new();
-                self.exclusions_rewrite = false;
-                self.exclusions_file = FileState::unreadable(err.to_string());
+    fn apply_lists(&mut self, lists: ReadLists, keep_running: bool) {
+        for (state, read) in self.lists.iter_mut().zip(lists) {
+            match read {
+                Ok(list) => {
+                    *state = ListState {
+                        stored: list.clone(),
+                        list,
+                        file: FileState::loaded(),
+                        rewrite: false,
+                    };
+                }
+                Err(err) if keep_running => {
+                    state.file.loaded = false;
+                    state.file.load_error = Some(err.to_string());
+                }
+                Err(err) => {
+                    *state = ListState {
+                        file: FileState::unreadable(err.to_string()),
+                        ..ListState::default()
+                    };
+                }
             }
         }
     }
@@ -1602,7 +1665,7 @@ mod tests {
 
         let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
         store.load_startup(None);
-        assert!(store.exclusions_loaded());
+        assert!(store.list_loaded(ListKind::Exclusions));
         assert_eq!(store.exclusions().entries(), &["C:\\Apps\\game.exe"]);
         assert!(!store.has_unsaved_changes());
 
@@ -1617,7 +1680,7 @@ mod tests {
         store.add_profile("Gaming")?;
         let gaming_excl = exclusions_path(&dir.0, "Gaming");
         assert!(gaming_excl.is_file());
-        assert_eq!(ExclusionsFile::read(&gaming_excl)?.len(), 2);
+        assert_eq!(ProgramListFile::read(&gaming_excl, &ProgramList::new())?.len(), 2);
 
         // Unreadable .exclusions protects existing file from overwrite.
         let excl_lock = OpenOptions::new()
@@ -1627,8 +1690,8 @@ mod tests {
         let mut locked = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
         locked.load_startup(Some("Gaming"));
         assert!(locked.is_loaded());
-        assert!(!locked.exclusions_loaded());
-        assert!(locked.exclusions_load_error().is_some());
+        assert!(!locked.list_loaded(ListKind::Exclusions));
+        assert!(locked.list_load_error(ListKind::Exclusions).is_some());
         locked.exclusions_mut().add("C:\\Apps\\should_not_save.exe");
         locked.store()?;
         drop(excl_lock);
@@ -1662,6 +1725,65 @@ mod tests {
         clean.reset_to_defaults()?;
         assert!(!default_excl.exists());
         assert_eq!(clean.store_status(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_hscroll_list_has_explorer_by_default_and_stays_empty_once_emptied() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        let hscroll = list_path(&dir.0, ListKind::HScroll, DEFAULT_PROFILE);
+        let explorer = ListKind::HScroll.defaults().entries()[0].clone();
+        assert!(explorer.to_ascii_lowercase().ends_with("\\explorer.exe"));
+
+        // No file: Explorer, not written
+        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        store.load_startup(None);
+        assert_eq!(store.list(ListKind::HScroll).entries(), [explorer.as_str()]);
+        store.store()?;
+        assert!(!hscroll.exists());
+
+        // Explorer removed: an empty file, read as none
+        assert!(store.list_mut(ListKind::HScroll).remove(&explorer));
+        store.store()?;
+        assert!(hscroll.is_file());
+        store.reload()?;
+        assert!(store.list(ListKind::HScroll).is_empty());
+
+        // Added to properties as it runs (none), switched back: none
+        store.add_profile("Work")?;
+        assert!(list_path(&dir.0, ListKind::HScroll, "Work").is_file());
+        store.switch_profile(DEFAULT_PROFILE)?;
+        assert!(store.list(ListKind::HScroll).is_empty());
+
+        // Reset to defaults: Explorer again, its file deleted
+        store.reset_to_defaults()?;
+        assert_eq!(store.list(ListKind::HScroll).entries(), [explorer.as_str()]);
+        assert!(!hscroll.exists());
+
+        // Deleting properties deletes their list too
+        store.delete_profile("Work")?;
+        assert!(!list_path(&dir.0, ListKind::HScroll, "Work").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_error_told_is_of_the_list_whose_changes_are_left() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        store.load_startup(None);
+        // Both files are directories: neither can be written
+        for kind in ListKind::ALL {
+            fs::create_dir(list_path(&dir.0, kind, DEFAULT_PROFILE))?;
+        }
+        assert!(store.list_mut(ListKind::HScroll).add("C:\\Apps\\a.exe"));
+        assert!(store.store().is_err());
+        assert_eq!(store.store_status(), Some(StoreStatus::ListSaveFailed(ListKind::HScroll)));
+        assert_eq!(store.unsaved_reason(), store.list_store_error(ListKind::HScroll));
+
+        // The excluded programs changed too: theirs first, in the order of the lists
+        assert!(store.exclusions_mut().add("C:\\Apps\\b.exe"));
+        assert!(store.store().is_err());
+        assert_eq!(store.store_status(), Some(StoreStatus::ListSaveFailed(ListKind::Exclusions)));
         Ok(())
     }
 
@@ -1891,19 +2013,19 @@ mod tests {
         store.reload()?;
         assert_eq!(store.config().first_trigger, Trigger::Middle);
         assert_eq!(store.exclusions().len(), 1);
-        assert!(!store.exclusions_loaded());
-        assert_eq!(store.store_status(), Some(StoreStatus::ExclusionsUnreadableNotSaved));
+        assert!(!store.list_loaded(ListKind::Exclusions));
+        assert_eq!(store.store_status(), Some(StoreStatus::ListUnreadableNotSaved(ListKind::Exclusions)));
 
         // Switching to other properties and back: none until the file can be read
         store.switch_profile("Work")?;
-        assert!(store.exclusions_loaded());
+        assert!(store.list_loaded(ListKind::Exclusions));
         store.switch_profile(DEFAULT_PROFILE)?;
         assert!(store.exclusions().is_empty());
-        assert!(!store.exclusions_loaded());
+        assert!(!store.list_loaded(ListKind::Exclusions));
         drop(lock);
 
         store.reload()?;
-        assert!(store.exclusions_loaded());
+        assert!(store.list_loaded(ListKind::Exclusions));
         assert_eq!(store.exclusions().len(), 1);
         Ok(())
     }
@@ -1953,7 +2075,7 @@ mod tests {
         store.add_profile("Work")?;
         assert_eq!(store.exclusions().entries(), ["C:\\Apps\\current.exe"]);
         assert_eq!(
-            ExclusionsFile::read(&work_excl)?.entries(),
+            ProgramListFile::read(&work_excl, &ProgramList::new())?.entries(),
             ["C:\\Apps\\current.exe"]
         );
 
@@ -2158,18 +2280,18 @@ mod tests {
         let held = lock(&excl)?;
         assert!(store.exclusions_mut().add("C:\\Apps\\b.exe"));
         assert!(store.store().is_err());
-        assert_eq!(store.store_status(), Some(StoreStatus::ExclusionsSaveFailed));
-        let store_error = store.exclusions_store_error().map(str::to_owned);
+        assert_eq!(store.store_status(), Some(StoreStatus::ListSaveFailed(ListKind::Exclusions)));
+        let store_error = store.list_store_error(ListKind::Exclusions).map(str::to_owned);
         assert!(store_error.is_some());
 
         // Reloaded while still locked: the list running is kept, not stored, and the reason of
         // the changes left is still the store error (the settings have none)
         store.reload()?;
-        assert!(!store.exclusions_loaded());
-        assert!(store.exclusions_load_error().is_some());
-        assert_eq!(store.exclusions_store_error(), store_error.as_deref());
+        assert!(!store.list_loaded(ListKind::Exclusions));
+        assert!(store.list_load_error(ListKind::Exclusions).is_some());
+        assert_eq!(store.list_store_error(ListKind::Exclusions), store_error.as_deref());
         assert_eq!(store.exclusions().len(), 2);
-        assert_eq!(store.store_status(), Some(StoreStatus::ExclusionsUnreadableNotSaved));
+        assert_eq!(store.store_status(), Some(StoreStatus::ListUnreadableNotSaved(ListKind::Exclusions)));
         assert!(store.has_unsaved_changes());
         assert_eq!(store.unsaved_reason(), store_error.as_deref());
         store.store()?;
@@ -2178,9 +2300,9 @@ mod tests {
 
         // Read again: all is as in the file, and nothing is left
         store.reload()?;
-        assert!(store.exclusions_loaded());
+        assert!(store.list_loaded(ListKind::Exclusions));
         assert_eq!(store.exclusions().len(), 1);
-        assert_eq!(store.exclusions_store_error(), None);
+        assert_eq!(store.list_store_error(ListKind::Exclusions), None);
         assert_eq!(store.store_status(), None);
         assert_eq!(store.unsaved_reason(), None);
         Ok(())
@@ -2202,7 +2324,7 @@ mod tests {
         assert!(store.exclusions_mut().add("C:\\Apps\\b.exe"));
         assert!(store.store().is_err());
         let of_settings = store.store_error().map(str::to_owned);
-        let of_exclusions = store.exclusions_store_error().map(str::to_owned);
+        let of_exclusions = store.list_store_error(ListKind::Exclusions).map(str::to_owned);
         assert!(of_settings.is_some() && of_exclusions.is_some());
         // The settings are checked first in the status, and in the reason while they are changed
         assert_eq!(store.store_status(), Some(StoreStatus::PropertiesSaveFailed));

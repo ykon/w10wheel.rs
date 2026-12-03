@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::cli::{OpenDialog, build_restart_admin_args};
 use crate::config::{ProcessPriority, UiLanguage};
-use crate::exclusions::ExclusionMatcher;
+use crate::program_list::ProgramMatcher;
 use crate::remap::RemapConfig;
 use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
@@ -1248,7 +1248,7 @@ fn with_process_path<R>(pid: u32, f: impl FnOnce(&[u16]) -> R) -> Option<R> {
 }
 
 /// The path of a process excluded
-fn matches_process_id(pid: u32, matcher: &ExclusionMatcher) -> bool {
+fn matches_process_id(pid: u32, matcher: &ProgramMatcher) -> bool {
     with_process_path(pid, |path| matcher.matches_utf16(path)).unwrap_or(false)
 }
 
@@ -1435,24 +1435,24 @@ pub fn is_app_frame_window(window: usize) -> bool {
     is_app_frame(window as Handle)
 }
 
-/// What the check of an excluded window looks up (`is_window_excluded_at`): Windows, or a fake in
-/// the tests (which counts the lookups)
-pub(crate) trait ExclusionWindows {
+/// What the check of a window of a program in a list looks up (`is_window_listed`): Windows, or a
+/// fake in the tests (which counts the lookups)
+pub(crate) trait ListedWindows {
     fn window_from_point(&self, point: Point) -> Handle;
     /// Its top-level window (GetAncestor GA_ROOT): null if none
     fn root_window(&self, hwnd: Handle) -> Handle;
     fn process_id(&self, hwnd: Handle) -> u32;
-    /// The path of a process excluded
-    fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool;
-    /// The app of a process excluded (a packaged program, or the CoreWindow of a UWP app)
-    fn is_excluded_app(&self, pid: u32, matcher: &ExclusionMatcher) -> bool;
-    /// A frame of a UWP app (of ApplicationFrameHost.exe) whose app is excluded
-    fn is_excluded_frame(&self, hwnd: Handle, matcher: &ExclusionMatcher) -> bool;
+    /// The path of a process in the list
+    fn is_listed_path(&self, pid: u32, matcher: &ProgramMatcher) -> bool;
+    /// The app of a process in the list (a packaged program, or the CoreWindow of a UWP app)
+    fn is_listed_app(&self, pid: u32, matcher: &ProgramMatcher) -> bool;
+    /// A frame of a UWP app (of ApplicationFrameHost.exe) whose app is in the list
+    fn is_listed_frame(&self, hwnd: Handle, matcher: &ProgramMatcher) -> bool;
 }
 
 struct Win32Windows;
 
-impl ExclusionWindows for Win32Windows {
+impl ListedWindows for Win32Windows {
     fn window_from_point(&self, point: Point) -> Handle {
         unsafe { WindowFromPoint(point) }
     }
@@ -1465,53 +1465,59 @@ impl ExclusionWindows for Win32Windows {
         window_process_id(hwnd as usize)
     }
 
-    fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+    fn is_listed_path(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
         matches_process_id(pid, matcher)
     }
 
-    fn is_excluded_app(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+    fn is_listed_app(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
         let mut buf = [0u16; APP_ID_BUF_LEN];
         process_app_id(pid, &mut buf).is_some_and(|id| matcher.matches_app_utf16(id))
     }
 
-    fn is_excluded_frame(&self, hwnd: Handle, matcher: &ExclusionMatcher) -> bool {
+    fn is_listed_frame(&self, hwnd: Handle, matcher: &ProgramMatcher) -> bool {
         let mut buf = [0u16; APP_ID_BUF_LEN];
         frame_app_id(hwnd, &mut buf).is_some_and(|id| matcher.matches_app_utf16(id))
     }
 }
 
-/// The program of a process excluded: by its path, or by its app, each looked up only if one of
-/// its kind is excluded
-fn is_process_excluded(
-    windows: &impl ExclusionWindows,
+/// The program of a process in a list: by its path, or by its app, each looked up only if one of
+/// its kind is in the list
+fn is_process_listed(
+    windows: &impl ListedWindows,
     pid: u32,
-    matcher: &ExclusionMatcher,
+    matcher: &ProgramMatcher,
 ) -> bool {
-    (matcher.has_paths() && windows.is_excluded_path(pid, matcher))
-        || (matcher.has_apps() && windows.is_excluded_app(pid, matcher))
+    (matcher.has_paths() && windows.is_listed_path(pid, matcher))
+        || (matcher.has_apps() && windows.is_listed_app(pid, matcher))
 }
 
-/// Whether the window at `point` (physical coordinates, as WindowFromPoint takes them) is of an
-/// excluded program, the one the input goes to. The program of its top-level window too, if it is
-/// another: a child window can be of another process, e.g. the content of WebView2
-/// (msedgewebview2.exe) in the window of an app. A UWP app: the window found is often of
-/// ApplicationFrameHost.exe (its frame, the top-level window, e.g. its title bar), not of the app:
-/// the app of the frame is looked up then. It runs in the hook, at a down of a trigger only: with
-/// no program excluded (the default), nothing is looked up; with no app excluded, only the paths.
+/// Whether the window at `point` (physical coordinates, as WindowFromPoint takes them) is of a
+/// program in a list (e.g. the excluded programs), found only if the list has any (`is_window_listed`)
 pub(crate) fn is_window_excluded_at(
-    windows: &impl ExclusionWindows,
+    windows: &impl ListedWindows,
     point: Point,
-    matcher: &ExclusionMatcher,
+    matcher: &ProgramMatcher,
 ) -> bool {
-    if matcher.is_empty() {
-        return false;
-    }
-    let hwnd = windows.window_from_point(point);
-    if hwnd.is_null() {
+    !matcher.is_empty() && is_window_listed(windows, windows.window_from_point(point), matcher)
+}
+
+/// Whether a window found at a point (WindowFromPoint: null if none) is of a program in a list,
+/// the one the input goes to. The program of its top-level window too, if it is another: a child
+/// window can be of another process, e.g. the content of WebView2 (msedgewebview2.exe) in the
+/// window of an app. A UWP app: the window found is often of ApplicationFrameHost.exe (its frame,
+/// the top-level window, e.g. its title bar), not of the app: the app of the frame is looked up
+/// then. It runs in the hook (e.g. at a down of a trigger only): with an empty list (e.g. no
+/// program excluded, the default), nothing is looked up; with no app in it, only the paths.
+pub(crate) fn is_window_listed(
+    windows: &impl ListedWindows,
+    hwnd: Handle,
+    matcher: &ProgramMatcher,
+) -> bool {
+    if matcher.is_empty() || hwnd.is_null() {
         return false;
     }
     let pid = windows.process_id(hwnd);
-    if pid != 0 && is_process_excluded(windows, pid, matcher) {
+    if pid != 0 && is_process_listed(windows, pid, matcher) {
         return true;
     }
     let root = windows.root_window(hwnd);
@@ -1521,12 +1527,22 @@ pub(crate) fn is_window_excluded_at(
     } else {
         windows.process_id(root)
     };
-    (root_pid != pid && root_pid != 0 && is_process_excluded(windows, root_pid, matcher))
-        || (matcher.has_apps() && windows.is_excluded_frame(root, matcher))
+    (root_pid != pid && root_pid != 0 && is_process_listed(windows, root_pid, matcher))
+        || (matcher.has_apps() && windows.is_listed_frame(root, matcher))
 }
 
-pub(crate) fn is_point_excluded(point: Point, matcher: &ExclusionMatcher) -> bool {
+pub(crate) fn is_point_excluded(point: Point, matcher: &ProgramMatcher) -> bool {
     is_window_excluded_at(&Win32Windows, point, matcher)
+}
+
+/// The window at `point` if it is of a program in a list, found once: the window in the list is
+/// the one used then (found again, it could be another meanwhile, e.g. a popup)
+pub(crate) fn listed_window_at(point: Point, matcher: &ProgramMatcher) -> Option<usize> {
+    if matcher.is_empty() {
+        return None;
+    }
+    let hwnd = Win32Windows.window_from_point(point);
+    is_window_listed(&Win32Windows, hwnd, matcher).then_some(hwnd as usize)
 }
 
 impl MouseInputPacket {
@@ -1657,18 +1673,18 @@ mod tests {
     fn process_exclusion_lookup_matches_current_exe_and_skips_empty() -> io::Result<()> {
         let exe = env::current_exe()?;
         let exe_str = exe.to_str().expect("current_exe should be valid UTF-8");
-        let list = crate::exclusions::ExclusionList::from_lines([exe_str]);
+        let list = crate::program_list::ProgramList::from_lines([exe_str]);
         let matcher = list.to_matcher();
 
         assert!(matches_process_id(std::process::id(), &matcher));
         assert!(!matches_process_id(
             std::process::id(),
-            &crate::exclusions::ExclusionList::from_lines(["C:\\NonExistent\\missing.exe"])
+            &crate::program_list::ProgramList::from_lines(["C:\\NonExistent\\missing.exe"])
                 .to_matcher()
         ));
         assert!(!is_point_excluded(
             Point { x: 0, y: 0 },
-            &ExclusionMatcher::default()
+            &ProgramMatcher::default()
         ));
         Ok(())
     }
@@ -1693,7 +1709,7 @@ mod tests {
         use std::collections::HashMap;
 
         use super::super::*;
-        use crate::exclusions::{ExclusionList, entry_of_app};
+        use crate::program_list::{ProgramList, entry_of_app};
 
         const UWP_APP: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
         const PACKAGED_APP: &str = "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
@@ -1720,7 +1736,7 @@ mod tests {
             }
         }
 
-        impl ExclusionWindows for FakeWindows {
+        impl ListedWindows for FakeWindows {
             fn window_from_point(&self, point: Point) -> Handle {
                 *self
                     .points
@@ -1740,7 +1756,7 @@ mod tests {
                 hwnd as u32
             }
 
-            fn is_excluded_path(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+            fn is_listed_path(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
                 self.path_lookups.set(self.path_lookups.get() + 1);
                 let path = match pid as usize {
                     EXCLUDED_WINDOW => EXCLUDED_PROGRAM,
@@ -1756,7 +1772,7 @@ mod tests {
                 matcher.matches_path(path)
             }
 
-            fn is_excluded_app(&self, pid: u32, matcher: &ExclusionMatcher) -> bool {
+            fn is_listed_app(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
                 self.app_lookups.set(self.app_lookups.get() + 1);
                 match pid as usize {
                     APP_CORE => matcher.matches_app(UWP_APP),
@@ -1765,17 +1781,17 @@ mod tests {
                 }
             }
 
-            fn is_excluded_frame(&self, hwnd: Handle, matcher: &ExclusionMatcher) -> bool {
+            fn is_listed_frame(&self, hwnd: Handle, matcher: &ProgramMatcher) -> bool {
                 self.app_lookups.set(self.app_lookups.get() + 1);
                 hwnd as usize == APP_FRAME && matcher.matches_app(UWP_APP)
             }
         }
 
-        fn matcher(entries: &[&str]) -> ExclusionMatcher {
-            ExclusionList::from_lines(entries).to_matcher()
+        fn matcher(entries: &[&str]) -> ProgramMatcher {
+            ProgramList::from_lines(entries).to_matcher()
         }
 
-        fn excluded_at(windows: &FakeWindows, x: i32, y: i32, matcher: &ExclusionMatcher) -> bool {
+        fn excluded_at(windows: &FakeWindows, x: i32, y: i32, matcher: &ProgramMatcher) -> bool {
             is_window_excluded_at(windows, Point { x, y }, matcher)
         }
 
@@ -1844,7 +1860,7 @@ mod tests {
                 &windows,
                 100,
                 100,
-                &ExclusionMatcher::default()
+                &ProgramMatcher::default()
             ));
             assert_eq!(windows.path_lookups.get() + windows.app_lookups.get(), 0);
         }

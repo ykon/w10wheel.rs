@@ -121,9 +121,9 @@ struct WindowsDialog {
     chosen: Vec<String>,
 }
 
-/// The programs of open windows chosen in a dialog modal to `owner` (the settings): their entries
-/// (an app by its AUMID), none if canceled
-pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool) -> Vec<String> {
+/// The programs of open windows chosen in a dialog titled `title`, modal to `owner` (the settings):
+/// their entries (an app by its AUMID), none if canceled
+pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool, title: &str) -> Vec<String> {
     // No icon of the class: one made here would be destroyed with this call, the class kept for
     // the next dialogs. The window has its own icons, kept until it is destroyed.
     register_window_class(CLASS, windows_dialog_proc, IDC_ARROW, null_mut());
@@ -137,7 +137,7 @@ pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool) -> Vec<St
     let hwnd = create_window(
         ex_style,
         CLASS,
-        tr(lang, "Select windows to exclude"),
+        title,
         style,
         CW_USEDEFAULT,
         CW_USEDEFAULT,

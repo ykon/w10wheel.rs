@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use crate::config::{Config, CustomTableState, Trigger, TriggerKey};
-use crate::exclusions::ExclusionMatcher;
+use crate::program_list::{ListKind, ProgramMatcher};
 use crate::properties::ConfigStore;
 use crate::remap::{RemapConfig, RemapState, RemapTarget};
 use crate::scroll::{ScrollAxis, ScrollConfig, ScrollSession, WheelEvent};
@@ -44,7 +44,9 @@ impl TriggerConfig {
 pub struct EngineConfig {
     pub scroll: ScrollConfig,
     pub trigger: TriggerConfig,
-    pub exclusions: ExclusionMatcher,
+    pub exclusions: ProgramMatcher,
+    /// The programs of H-Scroll Compatibility
+    pub hscroll: ProgramMatcher,
 }
 
 impl EngineConfig {
@@ -52,18 +54,25 @@ impl EngineConfig {
         Self {
             scroll: ScrollConfig::from_config(config, custom_table),
             trigger: TriggerConfig::from_config(config),
-            exclusions: ExclusionMatcher::default(),
+            exclusions: ProgramMatcher::default(),
+            hscroll: ProgramMatcher::default(),
         }
     }
 
-    pub fn with_exclusions(mut self, exclusions: ExclusionMatcher) -> Self {
+    pub fn with_exclusions(mut self, exclusions: ProgramMatcher) -> Self {
         self.exclusions = exclusions;
+        self
+    }
+
+    pub fn with_hscroll(mut self, hscroll: ProgramMatcher) -> Self {
+        self.hscroll = hscroll;
         self
     }
 
     pub fn from_store(store: &ConfigStore) -> Self {
         Self::from_config(store.config(), store.custom_table())
             .with_exclusions(store.exclusions().to_matcher())
+            .with_hscroll(store.list(ListKind::HScroll).to_matcher())
     }
 
     pub fn trigger_summary(&self) -> String {
@@ -119,6 +128,10 @@ pub trait TriggerHost {
     fn kill_poll_timer(&mut self);
     fn update_cursor(&mut self, axis: Option<ScrollAxis>);
     fn notify_scroll_activity(&mut self);
+    /// When scroll mode starts at `point`: the horizontal scroll sent as WM_HSCROLL if the window
+    /// there is of a program of H-Scroll Compatibility (`programs`: None if the horizontal scroll
+    /// is not used, or the list is empty), else as WM_MOUSEHWHEEL
+    fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>);
     fn send_wheel(&mut self, event: WheelEvent, generation: u64);
     fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize);
     fn send_diff_point_click(
@@ -137,7 +150,7 @@ pub trait TriggerHost {
     fn is_modifier_down(&self) -> bool;
     /// Whether the key is down now (GetAsyncKeyState)
     fn is_key_down(&self, vk_code: u32) -> bool;
-    fn is_excluded(&self, point: Point, exclusions: &ExclusionMatcher) -> bool;
+    fn is_excluded(&self, point: Point, exclusions: &ProgramMatcher) -> bool;
 }
 
 /// What reached the application of a button's latest physical press, so that no down reaches it
@@ -842,6 +855,7 @@ impl TriggerEngine {
                     self.exit_scroll(host);
                 } else if !self.start_scroll(
                     ActiveScroll::new_immediate(ScrollKind::Double { first_up_seen: false }, time, &self.config.scroll),
+                    point,
                     host,
                 ) {
                     // Scroll mode could not start (Raw Input refused): both downs are resent in
@@ -937,7 +951,7 @@ impl TriggerEngine {
                 time,
                 &self.config.scroll,
             );
-            if !self.start_scroll(scroll, host) {
+            if !self.start_scroll(scroll, point, host) {
                 // Scroll mode could not start: the button works as if it were not the trigger
                 return true;
             }
@@ -958,7 +972,7 @@ impl TriggerEngine {
                 return true;
             }
             let scroll = ActiveScroll::new_drag(btn, point, time, &self.config.scroll);
-            if !self.start_scroll(scroll, host) {
+            if !self.start_scroll(scroll, point, host) {
                 return true;
             }
             self.up_owners.set(btn, UpOwner::Trigger);
@@ -1120,7 +1134,8 @@ impl TriggerEngine {
                         self.keys.set(vk, KeyState::Suppressed);
                         return false;
                     }
-                    if host.is_excluded(host.cursor_pos(), &self.config.exclusions) {
+                    let cursor = host.cursor_pos();
+                    if host.is_excluded(cursor, &self.config.exclusions) {
                         self.keys.set(vk, KeyState::Passed);
                         return true;
                     }
@@ -1129,7 +1144,7 @@ impl TriggerEngine {
                         event.time,
                         &self.config.scroll,
                     );
-                    if !self.start_scroll(scroll, host) {
+                    if !self.start_scroll(scroll, cursor, host) {
                         // Scroll mode could not start: the key passes as if it were not the
                         // trigger (its repeats and its up too)
                         self.keys.set(vk, KeyState::Passed);
@@ -1402,10 +1417,19 @@ impl TriggerEngine {
 
     /// false if Raw Input could not be registered: scroll mode is not started then (the moves
     /// would be suppressed with no scroll, and the mouse would seem to stop).
-    fn start_scroll(&mut self, scroll: ActiveScroll, host: &mut impl TriggerHost) -> bool {
+    fn start_scroll(
+        &mut self,
+        scroll: ActiveScroll,
+        point: Point,
+        host: &mut impl TriggerHost,
+    ) -> bool {
         if !host.start_raw_input() {
             return false;
         }
+        // Looked up only if the horizontal scroll is used and the list has any
+        let hscroll = &self.config.hscroll;
+        let used = self.config.scroll.horizontal_scroll && !hscroll.is_empty();
+        host.begin_hscroll(point, used.then_some(hscroll));
         self.scroll = Some(scroll);
         self.sync_cursor(host);
         true
@@ -1515,6 +1539,9 @@ mod tests {
         exclude_all: bool,
         excluded_points: Vec<Point>,
         raw_input_fails: bool,
+        /// The starts of scroll mode told for H-Scroll Compatibility: the point, and whether its
+        /// list was given
+        hscroll_starts: Vec<(Point, bool)>,
     }
 
     impl MockHost {
@@ -1528,6 +1555,7 @@ mod tests {
                 exclude_all: false,
                 excluded_points: Vec::new(),
                 raw_input_fails: false,
+                hscroll_starts: Vec::new(),
             }
         }
 
@@ -1558,6 +1586,9 @@ mod tests {
         }
         fn notify_scroll_activity(&mut self) {
             self.calls.push(HostCall::NotifyActivity);
+        }
+        fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>) {
+            self.hscroll_starts.push((point, programs.is_some()));
         }
         fn send_wheel(&mut self, event: WheelEvent, _generation: u64) {
             self.calls.push(HostCall::Wheel(event));
@@ -1597,7 +1628,7 @@ mod tests {
         fn is_key_down(&self, vk_code: u32) -> bool {
             self.keys_down.contains(&vk_code)
         }
-        fn is_excluded(&self, point: Point, exclusions: &ExclusionMatcher) -> bool {
+        fn is_excluded(&self, point: Point, exclusions: &ProgramMatcher) -> bool {
             if exclusions.is_empty() {
                 return false;
             }
@@ -1912,9 +1943,9 @@ mod tests {
 
     #[test]
     fn excluded_windows_pass_all_triggers_but_released_scroll_still_exits() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let excluded_pt = Point { x: 100, y: 100 };
         let normal_pt = Point { x: 20, y: 20 };
 
@@ -2057,6 +2088,45 @@ mod tests {
             HookDecision::Suppress
         );
         assert!(kb_engine.is_scrolling());
+    }
+
+    #[test]
+    fn hscroll_is_looked_up_at_the_start_point_only_with_the_horizontal_scroll_and_a_list() {
+        use crate::program_list::ProgramList;
+
+        let list = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]).to_matcher();
+        let start = |cfg: &Config, hscroll: ProgramMatcher, host: &mut MockHost| {
+            let mut engine = TriggerEngine::new(
+                EngineConfig::from_config(cfg, &CustomTableState::default()).with_hscroll(hscroll),
+                ResendTags::next_unique(),
+            );
+            engine.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Middle), 30, 40, 10), host);
+            assert!(engine.is_scrolling());
+            host.hscroll_starts.pop()
+        };
+        let mut cfg = Config {
+            first_trigger: Trigger::Middle,
+            ..Config::default()
+        };
+        let mut host = MockHost::new();
+        let at = Point { x: 30, y: 40 };
+        assert_eq!(start(&cfg, list.clone(), &mut host), Some((at, true)));
+        assert_eq!(start(&cfg, ProgramMatcher::default(), &mut host), Some((at, false)));
+        cfg.horizontal_scroll = false;
+        assert_eq!(start(&cfg, list.clone(), &mut host), Some((at, false)));
+
+        // The keyboard trigger: at the cursor
+        cfg.horizontal_scroll = true;
+        cfg.first_trigger = Trigger::None;
+        cfg.keyboard_hook = true;
+        cfg.target_vk_code = TriggerKey::VkPause;
+        let mut kb = TriggerEngine::new(
+            EngineConfig::from_config(&cfg, &CustomTableState::default()).with_hscroll(list),
+            ResendTags::next_unique(),
+        );
+        host.cursor = Point { x: 7, y: 8 };
+        kb.handle_key(key(VK_PAUSE, KeyAction::Down, 20), &mut host);
+        assert_eq!(host.hscroll_starts.pop(), Some((Point { x: 7, y: 8 }, true)));
     }
 
     fn key(vk: u32, action: KeyAction, time: u32) -> HookKeyEvent {
@@ -2415,7 +2485,7 @@ mod tests {
 
     #[test]
     fn lost_keyboard_hook_forgets_passed_keys() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         // The trigger key passed over an excluded window, released with no hook: after the
         // recovery, its first press starts the scroll.
@@ -2425,7 +2495,7 @@ mod tests {
             target_vk_code: TriggerKey::VkLmenu,
             ..Config::default()
         };
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut kb = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             ResendTags::next_unique(),
@@ -2483,7 +2553,7 @@ mod tests {
 
     #[test]
     fn input_lost_forgets_all_keys_and_buttons() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         // The trigger key passed over an excluded window, released while the session was locked:
         // after the unlock, its first press starts the scroll.
@@ -2493,7 +2563,7 @@ mod tests {
             target_vk_code: TriggerKey::VkLmenu,
             ..Config::default()
         };
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut kb = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             ResendTags::next_unique(),
@@ -2523,7 +2593,7 @@ mod tests {
 
     #[test]
     fn input_lost_after_a_passed_press_keeps_passing_it() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         // After the unlock, the trigger key passed over an excluded window before the reset sent
         // at the unlock was handled (the hook's events come first): its repeats and its up pass,
@@ -2534,7 +2604,7 @@ mod tests {
             target_vk_code: TriggerKey::VkLmenu,
             ..Config::default()
         };
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut kb = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             ResendTags::next_unique(),
@@ -2817,7 +2887,7 @@ mod tests {
 
     #[test]
     fn pause_key_repeats_as_the_other_keys() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         let excluded_pt = Point { x: 100, y: 100 };
         let cfg = Config {
@@ -2826,7 +2896,7 @@ mod tests {
             target_vk_code: TriggerKey::VkPause,
             ..Config::default()
         };
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut kb = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             ResendTags::next_unique(),
@@ -3063,7 +3133,7 @@ mod tests {
 
     #[test]
     fn a_new_press_forgets_a_resent_down_whose_up_was_missed() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         // LR: the wait of Left timed out (resent), its up missed, another button between; Left
         // pressed again over an excluded window (passed), then Right waits: Left's up ends the
@@ -3074,7 +3144,7 @@ mod tests {
             first_trigger: Trigger::Lr,
             ..Config::default()
         };
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut engine = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             ResendTags::next_unique(),
@@ -3238,7 +3308,7 @@ mod tests {
 
     #[test]
     fn an_up_whose_down_passed_ends_the_lr_wait_and_passes_as_it_is() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         // The waiting down is resent at once; the up passes as it is (not resent after that
         // down: the button pressed again before the sender sent it would have its down first)
@@ -3272,7 +3342,7 @@ mod tests {
             first_trigger: Trigger::Lr,
             ..Config::default()
         };
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut engine = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             ResendTags::next_unique(),
@@ -3440,7 +3510,7 @@ mod tests {
 
     #[test]
     fn passed_physical_down_drops_earlier_queued_release_so_hold_is_not_broken() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
 
         let excluded_pt = Point { x: 100, y: 100 };
         let setup = || {
@@ -3448,7 +3518,7 @@ mod tests {
                 first_trigger: Trigger::Lr,
                 ..Config::default()
             };
-            let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+            let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
             let engine = TriggerEngine::new(
                 EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
                 ResendTags::next_unique(),
@@ -4063,7 +4133,7 @@ mod tests {
 
     #[test]
     fn remap_applies_over_excluded_windows() {
-        use crate::exclusions::ExclusionList;
+        use crate::program_list::ProgramList;
         use HookMouseKind::Down;
 
         let cfg = Config {
@@ -4071,7 +4141,7 @@ mod tests {
             ..Config::default()
         };
         let tags = ResendTags::next_unique();
-        let matcher = ExclusionList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+        let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
         let mut engine = TriggerEngine::new(
             EngineConfig::from_config(&cfg, &CustomTableState::default()).with_exclusions(matcher),
             tags,

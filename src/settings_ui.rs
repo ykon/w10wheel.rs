@@ -26,7 +26,7 @@ use crate::theme::{
     handle_owner_draw_excluded_item, handle_owner_draw_listbox,
 };
 use crate::windows_dialog::ask_windows;
-use w10wheel::ExclusionList;
+use w10wheel::{ListKind, ProgramList};
 use crate::ui_win32::set_focus;
 use crate::ui_win32::{
     ComApartment, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_PUSHBUTTON,
@@ -197,12 +197,71 @@ const ID_FIRST_MIN_EDIT: u16 = 254;
 const ID_SWITCHING_EDIT: u16 = 255;
 
 // Page 6: Excluded Programs
-/// The page of the excluded programs
-const EXCLUSIONS_PAGE: u8 = 6;
 const ID_EXCL_LIST: u16 = 260;
 const ID_EXCL_ADD: u16 = 261;
 const ID_EXCL_REMOVE: u16 = 262;
 const ID_EXCL_ADD_WINDOW: u16 = 263;
+
+// Page 7: H-Scroll Compatibility
+const ID_HSCROLL_LIST: u16 = 270;
+const ID_HSCROLL_ADD: u16 = 271;
+const ID_HSCROLL_REMOVE: u16 = 272;
+const ID_HSCROLL_ADD_WINDOW: u16 = 273;
+
+/// A page of a list of programs, the same for each list with its texts, as .NET
+/// (addProgramListPage)
+struct ListPageSpec {
+    kind: ListKind,
+    page: u8,
+    id_list: u16,
+    id_add: u16,
+    id_remove: u16,
+    id_add_window: u16,
+    /// What the list is for, heading the page (to tell the pages apart at a glance)
+    heading: &'static str,
+    /// The titles of the dialogs of Add from Window... and Browse...
+    windows_title: &'static str,
+    programs_title: &'static str,
+    /// On the heading and the list
+    tip: &'static str,
+}
+
+/// In the order of ListKind::ALL
+const LIST_PAGES: [ListPageSpec; 2] = [
+    ListPageSpec {
+        kind: ListKind::Exclusions,
+        page: 6,
+        id_list: ID_EXCL_LIST,
+        id_add: ID_EXCL_ADD,
+        id_remove: ID_EXCL_REMOVE,
+        id_add_window: ID_EXCL_ADD_WINDOW,
+        heading: "Scrolling Disabled",
+        windows_title: "Select windows to exclude",
+        programs_title: "Select programs to exclude",
+        tip: "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)",
+    },
+    ListPageSpec {
+        kind: ListKind::HScroll,
+        page: 7,
+        id_list: ID_HSCROLL_LIST,
+        id_add: ID_HSCROLL_ADD,
+        id_remove: ID_HSCROLL_REMOVE,
+        id_add_window: ID_HSCROLL_ADD_WINDOW,
+        heading: "Horizontal Scroll by Scroll Bar",
+        windows_title: "Select windows for H-Scroll Compatibility",
+        programs_title: "Select programs for H-Scroll Compatibility",
+        tip: "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)\nJudged by the window under the cursor when scrolling starts\nUsed when Horizontal Scroll is enabled\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)",
+    },
+];
+
+fn list_spec(kind: ListKind) -> &'static ListPageSpec {
+    &LIST_PAGES[kind.index()]
+}
+
+/// The list of programs whose list box has this id
+fn list_of_control(id: u16) -> Option<ListKind> {
+    LIST_PAGES.iter().find(|spec| spec.id_list == id).map(|spec| spec.kind)
+}
 
 /// The name of a mouse trigger in the list, as the .NET version shows it (Ctx.triggerItems): as in
 /// the Readme ("LR", "LeftDrag"...), with how the buttons are pressed for the LR, Left and Right
@@ -270,7 +329,7 @@ const ACCEL_PRESETS: [(AccelPreset, u16, &str); 5] = [
     (AccelPreset::M9, ID_ACCEL_M9, "M9 (1.8 ... 8.7)"),
 ];
 
-const PAGE_TITLES: [&str; 7] = [
+const PAGE_TITLES: [&str; 8] = [
     "General",
     "Trigger",
     "Scroll",
@@ -278,6 +337,7 @@ const PAGE_TITLES: [&str; 7] = [
     "Real Wheel Mode",
     "VH Adjuster",
     "Excluded Programs",
+    "H-Scroll Compatibility",
 ];
 
 #[derive(Clone, Copy)]
@@ -448,17 +508,35 @@ struct SettingsState {
     first_min_lbl: Handle,
     switching_lbl: Handle,
 
-    // Page 6
-    excl_list: Handle,
-    excl_window_btn: Handle,
-    excl_add_btn: Handle,
-    excl_remove_btn: Handle,
-    /// The excluded programs shown (their entries, as the store has them), and their texts as
-    /// shown with whether they are found (describe_entry): drawn here. The texts are also the
-    /// strings of the list, read by a screen reader and searched by the keys typed.
-    excl_shown: Vec<String>,
-    excl_described: Vec<(String, bool)>,
-    excl_lookups: ExclusionLookups,
+    // Pages 6 and 7: the lists of programs, in the order of ListKind::ALL
+    lists: [ListPage; 2],
+}
+
+/// A page of a list of programs (LIST_PAGES): its controls, the entries shown (as the store has
+/// them), and their texts as shown with whether they are found (describe_entry): drawn here. The
+/// texts are also the strings of the list, read by a screen reader and searched by the keys typed.
+struct ListPage {
+    list: Handle,
+    window_btn: Handle,
+    add_btn: Handle,
+    remove_btn: Handle,
+    shown: Vec<String>,
+    described: Vec<(String, bool)>,
+    lookups: ListLookups,
+}
+
+impl ListPage {
+    fn new() -> Self {
+        Self {
+            list: null_mut(),
+            window_btn: null_mut(),
+            add_btn: null_mut(),
+            remove_btn: null_mut(),
+            shown: Vec::new(),
+            described: Vec::new(),
+            lookups: ListLookups::default(),
+        }
+    }
 }
 
 impl SettingsWindow {
@@ -587,13 +665,7 @@ impl SettingsWindow {
             first_prefer_v_chk: null_mut(),
             first_min_lbl: null_mut(),
             switching_lbl: null_mut(),
-            excl_list: null_mut(),
-            excl_window_btn: null_mut(),
-            excl_add_btn: null_mut(),
-            excl_remove_btn: null_mut(),
-            excl_shown: Vec::new(),
-            excl_described: Vec::new(),
-            excl_lookups: ExclusionLookups::default(),
+            lists: [ListPage::new(), ListPage::new()],
         });
 
         state.build_controls();
@@ -625,7 +697,7 @@ impl SettingsWindow {
         }
         show_window(self.hwnd, SW_SHOW);
         set_foreground(self.hwnd);
-        self.state.describe_exclusions_if_shown();
+        self.state.describe_lists_if_shown();
     }
 
     /// Shows the settings again, nothing having been loaded (e.g. the keyboard trigger turned off
@@ -740,7 +812,7 @@ unsafe extern "system" fn settings_wnd_proc(
             mis.item_height = scale(NAV_ITEM_H, dpi).max(16) as u32;
             return 1;
         }
-        if mis.ctl_id == ID_EXCL_LIST as u32 {
+        if list_of_control(mis.ctl_id as u16).is_some() {
             mis.item_height = scale(22, dpi).max(16) as u32;
             return 1;
         }
@@ -772,15 +844,15 @@ unsafe extern "system" fn settings_wnd_proc(
             {
                 return 1;
             }
-            if ctl_id == ID_EXCL_LIST {
+            if let Some(kind) = list_of_control(ctl_id) {
                 let icon_size = scale(NOTE_ICON, state.dpi);
                 if handle_owner_draw_excluded_item(
                     hwnd,
                     lparam,
                     state.dpi,
                     &state.palette,
-                    &state.excl_described,
-                    state.exclusion_text_left(),
+                    &state.lists[kind.index()].described,
+                    state.list_text_left(kind),
                     cached_stock_icon(StockIcon::Warning, icon_size),
                     icon_size,
                 ) {
@@ -855,7 +927,9 @@ unsafe extern "system" fn settings_wnd_proc(
             state.hide_disabled_tip();
         }
         EXCLUSION_DESCRIBED_MESSAGE => {
-            state.on_exclusions_described();
+            if let Some(&kind) = ListKind::ALL.get(wparam) {
+                state.on_list_described(kind);
+            }
             return 0;
         }
         WM_DPICHANGED => {
@@ -1872,72 +1946,10 @@ impl SettingsState {
             22,
         );
 
-        // Page 6: Excluded Programs (the list in a box drawn by paint_background, as the numbers)
-        self.excl_list = self.add_ctrl(
-            6,
-            "LISTBOX",
-            "",
-            WS_CHILD
-                | WS_VISIBLE
-                | WS_TABSTOP
-                | WS_VSCROLL
-                | WS_HSCROLL
-                | LBS_NOTIFY
-                | LBS_EXTENDEDSEL
-                | LBS_OWNERDRAWFIXED
-                | LBS_HASSTRINGS
-                | LBS_NOINTEGRALHEIGHT,
-            0,
-            192,
-            54,
-            400,
-            204,
-            ID_EXCL_LIST,
-            false,
-            ControlTheme::Explorer,
-            None,
-            Some((
-                "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)",
-                None,
-            )),
-        );
-        send_msg(
-            self.excl_list,
-            LB_SETITEMHEIGHT,
-            0,
-            scale(22, self.dpi) as isize,
-        );
-        self.frames.push(FrameSlot {
-            page: 6,
-            control: self.excl_list,
-            lx: 192 + PAGE_DX - 2,
-            ly: 54 + PAGE_DY - 2,
-            lw: 400 + 4,
-            lh: 204 + 4,
-        });
-        self.excl_window_btn = self.add_button(
-            6,
-            "Add from Window...",
-            192,
-            266,
-            88,
-            28,
-            ID_EXCL_ADD_WINDOW,
-            None,
-        );
-        self.excl_add_btn =
-            self.add_button(6, "Browse...", 192, 266, 88, 28, ID_EXCL_ADD, None);
-        self.excl_remove_btn =
-            self.add_button(6, "Remove", 286, 266, 88, 28, ID_EXCL_REMOVE, None);
-        self.add_note(
-            6,
-            Some("Scrolling is disabled in these programs"),
-            NoteKind::Info,
-            192,
-            302,
-            400,
-            22,
-        );
+        // Pages 6 and 7: the lists of programs
+        for spec in &LIST_PAGES {
+            self.build_list_page(spec);
+        }
 
         // Bottom Bar
         self.reset_btn = self.add_button(
@@ -2018,12 +2030,9 @@ impl SettingsState {
             0,
             scale(NAV_ITEM_H, new_dpi) as isize,
         );
-        send_msg(
-            self.excl_list,
-            LB_SETITEMHEIGHT,
-            0,
-            scale(22, new_dpi) as isize,
-        );
+        for page in &self.lists {
+            send_msg(page.list, LB_SETITEMHEIGHT, 0, scale(22, new_dpi) as isize);
+        }
         for cb in [
             self.profile_combo,
             self.lang_combo,
@@ -2040,7 +2049,9 @@ impl SettingsState {
             send_msg(cb, CB_SETITEMHEIGHT, 0, scale(24, new_dpi) as isize);
         }
         self.relayout_dynamic_controls();
-        self.fit_exclusions();
+        for kind in ListKind::ALL {
+            self.fit_list(kind);
+        }
         redraw_window_all(self.hwnd, false);
     }
 
@@ -2120,7 +2131,7 @@ impl SettingsState {
         }
         send_msg(self.nav_list, LB_SETCURSEL, page as usize, 0);
         redraw_window_all(self.hwnd, false);
-        self.describe_exclusions_if_shown();
+        self.describe_lists_if_shown();
     }
 
     fn retext_all(&mut self) {
@@ -2210,7 +2221,7 @@ impl SettingsState {
         self.refreshing = true;
         self.disabled_labels.clear();
         let keep_pending = !read_lists;
-        let mut excluded = None;
+        let mut lists_read = Vec::new();
         {
             let shared = self.shared.borrow();
             let cfg = shared.store.config();
@@ -2445,10 +2456,13 @@ impl SettingsState {
                 cfg.switching_threshold,
             );
 
-            // Page 6: Excluded Programs (not changed when nothing is loaded, nor if they are the
-            // same: the selection stays)
-            if read_lists && shared.store.exclusions().entries() != self.excl_shown.as_slice() {
-                excluded = Some(shared.store.exclusions().entries().to_vec());
+            // Pages 6 and 7: the lists of programs (not changed when nothing is loaded, nor if
+            // they are the same: the selection stays)
+            for kind in ListKind::ALL {
+                let entries = shared.store.list(kind).entries();
+                if read_lists && entries != self.lists[kind.index()].shown.as_slice() {
+                    lists_read.push((kind, entries.to_vec()));
+                }
             }
 
             // Bottom status
@@ -2474,8 +2488,8 @@ impl SettingsState {
             NoteKind::Plain
         };
         self.set_note_kind(self.custom_status_lbl, custom_kind);
-        if let Some(entries) = excluded {
-            self.show_exclusions(entries);
+        for (kind, entries) in lists_read {
+            self.show_list(kind, entries);
         }
 
         if !keep_pending {
@@ -2677,17 +2691,19 @@ impl SettingsState {
             0,
         );
 
-        // Page 6: Add from Window... / Browse... / Remove buttons
-        let mut excl_x = scale(192 + PAGE_DX, dpi);
-        for (btn, key) in [
-            (self.excl_window_btn, "Add from Window..."),
-            (self.excl_add_btn, "Browse..."),
-            (self.excl_remove_btn, "Remove"),
-        ] {
-            let w = (measure_text_width(self.hwnd, nf, tr(lang, key)) + scale(32, dpi))
-                .max(scale(80, dpi));
-            move_window(btn, excl_x, scale(266 + PAGE_DY, dpi), w, scale(28, dpi));
-            excl_x += w + gap_sm;
+        // Pages 6 and 7: Add from Window... / Browse... / Remove buttons
+        for page in &self.lists {
+            let mut x = scale(192 + PAGE_DX, dpi);
+            for (btn, key) in [
+                (page.window_btn, "Add from Window..."),
+                (page.add_btn, "Browse..."),
+                (page.remove_btn, "Remove"),
+            ] {
+                let w = (measure_text_width(self.hwnd, nf, tr(lang, key)) + scale(32, dpi))
+                    .max(scale(80, dpi));
+                move_window(btn, x, scale(266 + PAGE_DY, dpi), w, scale(28, dpi));
+                x += w + gap_sm;
+            }
         }
 
         // Bottom Bar
@@ -2830,7 +2846,7 @@ impl SettingsState {
         match id {
             ID_NAV_LIST if code == LBN_SELCHANGE => {
                 let idx = send_msg(self.nav_list, LB_GETCURSEL, 0, 0);
-                if (0..7).contains(&idx) {
+                if (0..PAGE_TITLES.len() as isize).contains(&idx) {
                     self.commit_all_numbers();
                     self.show_page(idx as u8);
                 }
@@ -2982,16 +2998,7 @@ impl SettingsState {
                 self.mutate_config(|cfg| cfg.first_prefer_vertical = v, false);
             }
 
-            ID_EXCL_LIST if code == LBN_SETFOCUS || code == LBN_KILLFOCUS => {
-                self.invalidate_frame_of(self.excl_list);
-                // The selected items are tinted more while the list has the focus
-                invalidate(self.excl_list);
-            }
-            ID_EXCL_LIST if code == LBN_SELCHANGE => self.update_exclusion_remove(),
-            ID_EXCL_ADD if code == BN_CLICKED => self.on_add_exclusions(),
-            ID_EXCL_ADD_WINDOW if code == BN_CLICKED => self.on_add_exclusions_from_windows(),
-            ID_EXCL_REMOVE if code == BN_CLICKED => self.on_remove_exclusions(),
-            _ => {}
+            _ => self.on_list_command(id, code),
         }
     }
 
@@ -3338,40 +3345,133 @@ impl SettingsState {
         }
     }
 
-    fn on_add_exclusions(&mut self) {
+    /// A page of a list of programs (LIST_PAGES): a heading (what the list is for), the list in a
+    /// box drawn by paint_background (as the numbers) with Add from Window, Browse and Remove,
+    /// its tip on the heading and the list
+    fn build_list_page(&mut self, spec: &ListPageSpec) {
+        let page = spec.page;
+        self.add_ctrl(
+            page,
+            "STATIC",
+            spec.heading,
+            WS_CHILD | WS_VISIBLE | SS_LEFT,
+            0,
+            192,
+            56,
+            400,
+            22,
+            0,
+            true,
+            ControlTheme::Plain,
+            Some(TextBinding::Literal(spec.heading)),
+            Some((spec.tip, None)),
+        );
+        let list = self.add_ctrl(
+            page,
+            "LISTBOX",
+            "",
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | WS_HSCROLL
+                | LBS_NOTIFY
+                | LBS_EXTENDEDSEL
+                | LBS_OWNERDRAWFIXED
+                | LBS_HASSTRINGS
+                | LBS_NOINTEGRALHEIGHT,
+            0,
+            192,
+            84,
+            400,
+            174,
+            spec.id_list,
+            false,
+            ControlTheme::Explorer,
+            None,
+            Some((spec.tip, None)),
+        );
+        send_msg(list, LB_SETITEMHEIGHT, 0, scale(22, self.dpi) as isize);
+        self.frames.push(FrameSlot {
+            page,
+            control: list,
+            lx: 192 + PAGE_DX - 2,
+            ly: 84 + PAGE_DY - 2,
+            lw: 400 + 4,
+            lh: 174 + 4,
+        });
+        // Placed by relayout_dynamic_controls, as wide as their texts
+        let window_btn =
+            self.add_button(page, "Add from Window...", 192, 266, 88, 28, spec.id_add_window, None);
+        let add_btn = self.add_button(page, "Browse...", 192, 266, 88, 28, spec.id_add, None);
+        let remove_btn = self.add_button(page, "Remove", 286, 266, 88, 28, spec.id_remove, None);
+        let state = &mut self.lists[spec.kind.index()];
+        state.list = list;
+        state.window_btn = window_btn;
+        state.add_btn = add_btn;
+        state.remove_btn = remove_btn;
+    }
+
+    /// A command of a control of a page of a list of programs
+    fn on_list_command(&mut self, id: u16, code: u16) {
+        let Some(spec) = LIST_PAGES
+            .iter()
+            .find(|s| [s.id_list, s.id_add, s.id_remove, s.id_add_window].contains(&id))
+        else {
+            return;
+        };
+        let kind = spec.kind;
+        let list = self.lists[kind.index()].list;
+        if id == spec.id_list && (code == LBN_SETFOCUS || code == LBN_KILLFOCUS) {
+            self.invalidate_frame_of(list);
+            // The selected items are tinted more while the list has the focus
+            invalidate(list);
+        } else if id == spec.id_list && code == LBN_SELCHANGE {
+            self.update_list_remove(kind);
+        } else if code == BN_CLICKED && id == spec.id_add {
+            self.on_browse_programs(kind);
+        } else if code == BN_CLICKED && id == spec.id_add_window {
+            self.on_add_from_windows(kind);
+        } else if code == BN_CLICKED && id == spec.id_remove {
+            self.on_remove_programs(kind);
+        }
+    }
+
+    /// Browse...: the programs (.exe) chosen in a file dialog
+    fn on_browse_programs(&mut self, kind: ListKind) {
+        let spec = list_spec(kind);
         let (lang, dark) = {
             let s = self.shared.borrow();
             (s.store.config().ui_language, s.dark)
         };
         // The programs only, as the .NET version: "Programs (*.exe)" is the only filter
         let filter_label = format!("{} (*.exe)", tr(lang, "Programs"));
-        let Some((valid, rejected)) = pick_excluded_programs(
-            self.hwnd,
-            tr(lang, "Select programs to exclude"),
-            &filter_label,
-        ) else {
+        let Some((valid, rejected)) =
+            pick_excluded_programs(self.hwnd, tr(lang, spec.programs_title), &filter_label)
+        else {
             return;
         };
         if !rejected.is_empty() {
             let detail = format_non_exe_warning(lang, &rejected);
-            show_warning_dialog(self.hwnd, lang, dark, "W10Wheel", tr(lang, "Excluded Programs"), &detail);
+            let title = tr(lang, PAGE_TITLES[spec.page as usize]);
+            show_warning_dialog(self.hwnd, lang, dark, "W10Wheel", title, &detail);
         }
-        self.add_exclusions(&valid);
+        self.add_programs(kind, &valid);
     }
 
     /// Add from Window...: the programs (an app by its AUMID) of the open windows chosen
-    fn on_add_exclusions_from_windows(&mut self) {
+    fn on_add_from_windows(&mut self, kind: ListKind) {
         let (lang, dark) = {
             let s = self.shared.borrow();
             (s.store.config().ui_language, s.dark)
         };
-        let chosen = ask_windows(self.hwnd, lang, dark);
-        self.add_exclusions(&chosen);
+        let chosen = ask_windows(self.hwnd, lang, dark, tr(lang, list_spec(kind).windows_title));
+        self.add_programs(kind, &chosen);
     }
 
-    /// Programs chosen to exclude: added (those not in yet), then selected in the list, the new
-    /// ones and those already in (where they were), which shows them, as the .NET version
-    fn add_exclusions(&mut self, chosen: &[String]) {
+    /// Programs chosen: added (those not in yet), then selected in the list, the new ones and
+    /// those already in (where they were), which shows them, as the .NET version
+    fn add_programs(&mut self, kind: ListKind, chosen: &[String]) {
         if chosen.is_empty() {
             return;
         }
@@ -3379,7 +3479,7 @@ impl SettingsState {
             let mut s = self.shared.borrow_mut();
             let mut added_any = false;
             for entry in chosen {
-                if s.store.exclusions_mut().add(entry) {
+                if s.store.list_mut(kind).add(entry) {
                     added_any = true;
                 }
             }
@@ -3388,55 +3488,61 @@ impl SettingsState {
             }
         }
         self.refresh_all();
-        let chosen = ExclusionList::from_lines(chosen);
-        send_msg(self.excl_list, LB_SETSEL, 0, -1);
+        let chosen = ProgramList::from_lines(chosen);
+        let page = &self.lists[kind.index()];
+        send_msg(page.list, LB_SETSEL, 0, -1);
         let mut first = None;
-        for (i, entry) in self.excl_shown.iter().enumerate() {
+        for (i, entry) in page.shown.iter().enumerate() {
             if chosen.contains(entry) {
-                send_msg(self.excl_list, LB_SETSEL, 1, i as isize);
+                send_msg(page.list, LB_SETSEL, 1, i as isize);
                 first.get_or_insert(i);
             }
         }
         if let Some(i) = first {
-            send_msg(self.excl_list, LB_SETANCHORINDEX, i, 0);
-            send_msg(self.excl_list, LB_SETCARETINDEX, i, 0);
+            send_msg(page.list, LB_SETANCHORINDEX, i, 0);
+            send_msg(page.list, LB_SETCARETINDEX, i, 0);
         }
-        self.update_exclusion_remove();
-        set_focus(self.excl_list);
+        let list = page.list;
+        self.update_list_remove(kind);
+        set_focus(list);
     }
 
-    fn update_exclusion_remove(&self) {
-        let sel_count = send_msg(self.excl_list, LB_GETSELCOUNT, 0, 0);
-        enable_window(self.excl_remove_btn, sel_count > 0);
+    fn update_list_remove(&self, kind: ListKind) {
+        let page = &self.lists[kind.index()];
+        let sel_count = send_msg(page.list, LB_GETSELCOUNT, 0, 0);
+        enable_window(page.remove_btn, sel_count > 0);
     }
 
-    /// New excluded programs: shown as they were (an item already shown keeps its text until it
+    /// New entries of a list: shown as they were (an item already shown keeps its text until it
     /// is looked up again), else as they are written and found, none selected. Looked up if the
     /// list is shown.
-    fn show_exclusions(&mut self, entries: Vec<String>) {
-        let known: HashMap<&String, &(String, bool)> =
-            self.excl_shown.iter().zip(&self.excl_described).collect();
-        let described: Vec<(String, bool)> = entries
-            .iter()
-            .map(|entry| known.get(entry).map_or_else(|| (entry.clone(), true), |&d| d.clone()))
-            .collect();
-        self.excl_described = described;
-        self.excl_shown = entries;
-        send_msg(self.excl_list, LB_RESETCONTENT, 0, 0);
-        // Drawn from excl_described; the strings for a screen reader and the keys typed
-        for (text, _) in &self.excl_described {
+    fn show_list(&mut self, kind: ListKind, entries: Vec<String>) {
+        let page = &mut self.lists[kind.index()];
+        let described: Vec<(String, bool)> = {
+            let known: HashMap<&String, &(String, bool)> =
+                page.shown.iter().zip(&page.described).collect();
+            entries
+                .iter()
+                .map(|entry| known.get(entry).map_or_else(|| (entry.clone(), true), |&d| d.clone()))
+                .collect()
+        };
+        page.described = described;
+        page.shown = entries;
+        send_msg(page.list, LB_RESETCONTENT, 0, 0);
+        // Drawn from described; the strings for a screen reader and the keys typed
+        for (text, _) in &page.described {
             let w = to_wide(text);
-            send_msg(self.excl_list, LB_ADDSTRING, 0, w.as_ptr() as isize);
+            send_msg(page.list, LB_ADDSTRING, 0, w.as_ptr() as isize);
         }
-        self.fit_exclusions();
-        self.update_exclusion_remove();
-        self.describe_exclusions_if_shown();
+        self.fit_list(kind);
+        self.update_list_remove(kind);
+        self.describe_list_if_shown(kind);
     }
 
-    /// Where the texts of the excluded programs start in their items: after the place of the
-    /// warning icon while some is not found
-    fn exclusion_text_left(&self) -> i32 {
-        if self.excl_described.iter().all(|(_, found)| *found) {
+    /// Where the texts of the entries start in their items: after the place of the warning icon
+    /// while some is not found
+    fn list_text_left(&self, kind: ListKind) -> i32 {
+        if self.lists[kind.index()].described.iter().all(|(_, found)| *found) {
             scale(6, self.dpi)
         } else {
             scale(2 + NOTE_ICON + 4, self.dpi)
@@ -3444,51 +3550,60 @@ impl SettingsState {
     }
 
     /// The list as wide as its longest text (scrolled horizontally)
-    fn fit_exclusions(&self) {
+    fn fit_list(&self, kind: ListKind) {
         let font = self.normal_font.as_ref().map_or(null_mut(), |f| f.raw());
-        let widest = self
-            .excl_described
+        let page = &self.lists[kind.index()];
+        let widest = page
+            .described
             .iter()
             .map(|(text, _)| measure_text_width(self.hwnd, font, text))
             .max()
             .unwrap_or(0);
-        let extent = if widest == 0 { 0 } else { widest + self.exclusion_text_left() + scale(6, self.dpi) };
-        send_msg(self.excl_list, LB_SETHORIZONTALEXTENT, extent.max(0) as usize, 0);
+        let extent =
+            if widest == 0 { 0 } else { widest + self.list_text_left(kind) + scale(6, self.dpi) };
+        send_msg(page.list, LB_SETHORIZONTALEXTENT, extent.max(0) as usize, 0);
     }
 
-    /// The excluded programs looked up while their list is shown (its page, in the dialog shown):
-    /// when they change, and again when it is shown (a program may have been uninstalled meanwhile)
-    fn describe_exclusions_if_shown(&mut self) {
-        if self.selected_page == EXCLUSIONS_PAGE && is_window_visible(self.hwnd) {
-            self.describe_exclusions();
+    /// The lists of programs looked up while shown (their page, in the dialog shown): when they
+    /// change, and again when they are shown (a program may have been uninstalled meanwhile)
+    fn describe_lists_if_shown(&mut self) {
+        for kind in ListKind::ALL {
+            self.describe_list_if_shown(kind);
         }
     }
 
-    fn describe_exclusions(&mut self) {
-        let lookups = &mut self.excl_lookups;
-        for entry in &self.excl_shown {
+    fn describe_list_if_shown(&mut self, kind: ListKind) {
+        if self.selected_page == list_spec(kind).page && is_window_visible(self.hwnd) {
+            self.describe_list(kind);
+        }
+    }
+
+    fn describe_list(&mut self, kind: ListKind) {
+        let ListPage { shown, lookups, .. } = &mut self.lists[kind.index()];
+        for entry in shown.iter() {
             if lookups.looking_up.insert(entry.clone()) {
                 lookups.waiting.push_back(entry.clone());
             }
         }
-        self.start_exclusion_lookups();
+        self.start_list_lookups(kind);
     }
 
-    /// The waiting lookups started, up to MAX_EXCLUSION_LOOKUPS at a time: each on a thread of
-    /// its own (COM, STA, for the shell), which posts EXCLUSION_DESCRIBED_MESSAGE once done
-    fn start_exclusion_lookups(&mut self) {
-        let lookups = &mut self.excl_lookups;
-        while lookups.running < MAX_EXCLUSION_LOOKUPS {
+    /// The waiting lookups started, up to MAX_LIST_LOOKUPS at a time for a list: each on a thread
+    /// of its own (COM, STA, for the shell), which posts EXCLUSION_DESCRIBED_MESSAGE (with the
+    /// list) once done
+    fn start_list_lookups(&mut self, kind: ListKind) {
+        let hwnd = self.hwnd as usize;
+        let ListPage { shown, lookups, .. } = &mut self.lists[kind.index()];
+        while lookups.running < MAX_LIST_LOOKUPS {
             let Some(entry) = lookups.waiting.pop_front() else {
                 break;
             };
             // Removed meanwhile: not looked up
-            if !self.excl_shown.contains(&entry) {
+            if !shown.contains(&entry) {
                 lookups.looking_up.remove(&entry);
                 continue;
             }
             let results = Arc::clone(&lookups.results);
-            let hwnd = self.hwnd as usize;
             let looked_up = entry.clone();
             let started = std::thread::Builder::new()
                 .name("Describe item".into())
@@ -3499,7 +3614,9 @@ impl SettingsState {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push((looked_up, text));
-                    unsafe { PostMessageW(hwnd as Handle, EXCLUSION_DESCRIBED_MESSAGE, 0, 0) };
+                    unsafe {
+                        PostMessageW(hwnd as Handle, EXCLUSION_DESCRIBED_MESSAGE, kind.index(), 0)
+                    };
                 });
             match started {
                 Ok(_) => lookups.running += 1,
@@ -3510,27 +3627,23 @@ impl SettingsState {
         }
     }
 
-    /// Excluded programs looked up: shown where they are still (they may have changed meanwhile),
-    /// their items drawn again (the list not filled again: its selection, its caret and its scroll
-    /// kept)
-    fn on_exclusions_described(&mut self) {
-        let results = std::mem::take(
-            &mut *self
-                .excl_lookups
-                .results
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
+    /// Entries of a list looked up: shown where they are still (they may have changed
+    /// meanwhile), their items drawn again (the list not filled again: its selection, its caret
+    /// and its scroll kept)
+    fn on_list_described(&mut self, kind: ListKind) {
+        let page = &mut self.lists[kind.index()];
+        let results =
+            std::mem::take(&mut *page.lookups.results.lock().unwrap_or_else(|e| e.into_inner()));
         let mut changed = false;
         let mut retexted = Vec::new();
         for (entry, text) in results {
-            self.excl_lookups.running = self.excl_lookups.running.saturating_sub(1);
-            self.excl_lookups.looking_up.remove(&entry);
+            page.lookups.running = page.lookups.running.saturating_sub(1);
+            page.lookups.looking_up.remove(&entry);
             let Some(text) = text else {
                 continue;
             };
             for (i, (shown, described)) in
-                self.excl_shown.iter().zip(self.excl_described.iter_mut()).enumerate()
+                page.shown.iter().zip(page.described.iter_mut()).enumerate()
             {
                 if *shown == entry && *described != text {
                     if described.0 != text.0 {
@@ -3543,32 +3656,27 @@ impl SettingsState {
         }
         if changed {
             // The strings of the list replaced only if they changed (found alone: drawn again)
-            let texts: Vec<(usize, &str)> = retexted
-                .iter()
-                .map(|&i| (i, self.excl_described[i].0.as_str()))
-                .collect();
+            let texts: Vec<(usize, &str)> =
+                retexted.iter().map(|&i| (i, page.described[i].0.as_str())).collect();
             if !texts.is_empty() {
-                set_list_item_texts(self.excl_list, &texts);
+                set_list_item_texts(page.list, &texts);
             }
-            self.fit_exclusions();
-            invalidate(self.excl_list);
+            let list = page.list;
+            self.fit_list(kind);
+            invalidate(list);
         }
-        self.start_exclusion_lookups();
+        self.start_list_lookups(kind);
     }
 
-    fn on_remove_exclusions(&mut self) {
-        let count = send_msg(self.excl_list, LB_GETCOUNT, 0, 0);
-        let sel_count = send_msg(self.excl_list, LB_GETSELCOUNT, 0, 0);
+    fn on_remove_programs(&mut self, kind: ListKind) {
+        let list = self.lists[kind.index()].list;
+        let count = send_msg(list, LB_GETCOUNT, 0, 0);
+        let sel_count = send_msg(list, LB_GETSELCOUNT, 0, 0);
         if count <= 0 || sel_count <= 0 {
             return;
         }
         let mut indices = vec![0i32; sel_count as usize];
-        let got = send_msg(
-            self.excl_list,
-            LB_GETSELITEMS,
-            indices.len(),
-            indices.as_mut_ptr() as isize,
-        );
+        let got = send_msg(list, LB_GETSELITEMS, indices.len(), indices.as_mut_ptr() as isize);
         if got <= 0 {
             return;
         }
@@ -3577,11 +3685,11 @@ impl SettingsState {
             let mut s = self.shared.borrow_mut();
             let to_remove: Vec<String> = indices
                 .iter()
-                .filter_map(|&idx| s.store.exclusions().entries().get(idx as usize).cloned())
+                .filter_map(|&idx| s.store.list(kind).entries().get(idx as usize).cloned())
                 .collect();
             let mut removed_any = false;
             for path in to_remove {
-                if s.store.exclusions_mut().remove(&path) {
+                if s.store.list_mut(kind).remove(&path) {
                     removed_any = true;
                 }
             }
@@ -3593,24 +3701,24 @@ impl SettingsState {
     }
 }
 
-/// An excluded program looked up: its entry, and its text with whether it is found (None if the
+/// An entry of a list of programs looked up: its entry, and its text with whether it is found (None if the
 /// lookup failed)
 type DescribedEntry = (String, Option<(String, bool)>);
 
-/// The excluded programs being looked up (describe_entry) on threads of their own, not to stop the
-/// dialog (e.g. a network share that does not answer), nor the other items (at most
-/// MAX_EXCLUSION_LOOKUPS at a time, the others waiting), as the .NET version: those being looked up
+/// The entries of a list of programs being looked up (describe_entry) on threads of their own, not
+/// to stop the dialog (e.g. a network share that does not answer), nor the other items (at most
+/// MAX_LIST_LOOKUPS at a time, the others waiting), as the .NET version: those being looked up
 /// or waiting (one is not looked up again meanwhile), those waiting, how many threads run, and
 /// their results (the text, None if it failed), taken on the UI thread
 #[derive(Default)]
-struct ExclusionLookups {
+struct ListLookups {
     looking_up: HashSet<String>,
     waiting: VecDeque<String>,
     running: usize,
     results: Arc<Mutex<Vec<DescribedEntry>>>,
 }
 
-const MAX_EXCLUSION_LOOKUPS: usize = 4;
+const MAX_LIST_LOOKUPS: usize = 4;
 
 fn set_check(hwnd: Handle, checked: bool) {
     send_msg(

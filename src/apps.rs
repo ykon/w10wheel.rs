@@ -1,6 +1,6 @@
 //! The excluded programs as the settings dialog shows and adds them, as the .NET version (Apps):
 //! the full path of a program (.exe), or an app (UWP, or a packaged program such as the Notepad of
-//! Windows 11) by its AUMID, written "aumid:<AUMID>" (`w10wheel::exclusions::entry_of_app`).
+//! Windows 11) by its AUMID, written "aumid:<AUMID>" (`w10wheel::program_list::entry_of_app`).
 //!
 //! The shell is used (the names and the icons of the apps): call these on a thread with COM (STA,
 //! `ComApartment`), not on the UI thread (a lookup can wait, e.g. for a network share).
@@ -10,7 +10,7 @@ use std::mem::size_of;
 use std::path::Path;
 use std::ptr::null_mut;
 
-use w10wheel::exclusions::{app_id_of_entry, entry_of_app};
+use w10wheel::program_list::{app_id_of_entry, entry_of_app};
 use w10wheel::{
     app_id_of_frame, app_id_of_process, is_app_frame_window, process_path, window_process_id,
 };
