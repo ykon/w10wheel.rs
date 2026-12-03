@@ -132,7 +132,9 @@ pub trait TriggerHost {
     /// there is of a program of H-Scroll Compatibility (`programs`: None if the horizontal scroll
     /// is not used, or the list is empty), else as WM_MOUSEHWHEEL
     fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>);
-    fn send_wheel(&mut self, event: WheelEvent, generation: u64);
+    /// `count` of the same delta (more than one: the notches of a move in Real Wheel Mode), each
+    /// an input of the wheel
+    fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64);
     fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize);
     fn send_diff_point_click(
         &mut self,
@@ -1263,9 +1265,17 @@ impl TriggerEngine {
             scroll.session.on_drag_cursor_move(&self.config.scroll);
         }
         self.sync_cursor(host);
-        for wheel_event in events {
-            host.send_wheel(wheel_event, self.generation);
-            host.notify_scroll_activity();
+        // The same deltas of a move together (to the scroll bar of H-Scroll Compatibility as one)
+        let mut events = events.into_iter().peekable();
+        while let Some(wheel_event) = events.next() {
+            let mut count = 1;
+            while events.next_if_eq(&wheel_event).is_some() {
+                count += 1;
+            }
+            host.send_wheels(wheel_event, count, self.generation);
+            for _ in 0..count {
+                host.notify_scroll_activity();
+            }
         }
     }
 
@@ -1542,6 +1552,8 @@ mod tests {
         /// The starts of scroll mode told for H-Scroll Compatibility: the point, and whether its
         /// list was given
         hscroll_starts: Vec<(Point, bool)>,
+        /// The count of each send_wheels
+        wheel_counts: Vec<u32>,
     }
 
     impl MockHost {
@@ -1556,6 +1568,7 @@ mod tests {
                 excluded_points: Vec::new(),
                 raw_input_fails: false,
                 hscroll_starts: Vec::new(),
+                wheel_counts: Vec::new(),
             }
         }
 
@@ -1590,8 +1603,11 @@ mod tests {
         fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>) {
             self.hscroll_starts.push((point, programs.is_some()));
         }
-        fn send_wheel(&mut self, event: WheelEvent, _generation: u64) {
-            self.calls.push(HostCall::Wheel(event));
+        fn send_wheels(&mut self, event: WheelEvent, count: u32, _generation: u64) {
+            self.wheel_counts.push(count);
+            for _ in 0..count {
+                self.calls.push(HostCall::Wheel(event));
+            }
         }
         fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize) {
             self.calls.push(HostCall::Click(button, point, extra_info));
@@ -2127,6 +2143,35 @@ mod tests {
         host.cursor = Point { x: 7, y: 8 };
         kb.handle_key(key(VK_PAUSE, KeyAction::Down, 20), &mut host);
         assert_eq!(host.hscroll_starts.pop(), Some((Point { x: 7, y: 8 }, true)));
+    }
+
+    #[test]
+    fn the_notches_of_a_move_in_real_wheel_mode_are_sent_together() {
+        let cfg = Config {
+            first_trigger: Trigger::Middle,
+            real_wheel_mode: true,
+            ..Config::default()
+        };
+        let mut engine = TriggerEngine::new(
+            EngineConfig::from_config(&cfg, &CustomTableState::default()),
+            ResendTags::next_unique(),
+        );
+        let mut host = MockHost::new();
+        engine.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Middle), 30, 40, 10), &mut host);
+        host.take_calls();
+        // 30 counted at the start (half of hWheelMove 60), 600 more: 10 notches
+        engine.on_raw_motion(600, 0, 20, &mut host);
+        assert_eq!(host.wheel_counts, [10]);
+        let wheels: Vec<WheelEvent> = host
+            .take_calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                HostCall::Wheel(event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wheels.len(), 10);
+        assert!(wheels.iter().all(|&e| matches!(e, WheelEvent::Horizontal(d) if d.abs() == 120)));
     }
 
     fn key(vk: u32, action: KeyAction, time: u32) -> HookKeyEvent {

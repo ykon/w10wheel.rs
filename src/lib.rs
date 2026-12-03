@@ -143,21 +143,28 @@ impl TriggerHost for Win32Host {
         self.hscroll = programs.and_then(|programs| hscroll::HScroll::find(point, programs));
     }
 
-    /// A delta of the horizontal wheel: to the scroll bar of H-Scroll Compatibility if there is
-    /// one. If a message cannot be posted, the rest of the scroll is sent as WM_MOUSEHWHEEL, and
-    /// so is the delta if none of its lines was posted (see hscroll::Sent).
-    fn send_wheel(&mut self, event: WheelEvent, generation: u64) {
+    /// Deltas of the horizontal wheel: to the scroll bar of H-Scroll Compatibility if there is one,
+    /// together. If it is gone, or a message cannot be posted, the rest of the scroll is sent as
+    /// WM_MOUSEHWHEEL, and so are the deltas none of whose lines was posted, each an input (see
+    /// hscroll::Sent).
+    fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64) {
+        let mut wheels = count;
         if let (WheelEvent::Horizontal(delta), Some(h)) = (event, self.hscroll.as_mut()) {
-            match h.send(delta, hscroll::post) {
-                hscroll::Sent::Posted => return,
-                hscroll::Sent::Stopped => {
-                    self.hscroll = None;
-                    return;
+            if h.is_gone() {
+                self.hscroll = None;
+            } else {
+                match h.send(delta, count, hscroll::post) {
+                    hscroll::Sent::Posted => wheels = 0,
+                    hscroll::Sent::Stopped { unposted } => {
+                        self.hscroll = None;
+                        wheels = unposted;
+                    }
                 }
-                hscroll::Sent::NotPosted => self.hscroll = None,
             }
         }
-        self.sender.send_wheel(event, generation);
+        for _ in 0..wheels {
+            self.sender.send_wheel(event, generation);
+        }
     }
 
     fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize) {
