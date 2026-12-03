@@ -45,7 +45,7 @@ use crate::ui_win32::{
     TIP_AUTOPOP_MS, TIP_INITIAL_DELAY_MS, WM_ACTIVATE, WM_MOUSELEAVE, WM_MOUSEMOVE, WM_SHOWWINDOW,
     cursor_pos, track_mouse_leave, adjust_window_size, center_window, create_ui_font, create_window, def_window_proc,
     destroy_window, dpi_for_window, enable_window, get_window_text, invalidate, is_window, kill_timer,
-    measure_text_width, move_window, open_shell_target, pick_excluded_programs, redraw_window_all,
+    measure_text_height, measure_text_width, move_window, open_shell_target, pick_excluded_programs, redraw_window_all,
     register_window_class, scale, send_msg, set_button_shield, set_font, set_foreground, set_timer,
     set_list_item_texts, set_user_data, set_window_icon, set_window_text, show_window, to_wide,
     user_data,
@@ -2734,14 +2734,24 @@ impl SettingsState {
         let status_x = margin + reset_w + scale(14, dpi) + icon_shift;
         let status_w = (close_x - scale(10, dpi) - status_x).max(scale(80, dpi));
 
-        move_window(self.reset_btn, margin, bot_y, reset_w, bot_h);
-        move_window(
-            self.bottom_status_lbl,
-            status_x,
-            bot_y + (bot_h - scale(20, dpi)) / 2 + scale(1, dpi),
+        // As tall as its text (an error may take two lines, e.g. in English), centered on the
+        // buttons: no taller than the space between the area of the pages and the bottom
+        let line_h = scale(20, dpi);
+        let text_h = measure_text_height(
+            self.hwnd,
+            nf,
+            &get_window_text(self.bottom_status_lbl),
             status_w,
-            scale(20, dpi),
         );
+        let status_h = text_h.clamp(line_h, scale(CLIENT_H - PANEL_BOTTOM - 8, dpi));
+        let status_y = if status_h > line_h {
+            bot_y + (bot_h - status_h) / 2
+        } else {
+            bot_y + (bot_h - line_h) / 2 + scale(1, dpi)
+        };
+
+        move_window(self.reset_btn, margin, bot_y, reset_w, bot_h);
+        move_window(self.bottom_status_lbl, status_x, status_y, status_w, status_h);
         move_window(self.close_btn, close_x, bot_y, close_w, bot_h);
 
         self.layout_notes();
