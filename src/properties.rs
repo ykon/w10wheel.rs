@@ -819,9 +819,16 @@ struct ListState {
 }
 
 impl ListState {
-    /// Its changes are not stored yet (or could not be)
+    /// Its changes are not stored yet (or could not be), or it is to be written again (rewrite:
+    /// reset_to_defaults, whose store failed)
     fn unstored(&self) -> bool {
-        self.list != self.stored
+        self.rewrite || self.list != self.stored
+    }
+
+    /// Its defaults, as stored (no file to read: the folder of the settings unknown)
+    fn defaults(kind: ListKind) -> Self {
+        let list = kind.defaults().clone();
+        Self { stored: list.clone(), list, ..Default::default() }
     }
 }
 
@@ -868,9 +875,9 @@ impl ConfigStore {
             selected: DEFAULT_PROFILE.to_owned(),
             config,
             custom_table: CustomTableState::NotWritten,
-            lists: Default::default(),
             system_lang,
             properties_file: FileState::unreadable(error),
+            lists: ListKind::ALL.map(ListState::defaults),
             stored_map,
         }
     }
@@ -1092,7 +1099,7 @@ impl ConfigStore {
         let not_found = missing.then(|| not_found_error(self.lang(), &self.selected));
         let path = list_path(dir, kind, &self.selected);
         let state = &mut self.lists[kind.index()];
-        if !state.rewrite && !state.unstored() {
+        if !state.unstored() {
             state.file.store_error = None;
             return Ok(());
         }
@@ -1787,6 +1794,25 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_reset_whose_list_cannot_be_deleted_is_left_unsaved_and_told() -> io::Result<()> {
+        let dir = TestDir::new()?;
+        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        store.load_startup(None);
+        // Made since it was read (its defaults, no file): a directory, not deleted
+        fs::create_dir(list_path(&dir.0, ListKind::HScroll, DEFAULT_PROFILE))?;
+        assert!(store.reset_to_defaults().is_err());
+        assert!(store.list(ListKind::HScroll).same_entries(ListKind::HScroll.defaults()));
+        assert!(store.has_unsaved_changes());
+        assert_eq!(store.store_status(), Some(StoreStatus::ListSaveFailed(ListKind::HScroll)));
+        assert_eq!(store.unsaved_reason(), store.list_store_error(ListKind::HScroll));
+        // Deleted at the next store
+        fs::remove_dir(list_path(&dir.0, ListKind::HScroll, DEFAULT_PROFILE))?;
+        store.store()?;
+        assert!(!store.has_unsaved_changes());
+        Ok(())
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetFileAttributesW(file_name: *const u16, attributes: u32) -> i32;
@@ -2230,6 +2256,11 @@ mod tests {
         store.config_mut().reverse_scroll = true;
         store.store()?;
         assert_eq!(store.unsaved_reason(), Some("no folder"));
+        // The lists are their defaults (Explorer for H-Scroll Compatibility), nothing left
+        for kind in ListKind::ALL {
+            assert!(store.list(kind).same_entries(kind.defaults()));
+        }
+        assert!(!store.lists.iter().any(ListState::unstored));
         Ok(())
     }
 

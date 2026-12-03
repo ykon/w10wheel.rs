@@ -36,7 +36,7 @@ use crate::ui_win32::{
     FontHandle, Handle, LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETSELCOUNT, LB_GETSELITEMS,
     LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL,
     LB_SETHORIZONTALEXTENT, LB_SETITEMHEIGHT, LB_SETSEL, LBN_SELCHANGE, LBS_EXTENDEDSEL,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT, SS_NOTIFY,
     TooltipManager, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
     UDS_SETBUDDYINT, UiFontKind, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_GROUP, WS_HSCROLL, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WM_CLOSE,
@@ -353,7 +353,8 @@ struct ControlMeta {
     ly: i32,
     lw: i32,
     lh: i32,
-    bold: bool,
+    /// In the font of the headings
+    heading: bool,
     theme_kind: ControlTheme,
     text: Option<TextBinding>,
     tip: Option<(&'static str, Option<&'static str>)>,
@@ -426,7 +427,8 @@ struct SettingsState {
     dpi: u32,
     palette: ThemePalette,
     normal_font: Option<FontHandle>,
-    bold_font: Option<FontHandle>,
+    /// The headings of the pages: larger and bold (as the .NET and Java versions: 1.3 times)
+    heading_font: Option<FontHandle>,
     _icon_sm: Option<IconHandle>,
     _icon_lg: Option<IconHandle>,
     tips: TooltipManager,
@@ -599,7 +601,7 @@ impl SettingsWindow {
             dpi,
             palette: ThemePalette::new(dark),
             normal_font: create_ui_font(dpi, UiFontKind::Normal),
-            bold_font: create_ui_font(dpi, UiFontKind::Bold),
+            heading_font: create_ui_font(dpi, UiFontKind::Heading),
             _icon_sm: icon_sm,
             _icon_lg: icon_lg,
             tips: TooltipManager::new(hwnd, dpi, dark),
@@ -979,11 +981,18 @@ impl SettingsState {
         lw: i32,
         lh: i32,
         id: u16,
-        bold: bool,
+        heading: bool,
         theme_kind: ControlTheme,
         text: Option<TextBinding>,
         tip: Option<(&'static str, Option<&'static str>)>,
     ) -> Handle {
+        // A label with a tooltip gets the mouse (SS_NOTIFY): else it is transparent to it
+        // (HTTRANSPARENT), and the tooltip never shows
+        let style = if class == "STATIC" && tip.is_some() {
+            style | SS_NOTIFY
+        } else {
+            style
+        };
         let initial_style = if page != PAGE_ALL && page != 0 {
             style & !WS_VISIBLE
         } else {
@@ -1008,8 +1017,8 @@ impl SettingsState {
             id as usize,
             null_mut(),
         );
-        let font = if bold {
-            self.bold_font.as_ref()
+        let font = if heading {
+            self.heading_font.as_ref()
         } else {
             self.normal_font.as_ref()
         };
@@ -1024,7 +1033,7 @@ impl SettingsState {
             ly,
             lw,
             lh,
-            bold,
+            heading,
             theme_kind,
             text,
             tip,
@@ -1995,7 +2004,7 @@ impl SettingsState {
     fn on_dpi_changed(&mut self, new_dpi: u32, suggested: &Rect) {
         self.dpi = new_dpi;
         self.normal_font = create_ui_font(new_dpi, UiFontKind::Normal);
-        self.bold_font = create_ui_font(new_dpi, UiFontKind::Bold);
+        self.heading_font = create_ui_font(new_dpi, UiFontKind::Heading);
         self._icon_sm = create_app_icon(system_icon_size(new_dpi, true));
         self._icon_lg = create_app_icon(system_icon_size(new_dpi, false));
         if let Some(i) = &self._icon_sm {
@@ -2013,9 +2022,9 @@ impl SettingsState {
             suggested.bottom - suggested.top,
         );
         let nf = self.normal_font.as_ref().map_or(null_mut(), |f| f.raw());
-        let bf = self.bold_font.as_ref().map_or(nf, |f| f.raw());
+        let hf = self.heading_font.as_ref().map_or(nf, |f| f.raw());
         for meta in &self.controls {
-            set_font(meta.hwnd, if meta.bold { bf } else { nf });
+            set_font(meta.hwnd, if meta.heading { hf } else { nf });
             move_window(
                 meta.hwnd,
                 scale(meta.lx, new_dpi),
@@ -2741,7 +2750,7 @@ impl SettingsState {
     /// The x of the column of the values (the combo boxes and the boxes of the numbers) of each
     /// page, at 96 DPI: after the widest label or check box before a value on the page, as a
     /// column of a table (the .NET and Java versions), so that the values start at the same x
-    fn value_columns(&self) -> [i32; 7] {
+    fn value_columns(&self) -> [i32; PAGE_TITLES.len()] {
         let nf = self.normal_font.as_ref().map_or(null_mut(), |f| f.raw());
         let dpi = self.dpi as i32;
         let logical = |hwnd: Handle| {
@@ -2750,7 +2759,7 @@ impl SettingsState {
         };
         // The box, its gap and the text of a check box (as drawn by the theme / the custom draw)
         const CHECK_EXTRA: i32 = 24;
-        let mut widths = [0i32; 7];
+        let mut widths = [0i32; PAGE_TITLES.len()];
         let mut widen = |page: u8, w: i32| {
             let slot = &mut widths[page as usize];
             *slot = (*slot).max(w);
@@ -2766,7 +2775,7 @@ impl SettingsState {
     }
 
     /// The labels, the check boxes and the boxes of the numbers in the columns of their pages
-    fn layout_value_columns(&mut self, cols: &[i32; 7]) {
+    fn layout_value_columns(&mut self, cols: &[i32; PAGE_TITLES.len()]) {
         let dpi = self.dpi;
         // The check boxes before a combo box: up to the column (their tooltips cover their texts)
         for chk in [self.mouse_chk, self.kb_chk] {
