@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::ffi::c_void;
 use std::mem::size_of;
 use std::process::ExitCode;
 use std::ptr::null_mut;
@@ -40,6 +39,21 @@ use crate::ui_win32::{
     init_ui_process, is_modal_active, is_window, kill_timer, modals_ending, register_window_class,
     run_main_message_loop, set_timer, set_user_data, user_data,
 };
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::System::Power::{
+    HPOWERNOTIFY, RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows_sys::Win32::UI::Shell::{
+    NOTIFYICON_VERSION_4, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, CheckMenuItem, DEVICE_NOTIFY_WINDOW_HANDLE, IDC_ARROW, IDI_APPLICATION, LoadIconW,
+    MF_BYCOMMAND, MF_CHECKED, SetMenuDefaultItem, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+};
 
 // Retries an exit received while a nested message loop ran (see shutdown_host)
 const EXIT_RETRY_TIMER: usize = 3;
@@ -55,22 +69,17 @@ const SESSION_NOTIFICATION_RETRY_TIMER: usize = 5;
 const SESSION_NOTIFICATION_RETRY_MS: u32 = 10_000;
 const SESSION_NOTIFICATION_RETRIES: u32 = 3;
 
-const WM_POWERBROADCAST: u32 = 0x0218;
-const PBT_APMSUSPEND: usize = 0x0004;
-const PBT_APMRESUMESUSPEND: usize = 0x0007;
-const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
-const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
-const WTS_SESSION_LOCK: usize = 0x7;
-const WTS_SESSION_UNLOCK: usize = 0x8;
-const NOTIFY_FOR_THIS_SESSION: u32 = 0;
-const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0;
+const PBT_APMSUSPEND: usize = WindowsAndMessaging::PBT_APMSUSPEND as usize;
+const PBT_APMRESUMESUSPEND: usize = WindowsAndMessaging::PBT_APMRESUMESUSPEND as usize;
+const PBT_APMRESUMEAUTOMATIC: usize = WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC as usize;
+const WTS_SESSION_LOCK: usize = WindowsAndMessaging::WTS_SESSION_LOCK as usize;
+const WTS_SESSION_UNLOCK: usize = WindowsAndMessaging::WTS_SESSION_UNLOCK as usize;
 
 const TRAY_CLASS: &str = "W10WheelTrayHost";
 const ICON_ID: u32 = 1;
-const NOTIFYICON_VERSION_4: u32 = 4;
 
-const WM_LBUTTONDBLCLK: u16 = 0x0203;
-const WM_CONTEXTMENU: u16 = 0x007B;
+const WM_LBUTTONDBLCLK: u16 = WindowsAndMessaging::WM_LBUTTONDBLCLK as u16;
+const WM_CONTEXTMENU: u16 = WindowsAndMessaging::WM_CONTEXTMENU as u16;
 const TRAY_KEY_ACTIVATE: u16 = 0x0401; // NIN_KEYSELECT
 
 const OPEN_SETTINGS: u16 = 100;
@@ -79,43 +88,7 @@ const ABOUT: u16 = 102;
 const EXIT: u16 = 103;
 const OPEN_REMAP_SETTINGS: u16 = 104;
 
-const MF_BYCOMMAND: u32 = 0x0000_0000;
-const MF_CHECKED: u32 = 0x0000_0008;
-const IDI_APPLICATION: usize = 32512;
-
 const ADMIN_RESTART_LOCK_WAIT: Duration = Duration::from_secs(30);
-
-#[repr(C)]
-struct NotifyIconIdentifier {
-    size: u32,
-    window: *mut c_void,
-    id: u32,
-    guid: w::GUID,
-}
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn Shell_NotifyIconGetRect(
-        identifier: *const NotifyIconIdentifier,
-        location: *mut w::RECT,
-    ) -> i32;
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetActiveWindow() -> Handle;
-    fn SetMenuDefaultItem(hmenu: *mut c_void, item: u32, by_pos: u32) -> i32;
-    fn CheckMenuItem(hmenu: *mut c_void, id_check_item: u32, check: u32) -> u32;
-    fn LoadIconW(hinstance: Handle, name: usize) -> Handle;
-    fn RegisterSuspendResumeNotification(recipient: Handle, flags: u32) -> Handle;
-    fn UnregisterSuspendResumeNotification(handle: Handle) -> i32;
-}
-
-#[link(name = "wtsapi32")]
-unsafe extern "system" {
-    fn WTSRegisterSessionNotification(hwnd: Handle, flags: u32) -> i32;
-    fn WTSUnRegisterSessionNotification(hwnd: Handle) -> i32;
-}
 
 struct TrayHostState {
     shared: Rc<RefCell<AppShared>>,
@@ -134,7 +107,7 @@ struct TrayHostState {
     reinstall_hooks_step: usize,
     // The registrations for a resume and an unlock (see register_resume_notifications), undone
     // once (cleanup_tray_resources runs at the exit and again at WM_DESTROY)
-    suspend_resume_notification: Option<Handle>,
+    suspend_resume_notification: Option<HPOWERNOTIFY>,
     session_notification: bool,
     session_notification_retries: u32,
     // A resume was notified since the suspend (see resume_resets_input)
@@ -308,7 +281,7 @@ fn run(options: LaunchOptions) -> ExitCode {
     let raw_class_icon = tray_class_icon
         .as_ref()
         .map_or(null_mut(), |icon| icon.raw());
-    let _ = register_window_class(TRAY_CLASS, tray_wnd_proc, 32512, raw_class_icon);
+    let _ = register_window_class(TRAY_CLASS, tray_wnd_proc, IDC_ARROW, raw_class_icon);
 
     let taskbar_created_msg = w::RegisterWindowMessage("TaskbarCreated").unwrap_or(0);
     let tray_host = create_window(
@@ -787,7 +760,7 @@ fn set_paused(hwnd: Handle, state: &mut TrayHostState, paused: bool) {
 /// (WM_WTSSESSION_CHANGE). If one cannot be registered, the other still works.
 fn register_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
     let notification = unsafe { RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE) };
-    state.suspend_resume_notification = (!notification.is_null()).then_some(notification);
+    state.suspend_resume_notification = (notification != 0).then_some(notification);
     register_session_notification(hwnd, state);
 }
 
@@ -948,13 +921,13 @@ fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> w::AnyResult<()> {
 }
 
 fn tray_anchor(hwnd: &w::HWND) -> w::SysResult<w::POINT> {
-    let identifier = NotifyIconIdentifier {
-        size: size_of::<NotifyIconIdentifier>() as u32,
-        window: hwnd.ptr(),
-        id: ICON_ID,
-        guid: w::GUID::default(),
+    let identifier = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd.ptr(),
+        uID: ICON_ID,
+        ..Default::default()
     };
-    let mut bounds = w::RECT::default();
+    let mut bounds = RECT::default();
     if unsafe { Shell_NotifyIconGetRect(&identifier, &mut bounds) } == 0 {
         Ok(w::POINT::with(bounds.right, bounds.top))
     } else {

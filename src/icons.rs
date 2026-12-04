@@ -3,39 +3,26 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::UI::Shell::{
+    SHDefExtractIconW, SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO, SIID_ERROR,
+    SIID_INFO, SIID_SHIELD, SIID_WARNING,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, LR_DEFAULTCOLOR, SM_CXICON,
+    SM_CXSMICON,
+};
 
 type Handle = *mut c_void;
+/// What GetProcAddress gives (FARPROC), cast to the type of the function it is
+type FarProc = unsafe extern "system" fn() -> isize;
 type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
 
-const SM_CXICON: i32 = 11;
-const SM_CXSMICON: i32 = 49;
-const LR_DEFAULTCOLOR: u32 = 0x0000_0000;
 const ICON_VERSION_3: u32 = 0x0003_0000;
 
 const APP_ICON_ICO: &[u8] = include_bytes!("../assets/AppIcon.ico");
 const TRAY_RUN_ICO: &[u8] = include_bytes!("../assets/TrayIcon-Run.ico");
 const TRAY_STOP_ICO: &[u8] = include_bytes!("../assets/TrayIcon-Stop.ico");
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn GetProcAddress(module: Handle, proc_name: *const u8) -> *const c_void;
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn CreateIconFromResourceEx(
-        res_bits: *const u8,
-        res_size: u32,
-        is_icon: i32,
-        version: u32,
-        cx_desired: i32,
-        cy_desired: i32,
-        flags: u32,
-    ) -> Handle;
-    fn DestroyIcon(icon: Handle) -> i32;
-    fn GetSystemMetrics(index: i32) -> i32;
-}
 
 pub(crate) struct IconHandle(Handle);
 
@@ -72,8 +59,7 @@ pub(crate) fn system_icon_size(dpi: u32, small: bool) -> i32 {
             return None;
         }
         let proc = GetProcAddress(module, c"GetSystemMetricsForDpi".as_ptr().cast());
-        (!proc.is_null())
-            .then(|| std::mem::transmute::<*const c_void, GetSystemMetricsForDpiFn>(proc))
+        proc.map(|proc| std::mem::transmute::<FarProc, GetSystemMetricsForDpiFn>(proc))
     });
     let index = if small { SM_CXSMICON } else { SM_CXICON };
     if let Some(get_for_dpi) = f {
@@ -98,46 +84,20 @@ pub(crate) fn create_tray_icon(size: i32, paused: bool) -> Option<IconHandle> {
 /// The stock icons of the shell (as `SystemIcons.GetStockIcon` of the .NET version): drawn in the
 /// style of the running Windows (the flat ones of Windows 11), unlike `LoadIcon(IDI_*)`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub(crate) enum StockIcon {
-    Shield = 77,
-    Warning = 78,
-    Info = 79,
-    Error = 80,
-}
-
-#[repr(C)]
-struct ShStockIconInfo {
-    cb_size: u32,
-    h_icon: Handle,
-    i_sys_image_index: i32,
-    i_icon: i32,
-    sz_path: [u16; 260],
-}
-
-const SHGSI_ICONLOCATION: u32 = 0;
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn SHGetStockIconInfo(siid: i32, flags: u32, psii: *mut ShStockIconInfo) -> i32;
-    fn SHDefExtractIconW(
-        icon_file: *const u16,
-        index: i32,
-        flags: u32,
-        large: *mut Handle,
-        small: *mut Handle,
-        icon_size: u32,
-    ) -> i32;
+    Shield = SIID_SHIELD,
+    Warning = SIID_WARNING,
+    Info = SIID_INFO,
+    Error = SIID_ERROR,
 }
 
 /// A stock icon made at `size` pixels (not scaled from another size)
 pub(crate) fn create_stock_icon(icon: StockIcon, size: i32) -> Option<IconHandle> {
     let size = size.clamp(8, 256);
-    let mut info = ShStockIconInfo {
-        cb_size: size_of::<ShStockIconInfo>() as u32,
-        h_icon: null_mut(),
-        i_sys_image_index: 0,
-        i_icon: 0,
-        sz_path: [0; 260],
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
     };
     if unsafe { SHGetStockIconInfo(icon as i32, SHGSI_ICONLOCATION, &mut info) } != 0 {
         return None;
@@ -145,8 +105,8 @@ pub(crate) fn create_stock_icon(icon: StockIcon, size: i32) -> Option<IconHandle
     let mut large: Handle = null_mut();
     let hr = unsafe {
         SHDefExtractIconW(
-            info.sz_path.as_ptr(),
-            info.i_icon,
+            info.szPath.as_ptr(),
+            info.iIcon,
             0,
             &mut large,
             null_mut(),

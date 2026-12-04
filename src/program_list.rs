@@ -5,13 +5,11 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::properties::{TextEncoding, TextFile};
+use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
+use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
+use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
 const STACK_PATH_LEN: usize = 512;
-
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn RtlUpcaseUnicodeChar(source_character: u16) -> u16;
-}
 
 fn ntfs_upcase_unit(unit: u16) -> u16 {
     let normalized = if unit == b'/' as u16 {
@@ -36,16 +34,6 @@ pub fn ntfs_upcase_utf16(path: &str) -> Box<[u16]> {
         out.push(ntfs_upcase_unit(unit));
     }
     out.into_boxed_slice()
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetFullPathNameW(
-        file_name: *const u16,
-        buffer_length: u32,
-        buffer: *mut u16,
-        file_part: *mut *mut u16,
-    ) -> u32;
 }
 
 /// As .NET Path.IsPathFullyQualified: a UNC or device path (`\\`), or a drive with its root
@@ -335,11 +323,6 @@ impl ListKind {
             }),
         }
     }
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetSystemWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
 }
 
 /// The folder of Windows (e.g. C:\Windows), None if it cannot be read

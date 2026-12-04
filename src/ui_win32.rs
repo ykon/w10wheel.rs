@@ -4,197 +4,115 @@ use std::mem::{MaybeUninit, size_of};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, POINT, RECT, RPC_E_CHANGED_MODE};
+use windows_sys::Win32::Graphics::Gdi::{
+    self, BeginPaint, CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject,
+    DrawTextW, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, EndPaint, GetDC,
+    GetMonitorInfoW, InvalidateRect, LOGFONTW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    ReleaseDC, SelectObject,
+};
+use windows_sys::Win32::System::Com::{
+    self, CLSCTX_INPROC_SERVER, CoCreateInstance, CoInitializeEx, CoUninitialize, STGM_READ,
+};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::WindowsProgramming::MulDiv;
+use windows_sys::Win32::UI::Controls::{
+    self, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, TTF_ABSOLUTE, TTF_IDISHWND, TTF_SUBCLASS, TTF_TRACK, TTM_ACTIVATE,
+    TTM_ADDTOOLW, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION,
+    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+};
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NODEREFERENCELINKS,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, IsWindowEnabled, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    EndMenu, EnumThreadWindows, GetClassNameW, GetCursorPos, GetMessageW, GetScrollPos,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOP, IDC_HAND,
+    IDCANCEL, IDOK, IsDialogMessageW, IsWindow, IsWindowVisible, KillTimer, LB_DELETESTRING,
+    LB_GETANCHORINDEX, LB_GETTOPINDEX, LB_INSERTSTRING, LB_SETTOPINDEX, LoadCursorW, MSG,
+    NONCLIENTMETRICSW, PostMessageW, PostThreadMessageW, RegisterClassExW, SB_HORZ, SendMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SPI_GETNONCLIENTMETRICS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SystemParametersInfoW, TranslateMessage, WM_HSCROLL, WM_NULL, WM_QUIT,
+    WM_SETREDRAW, WNDCLASSEXW,
+};
+use windows_sys::core::{GUID, PCWSTR};
+pub(crate) use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
+pub(crate) use windows_sys::Win32::System::SystemServices::{
+    SS_ICON, SS_LEFT, SS_NOTIFY, SS_REALSIZECONTROL,
+};
+pub(crate) use windows_sys::Win32::UI::Controls::{
+    BCM_SETSHIELD, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
+    UDS_SETBUDDYINT, WM_MOUSELEAVE,
+};
+pub(crate) use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BM_GETCHECK, BM_SETCHECK, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
+    CB_SETDROPPEDWIDTH, CB_SETITEMHEIGHT, CW_USEDEFAULT, GWLP_USERDATA, LB_ADDSTRING,
+    LB_GETCARETINDEX, LB_GETCOUNT, LB_GETCURSEL, LB_GETSEL, LB_GETSELCOUNT, LB_GETSELITEMS,
+    LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL, LB_SETHORIZONTALEXTENT,
+    LB_SETITEMHEIGHT, LB_SETSEL, STM_SETICON, SW_SHOW, SW_SHOWNORMAL, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ENDSESSION, WM_ERASEBKGND, WM_MEASUREITEM,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_NOTIFY, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SHOWWINDOW,
+    WM_TIMER, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_DISABLED, WS_EX_CONTROLPARENT,
+    WS_EX_TOPMOST, WS_GROUP, WS_HSCROLL, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
+};
 
 pub(crate) type Handle = *mut c_void;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
+/// What GetProcAddress gives (FARPROC), cast to the type of the function it is
+type FarProc = unsafe extern "system" fn() -> isize;
 type SetProcessDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> i32;
 type GetDpiForWindowFn = unsafe extern "system" fn(Handle) -> u32;
 type AdjustWindowRectExForDpiFn =
-    unsafe extern "system" fn(*mut Rect, u32, i32, u32, u32) -> i32;
+    unsafe extern "system" fn(*mut RECT, u32, i32, u32, u32) -> i32;
 
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
-const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
-const ICC_WIN95_CLASSES: u32 = 0x0000_00FF;
-const ICC_STANDARD_CLASSES: u32 = 0x0000_4000;
-const ICC_UPDOWN_CLASS: u32 = 0x0000_0010;
-const SPI_GETNONCLIENTMETRICS: u32 = 0x0029;
-const FW_NORMAL: i32 = 400;
-const FW_BOLD: i32 = 700;
-const DEFAULT_CHARSET: u8 = 1;
-const CLEARTYPE_QUALITY: u8 = 5;
+const FW_NORMAL: i32 = Gdi::FW_NORMAL as i32;
+const FW_BOLD: i32 = Gdi::FW_BOLD as i32;
 
-pub(crate) const WM_CREATE: u32 = 0x0001;
-pub(crate) const WM_DESTROY: u32 = 0x0002;
-pub(crate) const WM_CLOSE: u32 = 0x0010;
-pub(crate) const WM_ERASEBKGND: u32 = 0x0014;
-pub(crate) const WM_ENDSESSION: u32 = 0x0016;
-pub(crate) const WM_SETCURSOR: u32 = 0x0020;
-pub(crate) const WM_DRAWITEM: u32 = 0x002B;
-pub(crate) const WM_MEASUREITEM: u32 = 0x002C;
-pub(crate) const WM_SETFONT: u32 = 0x0030;
-pub(crate) const WM_NOTIFY: u32 = 0x004E;
-pub(crate) const WM_SETICON: u32 = 0x0080;
-pub(crate) const WM_NCDESTROY: u32 = 0x0082;
-pub(crate) const WM_COMMAND: u32 = 0x0111;
-pub(crate) const WM_TIMER: u32 = 0x0113;
-pub(crate) const WM_CTLCOLOREDIT: u32 = 0x0133;
-pub(crate) const WM_CTLCOLORLISTBOX: u32 = 0x0134;
-pub(crate) const WM_CTLCOLORBTN: u32 = 0x0135;
-pub(crate) const WM_CTLCOLORSTATIC: u32 = 0x0138;
-pub(crate) const WM_DPICHANGED: u32 = 0x02E0;
-
-pub(crate) const WM_USER: u32 = 0x0400;
-const TTM_ACTIVATE: u32 = WM_USER + 1;
-const TTM_SETDELAYTIME: u32 = WM_USER + 3;
-const TTM_ADDTOOLW: u32 = WM_USER + 50;
-const TTM_UPDATETIPTEXTW: u32 = WM_USER + 57;
-const TTM_SETMAXTIPWIDTH: u32 = WM_USER + 24;
-const TTM_TRACKACTIVATE: u32 = WM_USER + 17;
-const TTM_TRACKPOSITION: u32 = WM_USER + 18;
-const TTDT_AUTOPOP: usize = 2;
-const TTF_IDISHWND: u32 = 0x0001;
-const TTF_SUBCLASS: u32 = 0x0010;
-const TTF_TRACK: u32 = 0x0020;
-const TTF_ABSOLUTE: u32 = 0x0080;
-const TME_LEAVE: u32 = 0x0000_0002;
-pub(crate) const WM_MOUSEMOVE: u32 = 0x0200;
-pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
-pub(crate) const WM_ACTIVATE: u32 = 0x0006;
-pub(crate) const WM_SHOWWINDOW: u32 = 0x0018;
+const TTDT_AUTOPOP: usize = Controls::TTDT_AUTOPOP as usize;
 /// How long a tooltip stays (as the .NET version: AutoPopDelay 20 s) and the delay before one shows
 /// (InitialDelay 0.5 s)
 pub(crate) const TIP_AUTOPOP_MS: u32 = 20_000;
 pub(crate) const TIP_INITIAL_DELAY_MS: u32 = 500;
 
-#[repr(C)]
-struct TrackMouseEventInfo {
-    cb_size: u32,
-    flags: u32,
-    hwnd_track: Handle,
-    hover_time: u32,
-}
-const TTS_ALWAYSTIP: u32 = 0x01;
-const TTS_NOPREFIX: u32 = 0x02;
+pub(crate) const BS_PUSHBUTTON: u32 = WindowsAndMessaging::BS_PUSHBUTTON as u32;
+pub(crate) const BS_DEFPUSHBUTTON: u32 = WindowsAndMessaging::BS_DEFPUSHBUTTON as u32;
+pub(crate) const BS_AUTOCHECKBOX: u32 = WindowsAndMessaging::BS_AUTOCHECKBOX as u32;
+pub(crate) const BS_AUTORADIOBUTTON: u32 = WindowsAndMessaging::BS_AUTORADIOBUTTON as u32;
+pub(crate) const ES_AUTOHSCROLL: u32 = WindowsAndMessaging::ES_AUTOHSCROLL as u32;
+pub(crate) const ES_NUMBER: u32 = WindowsAndMessaging::ES_NUMBER as u32;
+pub(crate) const CBS_DROPDOWNLIST: u32 = WindowsAndMessaging::CBS_DROPDOWNLIST as u32;
+pub(crate) const CBS_OWNERDRAWFIXED: u32 = WindowsAndMessaging::CBS_OWNERDRAWFIXED as u32;
+pub(crate) const CBS_HASSTRINGS: u32 = WindowsAndMessaging::CBS_HASSTRINGS as u32;
+pub(crate) const LBS_NOTIFY: u32 = WindowsAndMessaging::LBS_NOTIFY as u32;
+pub(crate) const LBS_OWNERDRAWFIXED: u32 = WindowsAndMessaging::LBS_OWNERDRAWFIXED as u32;
+pub(crate) const LBS_HASSTRINGS: u32 = WindowsAndMessaging::LBS_HASSTRINGS as u32;
+pub(crate) const LBS_NOINTEGRALHEIGHT: u32 = WindowsAndMessaging::LBS_NOINTEGRALHEIGHT as u32;
+pub(crate) const LBS_EXTENDEDSEL: u32 = WindowsAndMessaging::LBS_EXTENDEDSEL as u32;
 
-pub(crate) const CW_USEDEFAULT: i32 = i32::MIN;
-pub(crate) const WS_OVERLAPPED: u32 = 0x0000_0000;
-pub(crate) const WS_POPUP: u32 = 0x8000_0000;
-pub(crate) const WS_CHILD: u32 = 0x4000_0000;
-pub(crate) const WS_VISIBLE: u32 = 0x1000_0000;
-pub(crate) const WS_DISABLED: u32 = 0x0800_0000;
-pub(crate) const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-pub(crate) const WS_CAPTION: u32 = 0x00C0_0000;
-pub(crate) const WS_BORDER: u32 = 0x0080_0000;
-pub(crate) const WS_VSCROLL: u32 = 0x0020_0000;
-pub(crate) const WS_HSCROLL: u32 = 0x0010_0000;
-pub(crate) const WS_SYSMENU: u32 = 0x0008_0000;
-pub(crate) const WS_TABSTOP: u32 = 0x0001_0000;
-pub(crate) const WS_GROUP: u32 = 0x0002_0000;
-pub(crate) const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
-pub(crate) const WS_EX_TOPMOST: u32 = 0x0000_0008;
+pub(crate) const BN_CLICKED: u16 = WindowsAndMessaging::BN_CLICKED as u16;
+pub(crate) const CBN_SELCHANGE: u16 = WindowsAndMessaging::CBN_SELCHANGE as u16;
+pub(crate) const LBN_SELCHANGE: u16 = WindowsAndMessaging::LBN_SELCHANGE as u16;
+pub(crate) const EN_KILLFOCUS: u16 = WindowsAndMessaging::EN_KILLFOCUS as u16;
+pub(crate) const EN_CHANGE: u16 = WindowsAndMessaging::EN_CHANGE as u16;
 
-pub(crate) const BS_PUSHBUTTON: u32 = 0x0000;
-pub(crate) const BS_DEFPUSHBUTTON: u32 = 0x0001;
-pub(crate) const BS_AUTOCHECKBOX: u32 = 0x0003;
-pub(crate) const BS_AUTORADIOBUTTON: u32 = 0x0009;
-pub(crate) const SS_LEFT: u32 = 0x0000;
-pub(crate) const SS_ICON: u32 = 0x0003;
-pub(crate) const SS_REALSIZECONTROL: u32 = 0x0040;
-pub(crate) const SS_NOTIFY: u32 = 0x0100;
-pub(crate) const ES_AUTOHSCROLL: u32 = 0x0080;
-pub(crate) const ES_NUMBER: u32 = 0x2000;
-pub(crate) const CBS_DROPDOWNLIST: u32 = 0x0003;
-pub(crate) const CBS_OWNERDRAWFIXED: u32 = 0x0010;
-pub(crate) const CBS_HASSTRINGS: u32 = 0x0200;
-pub(crate) const LBS_NOTIFY: u32 = 0x0001;
-pub(crate) const LBS_OWNERDRAWFIXED: u32 = 0x0010;
-pub(crate) const LBS_HASSTRINGS: u32 = 0x0040;
-pub(crate) const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
-pub(crate) const LBS_EXTENDEDSEL: u32 = 0x0800;
+pub(crate) const BST_UNCHECKED: usize = Controls::BST_UNCHECKED as usize;
+pub(crate) const BST_CHECKED: usize = Controls::BST_CHECKED as usize;
+const SB_THUMBPOSITION: usize = WindowsAndMessaging::SB_THUMBPOSITION as usize;
 
-pub(crate) const UDS_SETBUDDYINT: u32 = 0x0002;
-pub(crate) const UDS_ARROWKEYS: u32 = 0x0020;
-pub(crate) const UDS_NOTHOUSANDS: u32 = 0x0080;
-
-pub(crate) const BN_CLICKED: u16 = 0;
-pub(crate) const CBN_SELCHANGE: u16 = 1;
-pub(crate) const LBN_SELCHANGE: u16 = 1;
-pub(crate) const EN_KILLFOCUS: u16 = 0x0200;
-pub(crate) const EN_CHANGE: u16 = 0x0300;
-
-pub(crate) const BM_GETCHECK: u32 = 0x00F0;
-pub(crate) const BM_SETCHECK: u32 = 0x00F1;
-pub(crate) const BST_UNCHECKED: usize = 0;
-pub(crate) const BST_CHECKED: usize = 1;
-pub(crate) const CB_ADDSTRING: u32 = 0x0143;
-pub(crate) const CB_GETCURSEL: u32 = 0x0147;
-pub(crate) const CB_RESETCONTENT: u32 = 0x014B;
-pub(crate) const CB_SETCURSEL: u32 = 0x014E;
-pub(crate) const CB_SETITEMHEIGHT: u32 = 0x0153;
-pub(crate) const CB_SETDROPPEDWIDTH: u32 = 0x0160;
-pub(crate) const LB_ADDSTRING: u32 = 0x0180;
-pub(crate) const LB_RESETCONTENT: u32 = 0x0184;
-pub(crate) const LB_GETCOUNT: u32 = 0x018B;
-pub(crate) const LB_GETSELCOUNT: u32 = 0x0190;
-pub(crate) const LB_GETSELITEMS: u32 = 0x0191;
-pub(crate) const LB_SETCURSEL: u32 = 0x0186;
-pub(crate) const LB_GETCURSEL: u32 = 0x0188;
-pub(crate) const LB_SETITEMHEIGHT: u32 = 0x01A0;
-pub(crate) const LB_SETSEL: u32 = 0x0185;
-pub(crate) const LB_GETSEL: u32 = 0x0187;
-pub(crate) const LB_SETHORIZONTALEXTENT: u32 = 0x0194;
-pub(crate) const LB_SETANCHORINDEX: u32 = 0x019C;
-pub(crate) const LB_SETCARETINDEX: u32 = 0x019E;
-pub(crate) const LB_GETCARETINDEX: u32 = 0x019F;
-const LB_INSERTSTRING: u32 = 0x0181;
-const LB_DELETESTRING: u32 = 0x0182;
-const LB_GETTOPINDEX: u32 = 0x018E;
-const LB_SETTOPINDEX: u32 = 0x0197;
-const LB_GETANCHORINDEX: u32 = 0x019D;
-const WM_SETREDRAW: u32 = 0x000B;
-const WM_HSCROLL: u32 = 0x0114;
-const SB_HORZ: i32 = 0;
-const SB_THUMBPOSITION: usize = 4;
-pub(crate) const STM_SETICON: u32 = 0x0170;
-pub(crate) const UDM_SETBUDDY: u32 = WM_USER + 105;
-pub(crate) const UDM_SETRANGE32: u32 = WM_USER + 111;
-pub(crate) const UDM_SETPOS32: u32 = WM_USER + 113;
-
-pub(crate) const BCM_SETSHIELD: u32 = 0x160C;
-pub(crate) const SW_SHOWNORMAL: i32 = 1;
-pub(crate) const SW_SHOW: i32 = 5;
-pub(crate) const GWLP_USERDATA: i32 = -21;
-pub(crate) const MONITOR_DEFAULTTONEAREST: u32 = 2;
-const SWP_NOSIZE: u32 = 0x0001;
-const SWP_NOMOVE: u32 = 0x0002;
-const SWP_NOZORDER: u32 = 0x0004;
-const SWP_NOACTIVATE: u32 = 0x0010;
-const SWP_FRAMECHANGED: u32 = 0x0020;
-const RDW_INVALIDATE: u32 = 0x0001;
-const RDW_ERASE: u32 = 0x0004;
-const RDW_ALLCHILDREN: u32 = 0x0080;
-const RDW_UPDATENOW: u32 = 0x0100;
-const RDW_FRAME: u32 = 0x0400;
-const IDC_HAND: usize = 32649;
-const HWND_TOP: Handle = null_mut();
-const IDOK: i32 = 1;
-const IDCANCEL: i32 = 2;
-const DT_WORDBREAK: u32 = 0x0000_0010;
-const DT_SINGLELINE: u32 = 0x0000_0020;
-const DT_CALCRECT: u32 = 0x0000_0400;
-const DT_NOPREFIX: u32 = 0x0000_0800;
-
-const OFN_ALLOWMULTISELECT: u32 = 0x0000_0200;
-const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
-const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
-const OFN_EXPLORER: u32 = 0x0008_0000;
-const OFN_NODEREFERENCELINKS: u32 = 0x0010_0000;
-
-const COINIT_APARTMENTTHREADED: u32 = 0x2;
-const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
-const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
-const CLSCTX_INPROC_SERVER: u32 = 0x1;
-const STGM_READ: u32 = 0x0000_0000;
+const COINIT_APARTMENTTHREADED: u32 = Com::COINIT_APARTMENTTHREADED as u32;
+const COINIT_DISABLE_OLE1DDE: u32 = Com::COINIT_DISABLE_OLE1DDE as u32;
 
 #[derive(Clone, Copy)]
 pub(crate) enum UiFontKind {
@@ -205,226 +123,9 @@ pub(crate) enum UiFontKind {
     Heading,
 }
 
-#[repr(C)]
-struct InitCommonControlsEx {
-    size: u32,
-    icc: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Rect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Point {
-    pub x: i32,
-    pub y: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Msg {
-    hwnd: Handle,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    point: Point,
-}
-
-#[repr(C)]
-struct WndClassExW {
-    cb_size: u32,
-    style: u32,
-    wnd_proc: WndProc,
-    cls_extra: i32,
-    wnd_extra: i32,
-    instance: Handle,
-    icon: Handle,
-    cursor: Handle,
-    background: Handle,
-    menu_name: *const u16,
-    class_name: *const u16,
-    icon_sm: Handle,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct PaintStruct {
-    pub hdc: Handle,
-    pub f_erase: i32,
-    pub rc_paint: Rect,
-    pub f_restore: i32,
-    pub f_inc_update: i32,
-    pub rgb_reserved: [u8; 32],
-}
-
-impl Default for PaintStruct {
-    fn default() -> Self {
-        Self {
-            hdc: null_mut(),
-            f_erase: 0,
-            rc_paint: Rect::default(),
-            f_restore: 0,
-            f_inc_update: 0,
-            rgb_reserved: [0; 32],
-        }
-    }
-}
-
-#[repr(C)]
-struct MonitorInfo {
-    cb_size: u32,
-    rc_monitor: Rect,
-    rc_work: Rect,
-    dw_flags: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct LogFontW {
-    lf_height: i32,
-    lf_width: i32,
-    lf_escapement: i32,
-    lf_orientation: i32,
-    lf_weight: i32,
-    lf_italic: u8,
-    lf_underline: u8,
-    lf_strike_out: u8,
-    lf_char_set: u8,
-    lf_out_precision: u8,
-    lf_clip_precision: u8,
-    lf_quality: u8,
-    lf_pitch_and_family: u8,
-    lf_face_name: [u16; 32],
-}
-
-#[repr(C)]
-struct NonClientMetricsW {
-    cb_size: u32,
-    i_border_width: i32,
-    i_scroll_width: i32,
-    i_scroll_height: i32,
-    i_caption_width: i32,
-    i_caption_height: i32,
-    lf_caption_font: LogFontW,
-    i_sm_caption_width: i32,
-    i_sm_caption_height: i32,
-    lf_sm_caption_font: LogFontW,
-    i_menu_width: i32,
-    i_menu_height: i32,
-    lf_menu_font: LogFontW,
-    lf_status_font: LogFontW,
-    lf_message_font: LogFontW,
-    i_padded_border_width: i32,
-}
-
-#[repr(C)]
-struct ToolInfoW {
-    cb_size: u32,
-    u_flags: u32,
-    hwnd: Handle,
-    u_id: usize,
-    rect: Rect,
-    hinst: Handle,
-    lpsz_text: *mut u16,
-    lparam: isize,
-    lp_reserved: Handle,
-}
-
-#[repr(C)]
-struct OpenFileNameW {
-    l_struct_size: u32,
-    hwnd_owner: Handle,
-    h_instance: Handle,
-    lpstr_filter: *const u16,
-    lpstr_custom_filter: *mut u16,
-    n_max_cust_filter: u32,
-    n_filter_index: u32,
-    lpstr_file: *mut u16,
-    n_max_file: u32,
-    lpstr_file_title: *mut u16,
-    n_max_file_title: u32,
-    lpstr_initial_dir: *const u16,
-    lpstr_title: *const u16,
-    flags: u32,
-    n_file_offset: u16,
-    n_file_extension: u16,
-    lpstr_def_ext: *const u16,
-    l_cust_data: isize,
-    lpfn_hook: Handle,
-    lp_template_name: *const u16,
-    pv_reserved: Handle,
-    dw_reserved: u32,
-    flags_ex: u32,
-}
-
-#[repr(C)]
-struct Guid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-const CLSID_SHELL_LINK: Guid = Guid {
-    data1: 0x0002_1401,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-};
-
-const IID_ISHELL_LINK_W: Guid = Guid {
-    data1: 0x0002_14F9,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-};
-
-const IID_IPERSIST_FILE: Guid = Guid {
-    data1: 0x0000_010B,
-    data2: 0x0000,
-    data3: 0x0000,
-    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-};
-
-const _: () = {
-    assert!(size_of::<InitCommonControlsEx>() == 8);
-    assert!(size_of::<Msg>() == 48);
-    assert!(size_of::<WndClassExW>() == 80);
-    assert!(size_of::<PaintStruct>() == 72);
-    assert!(size_of::<MonitorInfo>() == 40);
-    assert!(size_of::<LogFontW>() == 92);
-    assert!(size_of::<NonClientMetricsW>() == 504);
-    assert!(size_of::<ToolInfoW>() == 72);
-    assert!(size_of::<OpenFileNameW>() == 152);
-};
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn GetProcAddress(module: Handle, proc_name: *const u8) -> *const c_void;
-    fn MulDiv(number: i32, numerator: i32, denominator: i32) -> i32;
-    fn GetCurrentThreadId() -> u32;
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn EndMenu() -> i32;
-    fn PostThreadMessageW(thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
-    fn EnumThreadWindows(
-        thread: u32,
-        callback: unsafe extern "system" fn(Handle, isize) -> i32,
-        lparam: isize,
-    ) -> i32;
-    fn GetClassNameW(hwnd: Handle, class_name: *mut u16, max_count: i32) -> i32;
-}
+const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x0002_1401_0000_0000_C000_0000_0000_0046);
+const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x0002_14F9_0000_0000_C000_0000_0000_0046);
+const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000_010B_0000_0000_C000_0000_0000_0046);
 
 /// The dialogs of Windows on this thread (class "#32770": the file dialog of the excluded
 /// programs) are canceled, as their Cancel button would
@@ -435,135 +136,9 @@ unsafe extern "system" fn cancel_system_dialog(hwnd: Handle, _: isize) -> i32 {
         && String::from_utf16_lossy(&buf[..len as usize]) == "#32770"
         && unsafe { IsWindowVisible(hwnd) } != 0
     {
-        unsafe { PostMessageW(hwnd, WM_COMMAND, 2 /* IDCANCEL */, 0) };
+        unsafe { PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0) };
     }
     1
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetScrollPos(hwnd: Handle, bar: i32) -> i32;
-    fn RegisterClassExW(wnd_class: *const WndClassExW) -> u16;
-    fn DefWindowProcW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
-    fn CreateWindowExW(
-        ex_style: u32,
-        class_name: *const u16,
-        window_name: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        parent: Handle,
-        menu: Handle,
-        instance: Handle,
-        param: Handle,
-    ) -> Handle;
-    fn DestroyWindow(hwnd: Handle) -> i32;
-    fn IsWindow(hwnd: Handle) -> i32;
-    fn IsWindowEnabled(hwnd: Handle) -> i32;
-    fn IsWindowVisible(hwnd: Handle) -> i32;
-    fn TrackMouseEvent(event_track: *mut TrackMouseEventInfo) -> i32;
-    fn EnableWindow(hwnd: Handle, enable: i32) -> i32;
-    fn ShowWindow(hwnd: Handle, cmd_show: i32) -> i32;
-    fn SetForegroundWindow(hwnd: Handle) -> i32;
-    fn SetFocus(hwnd: Handle) -> Handle;
-    fn SetTimer(hwnd: Handle, id: usize, elapse: u32, func: Handle) -> usize;
-    fn KillTimer(hwnd: Handle, id: usize) -> i32;
-    fn SendMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
-    fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
-    fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
-    fn GetWindowTextLengthW(hwnd: Handle) -> i32;
-    fn GetWindowTextW(hwnd: Handle, text: *mut u16, max_count: i32) -> i32;
-    fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn SetWindowPos(
-        hwnd: Handle,
-        insert_after: Handle,
-        x: i32,
-        y: i32,
-        cx: i32,
-        cy: i32,
-        flags: u32,
-    ) -> i32;
-    fn AdjustWindowRectEx(rect: *mut Rect, style: u32, menu: i32, ex_style: u32) -> i32;
-    fn BeginPaint(hwnd: Handle, lp_paint: *mut PaintStruct) -> Handle;
-    fn EndPaint(hwnd: Handle, lp_paint: *const PaintStruct) -> i32;
-    fn RedrawWindow(
-        hwnd: Handle,
-        lprc_update: *const Rect,
-        hrgn_update: Handle,
-        flags: u32,
-    ) -> i32;
-    fn InvalidateRect(hwnd: Handle, rect: *const Rect, erase: i32) -> i32;
-    fn SetWindowLongPtrW(hwnd: Handle, index: i32, new_long: isize) -> isize;
-    fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
-    fn LoadCursorW(instance: Handle, name: usize) -> Handle;
-    fn SetCursor(hcursor: Handle) -> Handle;
-    fn MonitorFromWindow(hwnd: Handle, flags: u32) -> Handle;
-    fn MonitorFromPoint(pt: Point, flags: u32) -> Handle;
-    fn GetMonitorInfoW(monitor: Handle, lpmi: *mut MonitorInfo) -> i32;
-    fn GetCursorPos(pt: *mut Point) -> i32;
-    fn GetDC(hwnd: Handle) -> Handle;
-    fn ReleaseDC(hwnd: Handle, hdc: Handle) -> i32;
-    fn DrawTextW(
-        hdc: Handle,
-        lpch_text: *const u16,
-        cch_text: i32,
-        lprc: *mut Rect,
-        format: u32,
-    ) -> i32;
-    fn GetMessageW(msg: *mut Msg, hwnd: Handle, min: u32, max: u32) -> i32;
-    fn TranslateMessage(msg: *const Msg) -> i32;
-    fn DispatchMessageW(msg: *const Msg) -> isize;
-    fn IsDialogMessageW(dlg: Handle, msg: *const Msg) -> i32;
-    fn SystemParametersInfoW(
-        action: u32,
-        param: u32,
-        pv_param: *mut c_void,
-        win_ini: u32,
-    ) -> i32;
-}
-
-#[link(name = "gdi32")]
-unsafe extern "system" {
-    fn CreateFontIndirectW(lplf: *const LogFontW) -> Handle;
-    fn SelectObject(hdc: Handle, object: Handle) -> Handle;
-    fn DeleteObject(object: Handle) -> i32;
-}
-
-#[link(name = "comctl32")]
-unsafe extern "system" {
-    fn InitCommonControlsEx(picce: *const InitCommonControlsEx) -> i32;
-}
-
-#[link(name = "comdlg32")]
-unsafe extern "system" {
-    fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
-}
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn ShellExecuteW(
-        hwnd: Handle,
-        operation: *const u16,
-        file: *const u16,
-        parameters: *const u16,
-        directory: *const u16,
-        show_cmd: i32,
-    ) -> Handle;
-}
-
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoInitializeEx(reserved: Handle, co_init: u32) -> i32;
-    fn CoUninitialize();
-    fn CoCreateInstance(
-        rclsid: *const Guid,
-        outer: Handle,
-        cls_context: u32,
-        riid: *const Guid,
-        ppv: *mut Handle,
-    ) -> i32;
 }
 
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
@@ -581,16 +156,14 @@ pub(crate) fn init_ui_process() {
         let h_user32 = GetModuleHandleW(user32.as_ptr());
         if !h_user32.is_null() {
             let proc = GetProcAddress(h_user32, c"SetProcessDpiAwarenessContext".as_ptr().cast());
-            if !proc.is_null() {
-                let set_dpi = std::mem::transmute::<*const c_void, SetProcessDpiAwarenessContextFn>(
-                    proc,
-                );
+            if let Some(proc) = proc {
+                let set_dpi = std::mem::transmute::<FarProc, SetProcessDpiAwarenessContextFn>(proc);
                 let _ = set_dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             }
         }
-        let icc = InitCommonControlsEx {
-            size: size_of::<InitCommonControlsEx>() as u32,
-            icc: ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS,
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS,
         };
         let _ = InitCommonControlsEx(&icc);
     });
@@ -608,7 +181,7 @@ pub(crate) fn dpi_for_window(hwnd: Handle) -> u32 {
             return None;
         }
         let proc = GetProcAddress(h_user32, c"GetDpiForWindow".as_ptr().cast());
-        (!proc.is_null()).then(|| std::mem::transmute::<*const c_void, GetDpiForWindowFn>(proc))
+        proc.map(|proc| std::mem::transmute::<FarProc, GetDpiForWindowFn>(proc))
     });
     if let Some(get_dpi) = f {
         let dpi = unsafe { get_dpi(hwnd) };
@@ -638,10 +211,9 @@ pub(crate) fn adjust_window_size(
             return None;
         }
         let proc = GetProcAddress(h_user32, c"AdjustWindowRectExForDpi".as_ptr().cast());
-        (!proc.is_null())
-            .then(|| std::mem::transmute::<*const c_void, AdjustWindowRectExForDpiFn>(proc))
+        proc.map(|proc| std::mem::transmute::<FarProc, AdjustWindowRectExForDpiFn>(proc))
     });
-    let mut rc = Rect {
+    let mut rc = RECT {
         left: 0,
         top: 0,
         right: client_w,
@@ -662,24 +234,20 @@ pub(crate) fn adjust_window_size(
 pub(crate) fn register_window_class(
     class_name: &str,
     wnd_proc: WndProc,
-    cursor_id: usize,
+    cursor: PCWSTR,
     icon: Handle,
 ) -> bool {
     let class_w = to_wide(class_name);
-    let cursor = unsafe { LoadCursorW(null_mut(), cursor_id) };
-    let wx = WndClassExW {
-        cb_size: size_of::<WndClassExW>() as u32,
-        style: 0,
-        wnd_proc,
-        cls_extra: 0,
-        wnd_extra: 0,
-        instance: module_handle(),
-        icon,
-        cursor,
-        background: null_mut(),
-        menu_name: null(),
-        class_name: class_w.as_ptr(),
-        icon_sm: icon,
+    let cursor = unsafe { LoadCursorW(null_mut(), cursor) };
+    let wx = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: module_handle(),
+        hIcon: icon,
+        hCursor: cursor,
+        lpszClassName: class_w.as_ptr(),
+        hIconSm: icon,
+        ..Default::default()
     };
     if unsafe { RegisterClassExW(&wx) } != 0 {
         return true;
@@ -742,13 +310,12 @@ pub(crate) unsafe fn user_data<T>(hwnd: Handle) -> *mut T {
     unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut T }
 }
 
-
 pub(crate) fn set_window_icon(hwnd: Handle, small: bool, icon: Handle) {
     let _ = send_msg(hwnd, WM_SETICON, usize::from(!small), icon as isize);
 }
 
 pub(crate) fn set_timer(hwnd: Handle, id: usize, ms: u32) {
-    unsafe { SetTimer(hwnd, id, ms, null_mut()) };
+    unsafe { SetTimer(hwnd, id, ms, None) };
 }
 
 pub(crate) fn kill_timer(hwnd: Handle, id: usize) {
@@ -761,11 +328,11 @@ pub(crate) fn invalidate(hwnd: Handle) {
     }
 }
 
-pub(crate) fn begin_paint(hwnd: Handle, ps: &mut PaintStruct) -> Handle {
+pub(crate) fn begin_paint(hwnd: Handle, ps: &mut PAINTSTRUCT) -> Handle {
     unsafe { BeginPaint(hwnd, ps) }
 }
 
-pub(crate) fn end_paint(hwnd: Handle, ps: &PaintStruct) {
+pub(crate) fn end_paint(hwnd: Handle, ps: &PAINTSTRUCT) {
     unsafe {
         let _ = EndPaint(hwnd, ps);
     }
@@ -869,7 +436,7 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     if hwnd.is_null() {
         return;
     }
-    let mut rc = Rect::default();
+    let mut rc = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rc) };
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
@@ -877,32 +444,32 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     let monitor = if !owner.is_null() && is_window(owner) {
         unsafe { MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) }
     } else {
-        let mut pt = Point::default();
+        let mut pt = POINT::default();
         unsafe {
             GetCursorPos(&mut pt);
             MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
         }
     };
-    let mut mi = MonitorInfo {
-        cb_size: size_of::<MonitorInfo>() as u32,
-        rc_monitor: Rect::default(),
-        rc_work: Rect {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        rcMonitor: RECT::default(),
+        rcWork: RECT {
             left: 0,
             top: 0,
             right: 1280,
             bottom: 720,
         },
-        dw_flags: 0,
+        dwFlags: 0,
     };
     if !monitor.is_null() {
         unsafe { GetMonitorInfoW(monitor, &mut mi) };
     }
-    let work = mi.rc_work;
+    let work = mi.rcWork;
     let mut target_x = work.left + (work.right - work.left - w) / 2;
     let mut target_y = work.top + (work.bottom - work.top - h) / 2;
 
     if !owner.is_null() && is_window(owner) {
-        let mut orc = Rect::default();
+        let mut orc = RECT::default();
         if unsafe { GetWindowRect(owner, &mut orc) } != 0 {
             target_x = orc.left + (orc.right - orc.left - w) / 2;
             target_y = orc.top + (orc.bottom - orc.top - h) / 2;
@@ -912,7 +479,7 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     let x = target_x.clamp(work.left, (work.right - w).max(work.left));
     let y = target_y.clamp(work.top, (work.bottom - h).max(work.top));
     unsafe {
-        SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOZORDER | 0x0001 /* SWP_NOSIZE */ | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -953,9 +520,9 @@ pub(crate) fn end_modals() {
     unsafe {
         EndMenu();
         // The file dialog of Windows runs its own loop, which the flag above does not end
-        EnumThreadWindows(GetCurrentThreadId(), cancel_system_dialog, 0);
+        EnumThreadWindows(GetCurrentThreadId(), Some(cancel_system_dialog), 0);
         // Wakes the loops waiting in GetMessage, which then see it
-        PostThreadMessageW(GetCurrentThreadId(), 0 /* WM_NULL */, 0, 0);
+        PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
     }
 }
 
@@ -976,13 +543,13 @@ pub(crate) fn run_modal_loop(dialog_hwnd: Handle, owner: Handle, done: &std::cel
     show_window(dialog_hwnd, SW_SHOW);
     set_foreground(dialog_hwnd);
 
-    let mut msg = MaybeUninit::<Msg>::uninit();
+    let mut msg = MaybeUninit::<MSG>::uninit();
     while !done.get() && !modals_ending() && is_window(dialog_hwnd) {
         let res = unsafe { GetMessageW(msg.as_mut_ptr(), null_mut(), 0, 0) };
         if res <= 0 {
             if res == 0 {
                 let m = unsafe { msg.assume_init() };
-                unsafe { PostMessageW(null_mut(), 0x0012 /* WM_QUIT */, m.wparam, m.lparam) };
+                unsafe { PostMessageW(null_mut(), WM_QUIT, m.wParam, m.lParam) };
             }
             break;
         }
@@ -1003,12 +570,12 @@ pub(crate) fn run_modal_loop(dialog_hwnd: Handle, owner: Handle, done: &std::cel
 }
 
 pub(crate) fn run_main_message_loop(is_dialog_target: impl Fn() -> Handle) -> i32 {
-    let mut msg = MaybeUninit::<Msg>::uninit();
+    let mut msg = MaybeUninit::<MSG>::uninit();
     loop {
         let res = unsafe { GetMessageW(msg.as_mut_ptr(), null_mut(), 0, 0) };
         if res <= 0 {
             return if res == 0 {
-                unsafe { msg.assume_init().wparam as i32 }
+                unsafe { msg.assume_init().wParam as i32 }
             } else {
                 1
             };
@@ -1047,50 +614,41 @@ impl Drop for FontHandle {
 }
 
 pub(crate) fn create_ui_font(dpi: u32, kind: UiFontKind) -> Option<FontHandle> {
-    let mut metrics = MaybeUninit::<NonClientMetricsW>::zeroed();
+    let mut metrics = MaybeUninit::<NONCLIENTMETRICSW>::zeroed();
     let ptr = metrics.as_mut_ptr();
     unsafe {
-        (*ptr).cb_size = size_of::<NonClientMetricsW>() as u32;
+        (*ptr).cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
     }
     let mut lf = if unsafe {
         SystemParametersInfoW(
             SPI_GETNONCLIENTMETRICS,
-            size_of::<NonClientMetricsW>() as u32,
+            size_of::<NONCLIENTMETRICSW>() as u32,
             ptr.cast::<c_void>(),
             0,
         )
     } != 0
     {
-        unsafe { metrics.assume_init() }.lf_message_font
+        unsafe { metrics.assume_init() }.lfMessageFont
     } else {
-        let mut fallback = LogFontW {
-            lf_height: -scale(12, dpi),
-            lf_width: 0,
-            lf_escapement: 0,
-            lf_orientation: 0,
-            lf_weight: FW_NORMAL,
-            lf_italic: 0,
-            lf_underline: 0,
-            lf_strike_out: 0,
-            lf_char_set: DEFAULT_CHARSET,
-            lf_out_precision: 0,
-            lf_clip_precision: 0,
-            lf_quality: CLEARTYPE_QUALITY,
-            lf_pitch_and_family: 0,
-            lf_face_name: [0; 32],
+        let mut fallback = LOGFONTW {
+            lfHeight: -scale(12, dpi),
+            lfWeight: FW_NORMAL,
+            lfCharSet: DEFAULT_CHARSET,
+            lfQuality: CLEARTYPE_QUALITY,
+            ..Default::default()
         };
         let face = to_wide("Segoe UI");
-        let n = face.len().min(fallback.lf_face_name.len());
-        fallback.lf_face_name[..n].copy_from_slice(&face[..n]);
+        let n = face.len().min(fallback.lfFaceName.len());
+        fallback.lfFaceName[..n].copy_from_slice(&face[..n]);
         fallback
     };
     let size = if matches!(kind, UiFontKind::Heading) { 16 } else { 12 };
-    lf.lf_height = -((scale(size, dpi).abs()).max(9));
-    lf.lf_weight = match kind {
+    lf.lfHeight = -((scale(size, dpi).abs()).max(9));
+    lf.lfWeight = match kind {
         UiFontKind::Bold | UiFontKind::Heading => FW_BOLD,
         UiFontKind::Normal | UiFontKind::Link => FW_NORMAL,
     };
-    lf.lf_underline = u8::from(matches!(kind, UiFontKind::Link));
+    lf.lfUnderline = u8::from(matches!(kind, UiFontKind::Link));
     let font = unsafe { CreateFontIndirectW(&lf) };
     (!font.is_null()).then_some(FontHandle(font))
 }
@@ -1131,7 +689,7 @@ fn measure_text_rect(
         Some(w) => (DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX, w.max(1)),
         None => (DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX, 0),
     };
-    let mut rc = Rect {
+    let mut rc = RECT {
         left: 0,
         top: 0,
         right,
@@ -1268,16 +826,13 @@ impl TooltipManager {
         let track_hwnd = create_tooltip_window(owner, dpi);
         if !track_hwnd.is_null() {
             let mut empty = [0u16; 1];
-            let mut ti = ToolInfoW {
-                cb_size: size_of::<ToolInfoW>() as u32,
-                u_flags: TTF_TRACK | TTF_ABSOLUTE,
+            let mut ti = TTTOOLINFOW {
+                cbSize: size_of::<TTTOOLINFOW>() as u32,
+                uFlags: TTF_TRACK | TTF_ABSOLUTE,
                 hwnd: owner,
-                u_id: DISABLED_TIP_TOOL_ID,
-                rect: Rect::default(),
-                hinst: null_mut(),
-                lpsz_text: empty.as_mut_ptr(),
-                lparam: 0,
-                lp_reserved: null_mut(),
+                uId: DISABLED_TIP_TOOL_ID,
+                lpszText: empty.as_mut_ptr(),
+                ..Default::default()
             };
             send_msg(track_hwnd, TTM_ADDTOOLW, 0, (&raw mut ti) as isize);
         }
@@ -1310,16 +865,13 @@ impl TooltipManager {
             return;
         }
         let mut wide = to_wide(text);
-        let mut ti = ToolInfoW {
-            cb_size: size_of::<ToolInfoW>() as u32,
-            u_flags: TTF_IDISHWND | TTF_SUBCLASS,
+        let mut ti = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
             hwnd: self.owner,
-            u_id: control as usize,
-            rect: Rect::default(),
-            hinst: null_mut(),
-            lpsz_text: wide.as_mut_ptr(),
-            lparam: 0,
-            lp_reserved: null_mut(),
+            uId: control as usize,
+            lpszText: wide.as_mut_ptr(),
+            ..Default::default()
         };
         if self.registered.contains_key(&(control as usize)) {
             send_msg(self.hwnd, TTM_UPDATETIPTEXTW, 0, (&raw mut ti) as isize);
@@ -1335,9 +887,9 @@ impl TooltipManager {
     /// The visible, disabled control with a tip at `screen_pt` (the controls of the owner are not
     /// nested: their rectangles are looked up). None if there is none, or the control there is
     /// enabled (its own tooltip shows then).
-    pub fn disabled_tool_at(&self, screen_pt: Point) -> Option<Handle> {
+    pub fn disabled_tool_at(&self, screen_pt: POINT) -> Option<Handle> {
         self.registered.keys().copied().map(|c| c as Handle).find(|&control| unsafe {
-            let mut rect = Rect::default();
+            let mut rect = RECT::default();
             IsWindowVisible(control) != 0
                 && IsWindowEnabled(control) == 0
                 && GetWindowRect(control, &mut rect) != 0
@@ -1354,7 +906,7 @@ impl TooltipManager {
     }
 
     /// Shows the tip of a (disabled) control at a point of the screen (below the mouse)
-    pub fn show_tracking(&self, control: Handle, screen_pt: Point) {
+    pub fn show_tracking(&self, control: Handle, screen_pt: POINT) {
         let Some(text) = self.tip_text(control) else {
             return;
         };
@@ -1362,16 +914,13 @@ impl TooltipManager {
             return;
         }
         let mut wide = to_wide(text);
-        let mut ti = ToolInfoW {
-            cb_size: size_of::<ToolInfoW>() as u32,
-            u_flags: TTF_TRACK | TTF_ABSOLUTE,
+        let mut ti = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_TRACK | TTF_ABSOLUTE,
             hwnd: self.owner,
-            u_id: DISABLED_TIP_TOOL_ID,
-            rect: Rect::default(),
-            hinst: null_mut(),
-            lpsz_text: wide.as_mut_ptr(),
-            lparam: 0,
-            lp_reserved: null_mut(),
+            uId: DISABLED_TIP_TOOL_ID,
+            lpszText: wide.as_mut_ptr(),
+            ..Default::default()
         };
         send_msg(self.track_hwnd, TTM_UPDATETIPTEXTW, 0, (&raw mut ti) as isize);
         let pos = ((screen_pt.y as u32 & 0xFFFF) << 16) | (screen_pt.x as u32 & 0xFFFF);
@@ -1383,16 +932,13 @@ impl TooltipManager {
         if self.track_hwnd.is_null() {
             return;
         }
-        let mut ti = ToolInfoW {
-            cb_size: size_of::<ToolInfoW>() as u32,
-            u_flags: TTF_TRACK | TTF_ABSOLUTE,
+        let mut ti = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_TRACK | TTF_ABSOLUTE,
             hwnd: self.owner,
-            u_id: DISABLED_TIP_TOOL_ID,
-            rect: Rect::default(),
-            hinst: null_mut(),
-            lpsz_text: null_mut(),
-            lparam: 0,
-            lp_reserved: null_mut(),
+            uId: DISABLED_TIP_TOOL_ID,
+            lpszText: null_mut(),
+            ..Default::default()
         };
         send_msg(self.track_hwnd, TTM_TRACKACTIVATE, 0, (&raw mut ti) as isize);
     }
@@ -1401,17 +947,17 @@ impl TooltipManager {
 /// Asks for WM_MOUSELEAVE when the mouse leaves the client area of `hwnd` (also onto one of its
 /// child windows that gets the mouse messages)
 pub(crate) fn track_mouse_leave(hwnd: Handle) {
-    let mut info = TrackMouseEventInfo {
-        cb_size: size_of::<TrackMouseEventInfo>() as u32,
-        flags: TME_LEAVE,
-        hwnd_track: hwnd,
-        hover_time: 0,
+    let mut info = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
     };
     unsafe { TrackMouseEvent(&mut info) };
 }
 
-pub(crate) fn cursor_pos() -> Point {
-    let mut pt = Point::default();
+pub(crate) fn cursor_pos() -> POINT {
+    let mut pt = POINT::default();
     unsafe { GetCursorPos(&mut pt) };
     pt
 }
@@ -1498,7 +1044,7 @@ fn resolve_shortcut_once(path: &Path) -> Option<PathBuf> {
     let mut persist_raw: Handle = null_mut();
     let qi_res = unsafe {
         let qi_ptr = *link.vtable();
-        let qi: unsafe extern "system" fn(Handle, *const Guid, *mut Handle) -> i32 =
+        let qi: unsafe extern "system" fn(Handle, *const GUID, *mut Handle) -> i32 =
             std::mem::transmute(qi_ptr);
         qi(link.0, &IID_IPERSIST_FILE, &mut persist_raw)
     };
@@ -1635,34 +1181,20 @@ pub(crate) fn pick_excluded_programs(
     let title_w = to_wide(title);
     let mut file_buf = vec![0u16; 32 * 1024];
 
-    let mut ofn = OpenFileNameW {
-        l_struct_size: size_of::<OpenFileNameW>() as u32,
-        hwnd_owner: owner,
-        h_instance: null_mut(),
-        lpstr_filter: filter_w.as_ptr(),
-        lpstr_custom_filter: null_mut(),
-        n_max_cust_filter: 0,
-        n_filter_index: 1,
-        lpstr_file: file_buf.as_mut_ptr(),
-        n_max_file: file_buf.len() as u32,
-        lpstr_file_title: null_mut(),
-        n_max_file_title: 0,
-        lpstr_initial_dir: null(),
-        lpstr_title: title_w.as_ptr(),
-        flags: OFN_ALLOWMULTISELECT
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: filter_w.as_ptr(),
+        nFilterIndex: 1,
+        lpstrFile: file_buf.as_mut_ptr(),
+        nMaxFile: file_buf.len() as u32,
+        lpstrTitle: title_w.as_ptr(),
+        Flags: OFN_ALLOWMULTISELECT
             | OFN_EXPLORER
             | OFN_FILEMUSTEXIST
             | OFN_PATHMUSTEXIST
             | OFN_NODEREFERENCELINKS,
-        n_file_offset: 0,
-        n_file_extension: 0,
-        lpstr_def_ext: null(),
-        l_cust_data: 0,
-        lpfn_hook: null_mut(),
-        lp_template_name: null(),
-        pv_reserved: null_mut(),
-        dw_reserved: 0,
-        flags_ex: 0,
+        ..Default::default()
     };
 
     if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
@@ -1678,11 +1210,13 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use windows_sys::Win32::UI::WindowsAndMessaging::LB_GETTEXT;
+
     use super::*;
 
     fn list_text(list: Handle, i: usize) -> String {
         let mut buf = vec![0u16; 256];
-        let n = send_msg(list, 0x0189 /* LB_GETTEXT */, i, buf.as_mut_ptr() as isize);
+        let n = send_msg(list, LB_GETTEXT, i, buf.as_mut_ptr() as isize);
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 

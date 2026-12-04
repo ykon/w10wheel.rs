@@ -17,14 +17,14 @@ use crate::dialogs::{ask_choice, show_error_dialog};
 use crate::icons::{IconHandle, StockIcon, cached_stock_icon, create_app_icon, system_icon_size};
 use crate::settings_ui::{ADMIN_RESTART_FAILED, AppShared, start_admin_restart};
 use crate::theme::{
-    ControlTheme, MeasureItemStruct, ThemePalette, apply_control_theme, apply_window_dark_mode,
+    ControlTheme, ThemePalette, apply_control_theme, apply_window_dark_mode,
     draw_icon, handle_dark_button_custom_draw, handle_owner_draw_combobox,
 };
 use crate::ui_win32::{
     BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, BST_CHECKED,
     BST_UNCHECKED, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CB_SETDROPPEDWIDTH,
     CB_SETITEMHEIGHT, CBN_SELCHANGE, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED,
-    CW_USEDEFAULT, FontHandle, Handle, Rect, SS_LEFT, TooltipManager, UiFontKind, WM_CLOSE,
+    CW_USEDEFAULT, FontHandle, Handle, SS_LEFT, TooltipManager, UiFontKind, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_MEASUREITEM, WM_NCDESTROY, WM_NOTIFY, WS_CAPTION,
     WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
@@ -34,12 +34,15 @@ use crate::ui_win32::{
     set_font, set_foreground, set_user_data, set_window_icon, set_window_text, show_window,
     user_data,
 };
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+use windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, GetClientRect, GetWindowRect, IDC_ARROW, IsWindowVisible, SW_HIDE, SW_SHOW,
+};
 
 const REMAP_CLASS: &str = "W10WheelRemapWindow";
-const IDC_ARROW: usize = 32512;
-const SW_HIDE: i32 = 0;
-const SW_SHOW: i32 = 5;
-const IDCANCEL: u16 = 2;
+const IDCANCEL: u16 = WindowsAndMessaging::IDCANCEL as u16;
 
 const ID_ENABLED_CHK: u16 = 300;
 /// The combo boxes of the buttons, by button index
@@ -141,9 +144,9 @@ struct RemapDialog {
     /// The controls with their themes (set again when the theme changes)
     controls: Vec<(Handle, ControlTheme)>,
     // The card of the buttons, in pixels of the client area
-    card: Rect,
+    card: RECT,
     // The status line, its icon included (its text after the icon if it has one)
-    status_row: Rect,
+    status_row: RECT,
     /// The language of the texts shown
     lang_shown: UiLanguage,
 
@@ -211,8 +214,8 @@ impl RemapWindow {
             save_failed: false,
             status_warn: false,
             controls: Vec::new(),
-            card: Rect::default(),
-            status_row: Rect::default(),
+            card: RECT::default(),
+            status_row: RECT::default(),
             lang_shown: lang,
             admin_note: null_mut(),
             restart_btn: null_mut(),
@@ -304,14 +307,6 @@ impl RemapWindow {
     }
 }
 
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn IsWindowVisible(hwnd: Handle) -> i32;
-    fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn MapWindowPoints(from: Handle, to: Handle, points: *mut Rect, count: u32) -> i32;
-}
-
 fn is_window_visible(hwnd: Handle) -> bool {
     !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 }
 }
@@ -323,9 +318,9 @@ fn is_target_combo(id: u32) -> bool {
 unsafe extern "system" fn remap_wnd_proc(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize {
     // Also while the combo boxes are created (before the state is set)
     if msg == WM_MEASUREITEM && lparam != 0 {
-        let mis = unsafe { &mut *(lparam as *mut MeasureItemStruct) };
-        if is_target_combo(mis.ctl_id) {
-            mis.item_height = scale(COMBO_ITEM_H, dpi_for_window(hwnd)).max(16) as u32;
+        let mis = unsafe { &mut *(lparam as *mut MEASUREITEMSTRUCT) };
+        if is_target_combo(mis.CtlID) {
+            mis.itemHeight = scale(COMBO_ITEM_H, dpi_for_window(hwnd)).max(16) as u32;
             return 1;
         }
     }
@@ -363,7 +358,7 @@ unsafe extern "system" fn remap_wnd_proc(hwnd: Handle, msg: u32, wparam: usize, 
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi >= 96 && lparam != 0 {
-                let suggested = unsafe { &*(lparam as *const Rect) };
+                let suggested = unsafe { &*(lparam as *const RECT) };
                 state.on_dpi_changed(new_dpi, suggested);
             }
             return 0;
@@ -550,7 +545,7 @@ impl RemapDialog {
         y += s(30);
 
         let card_h = 2 * s(CARD_PAD_Y) + MouseButton::COUNT as i32 * s(ROW_H) + (MouseButton::COUNT as i32 - 1) * s(ROW_GAP);
-        self.card = Rect {
+        self.card = RECT {
             left: m,
             top: y,
             right: m + content_w,
@@ -576,7 +571,7 @@ impl RemapDialog {
         }
         y = self.card.bottom + s(10);
 
-        self.status_row = Rect {
+        self.status_row = RECT {
             left: m,
             top: y,
             right: m + content_w,
@@ -592,7 +587,7 @@ impl RemapDialog {
         y += s(BTN_H) + m;
 
         // Where it is: only the size changes
-        let mut rc = Rect::default();
+        let mut rc = RECT::default();
         unsafe {
             GetWindowRect(self.hwnd, &mut rc);
         }
@@ -826,7 +821,7 @@ impl RemapDialog {
         }
         let dpi = self.dpi;
         let p = &self.palette;
-        let mut rc = Rect::default();
+        let mut rc = RECT::default();
         unsafe {
             GetClientRect(self.hwnd, &mut rc);
         }
@@ -840,10 +835,10 @@ impl RemapDialog {
             if label.is_null() {
                 return;
             }
-            let mut r = Rect::default();
+            let mut r = RECT::default();
             unsafe {
                 GetWindowRect(label, &mut r);
-                MapWindowPoints(null_mut(), self.hwnd, &mut r, 2);
+                MapWindowPoints(null_mut(), self.hwnd, (&raw mut r).cast(), 2);
             }
             let x = r.left - scale(NOTE_ICON_GAP, dpi) - icon_sz;
             let y = r.top + ((r.bottom - r.top) - icon_sz) / 2;
@@ -855,7 +850,7 @@ impl RemapDialog {
         }
     }
 
-    fn on_dpi_changed(&mut self, new_dpi: u32, suggested: &Rect) {
+    fn on_dpi_changed(&mut self, new_dpi: u32, suggested: &RECT) {
         self.dpi = new_dpi;
         self.font = create_ui_font(new_dpi, UiFontKind::Normal);
         self._icon_sm = create_app_icon(system_icon_size(new_dpi, true));

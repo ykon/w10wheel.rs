@@ -5,92 +5,70 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
-use crate::ui_win32::{PaintStruct, begin_paint, dpi_for_window, end_paint};
+use crate::ui_win32::{begin_paint, dpi_for_window, end_paint};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, POINT, RECT, WAIT_OBJECT_0};
+use windows_sys::Win32::Graphics::Dwm::{self, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{
+    self, BS_SOLID, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, CreatePen,
+    CreateSolidBrush, DeleteObject, DrawFocusRect, DrawTextW, DT_CALCRECT, DT_END_ELLIPSIS,
+    DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, Ellipse, ExtCreatePen, FillRect,
+    GetSysColor, InvalidateRect, LineTo, LOGBRUSH, MoveToEx, PAINTSTRUCT, PS_ENDCAP_ROUND,
+    PS_GEOMETRIC, PS_JOIN_ROUND, PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor,
+};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey, RegGetValueW,
+    RegNotifyChangeKeyValue, RegOpenKeyExW, RRF_RT_REG_DWORD,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+};
+use windows_sys::Win32::UI::Controls::{
+    self, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_GRAYED, CDIS_HOT, CDIS_SELECTED,
+    COMBOBOXINFO, DRAWITEMSTRUCT, DrawThemeParentBackground, GetComboBoxInfo, NMCUSTOMDRAW,
+    NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX,
+    ODT_LISTBOX, SetWindowTheme, WM_MOUSELEAVE,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetFocus, GetKeyState, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_LBUTTON,
+};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, BM_GETCHECK, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, DI_NORMAL,
+    DrawIconEx, GetClassNameW, GetClientRect, GetCursorPos, GetPropW, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, LB_GETTEXT, LB_GETTEXTLEN,
+    PostMessageW, RemovePropW, SendMessageW, SetPropW, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CAPTURECHANGED, WM_CTLCOLORSTATIC, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
+    WM_QUERYUISTATE, WM_SETFOCUS, WM_TIMER,
+};
 
 type Handle = *mut c_void;
 
 pub(crate) use w10wheel::wm_app::THEME_CHANGED_MESSAGE;
 
-const HKEY_CURRENT_USER: Handle = 0x8000_0001_u32 as usize as Handle;
-const KEY_READ: u32 = 0x0002_0019;
-const KEY_NOTIFY: u32 = 0x0010;
-const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x0000_0004;
-const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
-const ERROR_SUCCESS: u32 = 0;
-const WAIT_OBJECT_0: u32 = 0;
-const INFINITE: u32 = 0xFFFF_FFFF;
-
 const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
-const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE as u32;
 
-const WM_SETFOCUS: u32 = 0x0007;
-const WM_KILLFOCUS: u32 = 0x0008;
-const WM_ENABLE: u32 = 0x000A;
-const WM_PAINT: u32 = 0x000F;
-const WM_ERASEBKGND: u32 = 0x0014;
-const WM_GETFONT: u32 = 0x0031;
-const WM_NCDESTROY: u32 = 0x0082;
-const WM_QUERYUISTATE: u32 = 0x0129;
-const WM_CTLCOLOREDIT: u32 = 0x0133;
-const WM_CTLCOLORLISTBOX: u32 = 0x0134;
-const WM_CTLCOLORBTN: u32 = 0x0135;
-const WM_CTLCOLORSTATIC: u32 = 0x0138;
-const WM_MOUSEMOVE: u32 = 0x0200;
-const WM_LBUTTONUP: u32 = 0x0202;
-const WM_MOUSELEAVE: u32 = 0x02A3;
-const BM_GETCHECK: u32 = 0x00F0;
-const CB_GETCURSEL: u32 = 0x0147;
-const CB_GETLBTEXT: u32 = 0x0148;
-const CB_GETLBTEXTLEN: u32 = 0x0149;
-const CB_GETDROPPEDSTATE: u32 = 0x0157;
-const LB_GETTEXT: u32 = 0x0189;
-const LB_GETTEXTLEN: u32 = 0x018A;
-const BST_CHECKED: usize = 1;
-const ODT_LISTBOX: u32 = 2;
-const ODT_COMBOBOX: u32 = 3;
-const ODS_SELECTED: u32 = 0x0001;
-const ODS_DISABLED: u32 = 0x0004;
-const ODS_FOCUS: u32 = 0x0010;
-const ODS_COMBOBOXEDIT: u32 = 0x1000;
-const TME_LEAVE: u32 = 0x0000_0002;
+const BST_CHECKED: usize = Controls::BST_CHECKED as usize;
 const COMBO_SUBCLASS_ID: usize = 0x5731_3043;
-const UISF_HIDEFOCUS: isize = 0x1;
-const UISF_HIDEACCEL: isize = 0x2;
+const UISF_HIDEFOCUS: isize = WindowsAndMessaging::UISF_HIDEFOCUS as isize;
+const UISF_HIDEACCEL: isize = WindowsAndMessaging::UISF_HIDEACCEL as isize;
 
-const GWL_STYLE: i32 = -16;
-const BS_TYPEMASK: u32 = 0x0F;
-const BS_CHECKBOX: u32 = 0x02;
-const BS_AUTOCHECKBOX: u32 = 0x03;
-const BS_RADIOBUTTON: u32 = 0x04;
-const BS_AUTORADIOBUTTON: u32 = 0x09;
+const BS_TYPEMASK: u32 = WindowsAndMessaging::BS_TYPEMASK as u32;
+const BS_PUSHBUTTON: u32 = WindowsAndMessaging::BS_PUSHBUTTON as u32;
+const BS_DEFPUSHBUTTON: u32 = WindowsAndMessaging::BS_DEFPUSHBUTTON as u32;
+const BS_CHECKBOX: u32 = WindowsAndMessaging::BS_CHECKBOX as u32;
+const BS_AUTOCHECKBOX: u32 = WindowsAndMessaging::BS_AUTOCHECKBOX as u32;
+const BS_RADIOBUTTON: u32 = WindowsAndMessaging::BS_RADIOBUTTON as u32;
+const BS_AUTORADIOBUTTON: u32 = WindowsAndMessaging::BS_AUTORADIOBUTTON as u32;
 
-const NM_CUSTOMDRAW: u32 = (-12i32) as u32;
-const CDDS_PREPAINT: u32 = 0x0000_0001;
-const CDRF_SKIPDEFAULT: isize = 0x0000_0004;
-const CDIS_GRAYED: u32 = 0x0002;
-const CDIS_DISABLED: u32 = 0x0004;
-const CDIS_SELECTED: u32 = 0x0001;
-const CDIS_FOCUS: u32 = 0x0010;
-const CDIS_HOT: u32 = 0x0040;
+const CDRF_SKIPDEFAULT: isize = Controls::CDRF_SKIPDEFAULT as isize;
 
-const DT_LEFT: u32 = 0x0000_0000;
-const DT_VCENTER: u32 = 0x0000_0004;
-const DT_SINGLELINE: u32 = 0x0000_0020;
-const DT_CALCRECT: u32 = 0x0000_0400;
-const DT_NOPREFIX: u32 = 0x0000_0800;
-const DT_END_ELLIPSIS: u32 = 0x0000_8000;
-const DT_HIDEPREFIX: u32 = 0x0010_0000;
-
-const TRANSPARENT: i32 = 1;
-const OPAQUE: i32 = 2;
-const PS_SOLID: i32 = 0;
-const PS_ENDCAP_ROUND: i32 = 0x0000_0000;
-const PS_JOIN_ROUND: u32 = 0x0000_0000;
-const PS_GEOMETRIC: i32 = 0x0001_0000;
-const BS_SOLID_BRUSH: u32 = 0;
-const COLOR_HIGHLIGHT: i32 = 13;
-const COLOR_HIGHLIGHTTEXT: i32 = 14;
-const COLOR_BTNFACE: i32 = 15;
+const TRANSPARENT: i32 = Gdi::TRANSPARENT as i32;
+const OPAQUE: i32 = Gdi::OPAQUE as i32;
 
 // COLORREF format: 0x00BBGGRR
 const DARK_BG: u32 = 0x0020_2020;
@@ -168,262 +146,13 @@ pub(crate) enum ControlTheme {
     Plain,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ThemeRect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-#[repr(C)]
-struct ComboBoxInfo {
-    cb_size: u32,
-    rc_item: ThemeRect,
-    rc_button: ThemeRect,
-    state_button: u32,
-    hwnd_combo: Handle,
-    hwnd_item: Handle,
-    hwnd_list: Handle,
-}
-
-#[repr(C)]
-struct NmHdr {
-    hwnd_from: Handle,
-    id_from: usize,
-    code: u32,
-}
-
-#[repr(C)]
-struct NmCustomDraw {
-    hdr: NmHdr,
-    dw_draw_stage: u32,
-    hdc: Handle,
-    rc: ThemeRect,
-    dw_item_spec: usize,
-    u_item_state: u32,
-    l_item_lparam: isize,
-}
-
-#[repr(C)]
-struct LogBrush {
-    lb_style: u32,
-    lb_color: u32,
-    lb_hatch: usize,
-}
-
-#[repr(C)]
-pub(crate) struct MeasureItemStruct {
-    pub ctl_type: u32,
-    pub ctl_id: u32,
-    pub item_id: u32,
-    pub item_width: u32,
-    pub item_height: u32,
-    pub item_data: usize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ThemePoint {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
-struct TrackMouseEventStruct {
-    cb_size: u32,
-    dw_flags: u32,
-    hwnd_track: Handle,
-    dw_hover_time: u32,
-}
-
-#[repr(C)]
-struct DrawItemStruct {
-    ctl_type: u32,
-    ctl_id: u32,
-    item_id: u32,
-    item_action: u32,
-    item_state: u32,
-    hwnd_item: Handle,
-    hdc: Handle,
-    rc_item: ThemeRect,
-    item_data: usize,
-}
-
-const _: () = {
-    assert!(size_of::<ThemeRect>() == 16);
-    assert!(size_of::<ThemePoint>() == 8);
-    assert!(size_of::<TrackMouseEventStruct>() == 24);
-    assert!(size_of::<ComboBoxInfo>() == 64);
-    assert!(size_of::<NmHdr>() == 24);
-    assert!(size_of::<NmCustomDraw>() == 80);
-    assert!(size_of::<MeasureItemStruct>() == 32);
-    assert!(size_of::<DrawItemStruct>() == 64);
-};
-
-type SubclassProc =
-    unsafe extern "system" fn(Handle, u32, usize, isize, usize, usize) -> isize;
+/// What GetProcAddress gives (FARPROC), cast to the type of the function it is
+type FarProc = unsafe extern "system" fn() -> isize;
+type SubclassProc = unsafe extern "system" fn(Handle, u32, usize, isize, usize, usize) -> isize;
 type RefreshImmersiveColorPolicyStateFn = unsafe extern "system" fn();
 type AllowDarkModeForWindowFn = unsafe extern "system" fn(Handle, i32) -> i32;
 type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
 type FlushMenuThemesFn = unsafe extern "system" fn();
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn CreateEventW(
-        attrs: Handle,
-        manual_reset: i32,
-        initial_state: i32,
-        name: *const u16,
-    ) -> Handle;
-    fn SetEvent(event: Handle) -> i32;
-    fn WaitForMultipleObjects(
-        count: u32,
-        handles: *const Handle,
-        wait_all: i32,
-        milliseconds: u32,
-    ) -> u32;
-    fn CloseHandle(object: Handle) -> i32;
-    fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn LoadLibraryW(name: *const u16) -> Handle;
-    fn GetProcAddress(module: Handle, proc_name: *const u8) -> *const c_void;
-}
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn RegGetValueW(
-        hkey: Handle,
-        sub_key: *const u16,
-        value: *const u16,
-        flags: u32,
-        pdw_type: *mut u32,
-        pv_data: *mut c_void,
-        pcb_data: *mut u32,
-    ) -> i32;
-    fn RegOpenKeyExW(
-        hkey: Handle,
-        sub_key: *const u16,
-        options: u32,
-        sam_desired: u32,
-        result: *mut Handle,
-    ) -> i32;
-    fn RegNotifyChangeKeyValue(
-        hkey: Handle,
-        watch_subtree: i32,
-        notify_filter: u32,
-        event: Handle,
-        asynchronous: i32,
-    ) -> i32;
-    fn RegCloseKey(hkey: Handle) -> i32;
-}
-
-#[link(name = "dwmapi")]
-unsafe extern "system" {
-    fn DwmSetWindowAttribute(
-        hwnd: Handle,
-        attribute: u32,
-        value: *const c_void,
-        value_size: u32,
-    ) -> i32;
-}
-
-#[link(name = "uxtheme")]
-unsafe extern "system" {
-    fn SetWindowTheme(hwnd: Handle, sub_app_name: *const u16, sub_id_list: *const u16) -> i32;
-    fn DrawThemeParentBackground(hwnd: Handle, hdc: Handle, prc: *const ThemeRect) -> i32;
-}
-
-#[link(name = "comctl32")]
-unsafe extern "system" {
-    fn SetWindowSubclass(
-        hwnd: Handle,
-        pfn_subclass: SubclassProc,
-        id_subclass: usize,
-        dw_ref_data: usize,
-    ) -> i32;
-    fn RemoveWindowSubclass(
-        hwnd: Handle,
-        pfn_subclass: SubclassProc,
-        id_subclass: usize,
-    ) -> i32;
-    fn DefSubclassProc(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
-}
-
-#[link(name = "gdi32")]
-unsafe extern "system" {
-    fn CreateSolidBrush(color: u32) -> Handle;
-    fn CreatePen(style: i32, width: i32, color: u32) -> Handle;
-    fn ExtCreatePen(
-        pen_style: u32,
-        width: u32,
-        lplb: *const LogBrush,
-        style_count: u32,
-        lp_style: *const u32,
-    ) -> Handle;
-    fn SelectObject(hdc: Handle, object: Handle) -> Handle;
-    fn RoundRect(
-        hdc: Handle,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        width: i32,
-        height: i32,
-    ) -> i32;
-    fn Ellipse(hdc: Handle, left: i32, top: i32, right: i32, bottom: i32) -> i32;
-    fn MoveToEx(hdc: Handle, x: i32, y: i32, lp_pt: Handle) -> i32;
-    fn LineTo(hdc: Handle, x: i32, y: i32) -> i32;
-    fn SetTextColor(hdc: Handle, color: u32) -> u32;
-    fn SetBkColor(hdc: Handle, color: u32) -> u32;
-    fn SetBkMode(hdc: Handle, mode: i32) -> i32;
-    fn DeleteObject(object: Handle) -> i32;
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetSysColor(index: i32) -> u32;
-    fn GetClientRect(hwnd: Handle, rect: *mut ThemeRect) -> i32;
-    fn GetWindowRect(hwnd: Handle, rect: *mut ThemeRect) -> i32;
-    fn GetCursorPos(pt: *mut ThemePoint) -> i32;
-    fn InvalidateRect(hwnd: Handle, rect: *const ThemeRect, erase: i32) -> i32;
-    fn TrackMouseEvent(event_track: *mut TrackMouseEventStruct) -> i32;
-    fn FillRect(hdc: Handle, lprc: *const ThemeRect, hbr: Handle) -> i32;
-    fn DrawTextW(
-        hdc: Handle,
-        lpch_text: *const u16,
-        cch_text: i32,
-        lprc: *mut ThemeRect,
-        format: u32,
-    ) -> i32;
-    fn DrawFocusRect(hdc: Handle, lprc: *const ThemeRect) -> i32;
-    fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
-    fn SendMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize;
-    fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
-    fn GetClassNameW(hwnd: Handle, class_name: *mut u16, max_count: i32) -> i32;
-    fn GetWindowTextLengthW(hwnd: Handle) -> i32;
-    fn GetWindowTextW(hwnd: Handle, text: *mut u16, max_count: i32) -> i32;
-    fn IsWindowEnabled(hwnd: Handle) -> i32;
-    fn GetFocus() -> Handle;
-    fn GetComboBoxInfo(hwnd_combo: Handle, pcbi: *mut ComboBoxInfo) -> i32;
-    fn GetPropW(hwnd: Handle, name: *const u16) -> Handle;
-    fn SetPropW(hwnd: Handle, name: *const u16, data: Handle) -> i32;
-    fn RemovePropW(hwnd: Handle, name: *const u16) -> Handle;
-    fn DrawIconEx(
-        hdc: Handle,
-        x: i32,
-        y: i32,
-        icon: Handle,
-        cx: i32,
-        cy: i32,
-        step: u32,
-        brush: Handle,
-        flags: u32,
-    ) -> i32;
-    fn GetCapture() -> Handle;
-    fn GetKeyState(vkey: i32) -> i16;
-    fn ScreenToClient(hwnd: Handle, pt: *mut ThemePoint) -> i32;
-}
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -458,18 +187,14 @@ fn uxtheme_procs() -> &'static UxThemeProcs {
         let set_ptr = GetProcAddress(module, 135usize as *const u8);
         let flush_ptr = GetProcAddress(module, 136usize as *const u8);
         UxThemeProcs {
-            refresh_immersive: (!refresh_ptr.is_null()).then(|| {
-                std::mem::transmute::<*const c_void, RefreshImmersiveColorPolicyStateFn>(
-                    refresh_ptr,
-                )
-            }),
-            allow_dark_window: (!allow_ptr.is_null()).then(|| {
-                std::mem::transmute::<*const c_void, AllowDarkModeForWindowFn>(allow_ptr)
-            }),
-            set_preferred_app_mode: (!set_ptr.is_null())
-                .then(|| std::mem::transmute::<*const c_void, SetPreferredAppModeFn>(set_ptr)),
-            flush_menu_themes: (!flush_ptr.is_null())
-                .then(|| std::mem::transmute::<*const c_void, FlushMenuThemesFn>(flush_ptr)),
+            refresh_immersive: refresh_ptr
+                .map(|p| std::mem::transmute::<FarProc, RefreshImmersiveColorPolicyStateFn>(p)),
+            allow_dark_window: allow_ptr
+                .map(|p| std::mem::transmute::<FarProc, AllowDarkModeForWindowFn>(p)),
+            set_preferred_app_mode: set_ptr
+                .map(|p| std::mem::transmute::<FarProc, SetPreferredAppModeFn>(p)),
+            flush_menu_themes: flush_ptr
+                .map(|p| std::mem::transmute::<FarProc, FlushMenuThemesFn>(p)),
         }
     })
 }
@@ -526,7 +251,7 @@ pub(crate) fn is_windows_dark() -> bool {
             &mut size,
         )
     };
-    status == ERROR_SUCCESS as i32 && data == 0
+    status == ERROR_SUCCESS && data == 0
 }
 
 pub(crate) fn apply_window_dark_mode(hwnd: Handle, dark: bool) {
@@ -575,31 +300,31 @@ pub(crate) fn apply_control_theme(hwnd: Handle, dark: bool, kind: ControlTheme) 
     }
 
     if kind == ControlTheme::ComboBox {
-        let mut cbi = ComboBoxInfo {
-            cb_size: size_of::<ComboBoxInfo>() as u32,
-            rc_item: ThemeRect::default(),
-            rc_button: ThemeRect::default(),
-            state_button: 0,
-            hwnd_combo: null_mut(),
-            hwnd_item: null_mut(),
-            hwnd_list: null_mut(),
+        let mut cbi = COMBOBOXINFO {
+            cbSize: size_of::<COMBOBOXINFO>() as u32,
+            rcItem: RECT::default(),
+            rcButton: RECT::default(),
+            stateButton: 0,
+            hwndCombo: null_mut(),
+            hwndItem: null_mut(),
+            hwndList: null_mut(),
         };
         if unsafe { GetComboBoxInfo(hwnd, &mut cbi) } != 0 {
-            if !cbi.hwnd_list.is_null() {
-                allow_dark_mode_for_window(cbi.hwnd_list, dark);
+            if !cbi.hwndList.is_null() {
+                allow_dark_mode_for_window(cbi.hwndList, dark);
                 unsafe {
                     let _ = SetWindowTheme(
-                        cbi.hwnd_list,
+                        cbi.hwndList,
                         if dark { explorer.as_ptr() } else { null() },
                         null(),
                     );
                 }
             }
-            if !cbi.hwnd_item.is_null() {
-                allow_dark_mode_for_window(cbi.hwnd_item, dark);
+            if !cbi.hwndItem.is_null() {
+                allow_dark_mode_for_window(cbi.hwndItem, dark);
                 unsafe {
                     let _ = SetWindowTheme(
-                        cbi.hwnd_item,
+                        cbi.hwndItem,
                         if dark { explorer.as_ptr() } else { null() },
                         null(),
                     );
@@ -607,7 +332,8 @@ pub(crate) fn apply_control_theme(hwnd: Handle, dark: bool, kind: ControlTheme) 
             }
         }
         unsafe {
-            let _ = SetWindowSubclass(hwnd, combo_subclass_proc, COMBO_SUBCLASS_ID, usize::from(dark));
+            let proc = Some(combo_subclass_proc as SubclassProc);
+            let _ = SetWindowSubclass(hwnd, proc, COMBO_SUBCLASS_ID, usize::from(dark));
         }
     }
 }
@@ -622,7 +348,7 @@ unsafe extern "system" fn combo_subclass_proc(
 ) -> isize {
     if msg == WM_NCDESTROY {
         unsafe {
-            let _ = RemoveWindowSubclass(hwnd, combo_subclass_proc, id_subclass);
+            let _ = RemoveWindowSubclass(hwnd, Some(combo_subclass_proc), id_subclass);
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
     }
@@ -634,11 +360,11 @@ unsafe extern "system" fn combo_subclass_proc(
     match msg {
         WM_ERASEBKGND => return 1,
         WM_MOUSEMOVE => {
-            let mut tme = TrackMouseEventStruct {
-                cb_size: size_of::<TrackMouseEventStruct>() as u32,
-                dw_flags: TME_LEAVE,
-                hwnd_track: hwnd,
-                dw_hover_time: 0,
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
             };
             unsafe {
                 let _ = TrackMouseEvent(&mut tme);
@@ -668,14 +394,14 @@ unsafe extern "system" fn combo_subclass_proc(
 }
 
 fn paint_dark_combobox(hwnd: Handle) {
-    let mut ps = PaintStruct::default();
+    let mut ps = PAINTSTRUCT::default();
     let hdc = begin_paint(hwnd, &mut ps);
     if hdc.is_null() {
         end_paint(hwnd, &ps);
         return;
     }
 
-    let mut rc = ThemeRect::default();
+    let mut rc = RECT::default();
     unsafe {
         GetClientRect(hwnd, &mut rc);
     }
@@ -685,8 +411,8 @@ fn paint_dark_combobox(hwnd: Handle) {
     let focused = unsafe { GetFocus() == hwnd };
     let mut hot = false;
     if enabled {
-        let mut pt = ThemePoint::default();
-        let mut wrc = ThemeRect::default();
+        let mut pt = POINT::default();
+        let mut wrc = RECT::default();
         if unsafe { GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd, &mut wrc) != 0 } {
             hot = pt.x >= wrc.left && pt.x < wrc.right && pt.y >= wrc.top && pt.y < wrc.bottom;
         }
@@ -744,7 +470,7 @@ fn paint_dark_combobox(hwnd: Handle) {
                 let left_pad = scale_dpi(8, dpi);
                 let right_pad = scale_dpi(26, dpi);
                 let text_left = (rc.left + left_pad).min(rc.right);
-                let mut text_rc = ThemeRect {
+                let mut text_rc = RECT {
                     left: text_left,
                     top: rc.top,
                     right: (rc.right - right_pad).max(text_left),
@@ -773,18 +499,18 @@ fn paint_dark_combobox(hwnd: Handle) {
     let hw = scale_dpi(4, dpi).max(3);
     let hh = scale_dpi(2, dpi).max(2);
     let stroke = ((dpi as i32 + 48) / 96).clamp(1, 3) as u32;
-    let lb = LogBrush {
-        lb_style: BS_SOLID_BRUSH,
-        lb_color: if enabled {
+    let lb = LOGBRUSH {
+        lbStyle: BS_SOLID,
+        lbColor: if enabled {
             DARK_COMBO_ARROW
         } else {
             DARK_COMBO_ARROW_DISABLED
         },
-        lb_hatch: 0,
+        lbHatch: 0,
     };
     let chev_pen = unsafe {
         ExtCreatePen(
-            (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32 | PS_JOIN_ROUND,
+            (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
             stroke,
             &lb,
             0,
@@ -919,7 +645,7 @@ impl ThemePalette {
     }
 
     pub fn fill_rect(&self, hdc: Handle, left: i32, top: i32, right: i32, bottom: i32, color: u32) {
-        fill_solid(hdc, &ThemeRect { left, top, right, bottom }, color);
+        fill_solid(hdc, &RECT { left, top, right, bottom }, color);
     }
 
     /// A rounded rectangle filled with `fill`, its border in `border`
@@ -931,7 +657,7 @@ impl ThemePalette {
         fill: u32,
         border: u32,
     ) {
-        round_rect(hdc, &ThemeRect { left: rc.0, top: rc.1, right: rc.2, bottom: rc.3 }, radius, fill, border);
+        round_rect(hdc, &RECT { left: rc.0, top: rc.1, right: rc.2, bottom: rc.3 }, radius, fill, border);
     }
 
     /// The colors of a label: `fg` on the window or on the area of the pages
@@ -953,14 +679,13 @@ impl ThemePalette {
         if hwnd.is_null() || hdc.is_null() {
             return 0;
         }
-        let mut rc = ThemeRect::default();
+        let mut rc = RECT::default();
         unsafe {
             GetClientRect(hwnd, &mut rc);
             FillRect(hdc, &rc, self.bg_brush);
         }
         1
     }
-
 
     pub fn handle_ctlcolor_disabled_edit(&self, hdc: Handle) -> isize {
         unsafe {
@@ -1028,7 +753,7 @@ impl Drop for ThemePalette {
     }
 }
 
-fn fill_solid(hdc: Handle, rc: &ThemeRect, color: u32) {
+fn fill_solid(hdc: Handle, rc: &RECT, color: u32) {
     let brush = unsafe { CreateSolidBrush(color) };
     if !brush.is_null() {
         unsafe {
@@ -1038,7 +763,7 @@ fn fill_solid(hdc: Handle, rc: &ThemeRect, color: u32) {
     }
 }
 
-fn round_rect(hdc: Handle, rc: &ThemeRect, radius: i32, fill: u32, border: u32) {
+fn round_rect(hdc: Handle, rc: &RECT, radius: i32, fill: u32, border: u32) {
     let pen = unsafe { CreatePen(PS_SOLID, 1, border) };
     let brush = unsafe { CreateSolidBrush(fill) };
     unsafe {
@@ -1070,7 +795,7 @@ pub(crate) fn system_accent_color() -> u32 {
         )
     };
     // ABGR: the low 24 bits are a COLORREF
-    if status == ERROR_SUCCESS as i32 { data & 0x00FF_FFFF } else { DEFAULT_ACCENT }
+    if status == ERROR_SUCCESS { data & 0x00FF_FFFF } else { DEFAULT_ACCENT }
 }
 
 fn is_dark_color(color: u32) -> bool {
@@ -1114,7 +839,7 @@ fn has_button_shield(hwnd: Handle) -> bool {
 pub(crate) fn draw_icon(hdc: Handle, icon: Handle, x: i32, y: i32, size: i32) {
     if !hdc.is_null() && !icon.is_null() {
         unsafe {
-            DrawIconEx(hdc, x, y, icon, size, size, 0, null_mut(), 0x0003 /* DI_NORMAL */);
+            DrawIconEx(hdc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
         }
     }
 }
@@ -1140,11 +865,11 @@ pub(crate) fn handle_dark_button_custom_draw(
     if !palette.dark || lparam == 0 {
         return None;
     }
-    let nm = unsafe { &*(lparam as *const NmCustomDraw) };
-    if nm.hdr.code != NM_CUSTOMDRAW || nm.dw_draw_stage != CDDS_PREPAINT {
+    let nm = unsafe { &*(lparam as *const NMCUSTOMDRAW) };
+    if nm.hdr.code != NM_CUSTOMDRAW || nm.dwDrawStage != CDDS_PREPAINT {
         return None;
     }
-    let ctrl = nm.hdr.hwnd_from;
+    let ctrl = nm.hdr.hwndFrom;
     // Only the buttons: other controls send NM_CUSTOMDRAW too, and their styles can look like a
     // button type (e.g. a tooltip, TTS_ALWAYSTIP | TTS_NOPREFIX = BS_AUTOCHECKBOX, was drawn as a
     // check box with its text cut on one line)
@@ -1155,13 +880,13 @@ pub(crate) fn handle_dark_button_custom_draw(
     let style = (unsafe { GetWindowLongPtrW(ctrl, GWL_STYLE) } as u32) & BS_TYPEMASK;
     let is_check = matches!(style, BS_CHECKBOX | BS_AUTOCHECKBOX);
     let is_radio = matches!(style, BS_RADIOBUTTON | BS_AUTORADIOBUTTON);
-    if matches!(style, BS_PUSHBUTTON_TYPE | BS_DEFPUSHBUTTON_TYPE) {
+    if matches!(style, BS_PUSHBUTTON | BS_DEFPUSHBUTTON) {
         return Some(draw_dark_push_button(
             parent,
             nm,
             dpi,
             palette,
-            accent_default && style == BS_DEFPUSHBUTTON_TYPE,
+            accent_default && style == BS_DEFPUSHBUTTON,
         ));
     }
     if !is_check && !is_radio {
@@ -1171,9 +896,9 @@ pub(crate) fn handle_dark_button_custom_draw(
     let hdc = nm.hdc;
     let checked = unsafe { SendMessageW(ctrl, BM_GETCHECK, 0, 0) } as usize == BST_CHECKED;
     let enabled = unsafe { IsWindowEnabled(ctrl) != 0 }
-        && (nm.u_item_state & (CDIS_DISABLED | CDIS_GRAYED)) == 0;
-    let pressed = (nm.u_item_state & CDIS_SELECTED) != 0;
-    let hot = (nm.u_item_state & CDIS_HOT) != 0;
+        && (nm.uItemState & (CDIS_DISABLED | CDIS_GRAYED)) == 0;
+    let pressed = (nm.uItemState & CDIS_SELECTED) != 0;
+    let hot = (nm.uItemState & CDIS_HOT) != 0;
     let ui_state = if !parent.is_null() {
         unsafe { SendMessageW(parent, WM_QUERYUISTATE, 0, 0) }
     } else {
@@ -1181,7 +906,7 @@ pub(crate) fn handle_dark_button_custom_draw(
     };
     let hide_focus = (ui_state & UISF_HIDEFOCUS) != 0;
     let hide_accel = (ui_state & UISF_HIDEACCEL) != 0;
-    let has_focus = ((nm.u_item_state & CDIS_FOCUS) != 0 || unsafe { GetFocus() == ctrl })
+    let has_focus = ((nm.uItemState & CDIS_FOCUS) != 0 || unsafe { GetFocus() == ctrl })
         && !hide_focus
         && enabled;
 
@@ -1235,14 +960,14 @@ pub(crate) fn handle_dark_button_custom_draw(
                 palette.disabled_color
             };
             let stroke = (box_sz / 7).clamp(1, 4) as u32;
-            let lb = LogBrush {
-                lb_style: BS_SOLID_BRUSH,
-                lb_color: check_col,
-                lb_hatch: 0,
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: check_col,
+                lbHatch: 0,
             };
             let check_pen = unsafe {
                 ExtCreatePen(
-                    (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32 | PS_JOIN_ROUND,
+                    (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
                     stroke,
                     &lb,
                     0,
@@ -1333,7 +1058,7 @@ pub(crate) fn handle_dark_button_custom_draw(
                 null_mut()
             };
             let gap = (7 * dpi as i32 + 48) / 96;
-            let mut text_rc = ThemeRect {
+            let mut text_rc = RECT {
                 left: bx + box_sz + gap,
                 top: nm.rc.top,
                 right: nm.rc.right,
@@ -1357,7 +1082,7 @@ pub(crate) fn handle_dark_button_custom_draw(
             }
 
             if has_focus {
-                let mut focus_rc = ThemeRect {
+                let mut focus_rc = RECT {
                     left: text_rc.left,
                     top: text_rc.top,
                     right: text_rc.right,
@@ -1375,7 +1100,7 @@ pub(crate) fn handle_dark_button_custom_draw(
                 let txt_h = focus_rc.bottom - focus_rc.top;
                 let cy = nm.rc.top + (nm.rc.bottom - nm.rc.top - txt_h) / 2;
                 let pad = (2 * dpi as i32 + 48) / 96;
-                let draw_focus = ThemeRect {
+                let draw_focus = RECT {
                     left: (focus_rc.left - pad).max(nm.rc.left),
                     top: (cy - pad).max(nm.rc.top),
                     right: (focus_rc.right + pad).min(nm.rc.right),
@@ -1395,23 +1120,20 @@ pub(crate) fn handle_dark_button_custom_draw(
     Some(CDRF_SKIPDEFAULT)
 }
 
-const BS_PUSHBUTTON_TYPE: u32 = 0x00;
-const BS_DEFPUSHBUTTON_TYPE: u32 = 0x01;
-
 fn draw_dark_push_button(
     parent: Handle,
-    nm: &NmCustomDraw,
+    nm: &NMCUSTOMDRAW,
     dpi: u32,
     palette: &ThemePalette,
     accent: bool,
 ) -> isize {
-    let ctrl = nm.hdr.hwnd_from;
+    let ctrl = nm.hdr.hwndFrom;
     let hdc = nm.hdc;
     let rc = nm.rc;
     let enabled = unsafe { IsWindowEnabled(ctrl) != 0 }
-        && (nm.u_item_state & (CDIS_DISABLED | CDIS_GRAYED)) == 0;
-    let pressed = enabled && (nm.u_item_state & CDIS_SELECTED) != 0;
-    let hot = enabled && (nm.u_item_state & CDIS_HOT) != 0;
+        && (nm.uItemState & (CDIS_DISABLED | CDIS_GRAYED)) == 0;
+    let pressed = enabled && (nm.uItemState & CDIS_SELECTED) != 0;
+    let hot = enabled && (nm.uItemState & CDIS_HOT) != 0;
     let ui_state = if parent.is_null() {
         0
     } else {
@@ -1419,7 +1141,7 @@ fn draw_dark_push_button(
     };
     let has_focus = enabled
         && (ui_state & UISF_HIDEFOCUS) == 0
-        && ((nm.u_item_state & CDIS_FOCUS) != 0 || unsafe { GetFocus() == ctrl });
+        && ((nm.uItemState & CDIS_FOCUS) != 0 || unsafe { GetFocus() == ctrl });
 
     unsafe {
         DrawThemeParentBackground(ctrl, hdc, &rc);
@@ -1467,7 +1189,7 @@ fn draw_dark_push_button(
     if (ui_state & UISF_HIDEACCEL) != 0 {
         flags |= DT_HIDEPREFIX;
     }
-    let mut measure = ThemeRect { left: 0, top: 0, right: rc.right - rc.left, bottom: rc.bottom - rc.top };
+    let mut measure = RECT { left: 0, top: 0, right: rc.right - rc.left, bottom: rc.bottom - rc.top };
     if copied > 0 {
         unsafe {
             DrawTextW(hdc, buf.as_ptr(), copied, &mut measure, flags | DT_CALCRECT);
@@ -1485,7 +1207,7 @@ fn draw_dark_push_button(
         x += icon_sz + icon_gap;
     }
     if copied > 0 {
-        let mut text_rc = ThemeRect { left: x, top: rc.top, right: rc.right, bottom: rc.bottom };
+        let mut text_rc = RECT { left: x, top: rc.top, right: rc.right, bottom: rc.bottom };
         unsafe {
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, text);
@@ -1498,7 +1220,7 @@ fn draw_dark_push_button(
 
     if has_focus && !accent {
         let inset = scale_dpi(3, dpi);
-        let focus = ThemeRect {
+        let focus = RECT {
             left: rc.left + inset,
             top: rc.top + inset,
             right: rc.right - inset,
@@ -1528,18 +1250,18 @@ pub(crate) fn handle_owner_draw_listbox(
     let Some(dis) = list_draw_item(lparam) else {
         return false;
     };
-    let selected = (dis.item_state & ODS_SELECTED) != 0;
-    let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
+    let selected = (dis.itemState & ODS_SELECTED) != 0;
+    let focus = (dis.itemState & ODS_FOCUS) != 0 && !hides_focus(parent);
     draw_nav_item(dis, dpi, palette, selected, focus);
     true
 }
 
-fn list_draw_item<'a>(lparam: isize) -> Option<&'a DrawItemStruct> {
+fn list_draw_item<'a>(lparam: isize) -> Option<&'a DRAWITEMSTRUCT> {
     if lparam == 0 {
         return None;
     }
-    let dis = unsafe { &*(lparam as *const DrawItemStruct) };
-    (dis.ctl_type == ODT_LISTBOX && !dis.hdc.is_null() && !dis.hwnd_item.is_null()).then_some(dis)
+    let dis = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+    (dis.CtlType == ODT_LISTBOX && !dis.hDC.is_null() && !dis.hwndItem.is_null()).then_some(dis)
 }
 
 /// The focus rectangles hidden (until the keyboard is used)
@@ -1564,11 +1286,11 @@ fn blend(a: u32, b: u32, t: f64) -> u32 {
 
 /// The fill of an item of a list of programs: a selected one on a tint of the highlight, stronger
 /// while the list has the focus (its text keeps its color, e.g. the gray of one not found)
-fn list_item_color(dis: &DrawItemStruct, palette: &ThemePalette, selected: bool) -> u32 {
-    if !selected || dis.item_id == u32::MAX {
+fn list_item_color(dis: &DRAWITEMSTRUCT, palette: &ThemePalette, selected: bool) -> u32 {
+    if !selected || dis.itemID == u32::MAX {
         return palette.surface_color;
     }
-    let list_focused = unsafe { GetFocus() } == dis.hwnd_item;
+    let list_focused = unsafe { GetFocus() } == dis.hwndItem;
     if palette.dark {
         blend(palette.surface_color, DARK_EXCL_SELECTED_BG, if list_focused { 0.7 } else { 0.4 })
     } else {
@@ -1593,28 +1315,28 @@ pub(crate) fn handle_owner_draw_window_item(
     let Some(dis) = list_draw_item(lparam) else {
         return false;
     };
-    let selected = (dis.item_state & ODS_SELECTED) != 0;
-    let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
-    fill_solid(dis.hdc, &dis.rc_item, list_item_color(dis, palette, selected));
-    if let Some(&(icon, title, program)) = items.get(dis.item_id as usize) {
-        let rc = dis.rc_item;
+    let selected = (dis.itemState & ODS_SELECTED) != 0;
+    let focus = (dis.itemState & ODS_FOCUS) != 0 && !hides_focus(parent);
+    fill_solid(dis.hDC, &dis.rcItem, list_item_color(dis, palette, selected));
+    if let Some(&(icon, title, program)) = items.get(dis.itemID as usize) {
+        let rc = dis.rcItem;
         let pad = scale_dpi(6, dpi);
         if !icon.is_null() {
             let y = rc.top + (rc.bottom - rc.top - icon_size) / 2;
-            draw_icon(dis.hdc, icon, rc.left + pad, y, icon_size);
+            draw_icon(dis.hDC, icon, rc.left + pad, y, icon_size);
         }
-        let title_rc = ThemeRect {
+        let title_rc = RECT {
             right: (rc.left + program_left - pad).max(rc.left),
             ..rc
         };
         let wide: Vec<u16> = title.encode_utf16().collect();
         let text_left = pad + icon_size + pad;
-        draw_owner_item_text(dis.hdc, dis.hwnd_item, title_rc, text_left, 0, palette.text_color, true, &wide);
+        draw_owner_item_text(dis.hDC, dis.hwndItem, title_rc, text_left, 0, palette.text_color, true, &wide);
         let wide: Vec<u16> = program.encode_utf16().collect();
-        draw_owner_item_text(dis.hdc, dis.hwnd_item, rc, program_left, pad, palette.text_color, true, &wide);
+        draw_owner_item_text(dis.hDC, dis.hwndItem, rc, program_left, pad, palette.text_color, true, &wide);
     }
     if focus {
-        unsafe { DrawFocusRect(dis.hdc, &dis.rc_item) };
+        unsafe { DrawFocusRect(dis.hDC, &dis.rcItem) };
     }
     true
 }
@@ -1638,25 +1360,25 @@ pub(crate) fn handle_owner_draw_excluded_item(
     let Some(dis) = list_draw_item(lparam) else {
         return false;
     };
-    let selected = (dis.item_state & ODS_SELECTED) != 0;
-    let focus = (dis.item_state & ODS_FOCUS) != 0 && !hides_focus(parent);
+    let selected = (dis.itemState & ODS_SELECTED) != 0;
+    let focus = (dis.itemState & ODS_FOCUS) != 0 && !hides_focus(parent);
 
-    fill_solid(dis.hdc, &dis.rc_item, list_item_color(dis, palette, selected));
+    fill_solid(dis.hDC, &dis.rcItem, list_item_color(dis, palette, selected));
 
-    if let Some((text, found)) = items.get(dis.item_id as usize) {
+    if let Some((text, found)) = items.get(dis.itemID as usize) {
         let found = *found;
-        let rc = dis.rc_item;
+        let rc = dis.rcItem;
         if !found && !warning.is_null() {
             let y = rc.top + (rc.bottom - rc.top - icon_size) / 2;
-            draw_icon(dis.hdc, warning, rc.left + scale_dpi(2, dpi), y, icon_size);
+            draw_icon(dis.hDC, warning, rc.left + scale_dpi(2, dpi), y, icon_size);
         }
         let color = if found { palette.text_color } else { palette.muted_color };
         let wide: Vec<u16> = text.encode_utf16().collect();
-        draw_owner_item_text(dis.hdc, dis.hwnd_item, rc, text_left, 0, color, false, &wide);
+        draw_owner_item_text(dis.hDC, dis.hwndItem, rc, text_left, 0, color, false, &wide);
     }
 
     if focus {
-        unsafe { DrawFocusRect(dis.hdc, &dis.rc_item) };
+        unsafe { DrawFocusRect(dis.hDC, &dis.rcItem) };
     }
     true
 }
@@ -1666,34 +1388,34 @@ pub(crate) const NAV_ITEM_GAP: i32 = 4;
 
 /// An item of the list of the pages, as a flat button (as in the .NET version): on the background
 /// of the window, filled (tinted with the accent when selected, with the accent bar of Windows 11)
-fn draw_nav_item(dis: &DrawItemStruct, dpi: u32, palette: &ThemePalette, selected: bool, focus: bool) {
-    let rc = dis.rc_item;
-    fill_solid(dis.hdc, &rc, palette.bg_color);
-    if dis.item_id == u32::MAX {
+fn draw_nav_item(dis: &DRAWITEMSTRUCT, dpi: u32, palette: &ThemePalette, selected: bool, focus: bool) {
+    let rc = dis.rcItem;
+    fill_solid(dis.hDC, &rc, palette.bg_color);
+    if dis.itemID == u32::MAX {
         return;
     }
-    let item = ThemeRect {
+    let item = RECT {
         left: rc.left,
         top: rc.top,
         right: rc.right,
         bottom: rc.bottom - scale_dpi(NAV_ITEM_GAP, dpi),
     };
     let fill = palette.nav_item_color(selected);
-    round_rect(dis.hdc, &item, scale_dpi(6, dpi).max(3), fill, fill);
+    round_rect(dis.hDC, &item, scale_dpi(6, dpi).max(3), fill, fill);
     if selected {
-        draw_left_accent_bar(dis.hdc, item, dpi, palette.dark, 7);
+        draw_left_accent_bar(dis.hDC, item, dpi, palette.dark, 7);
     }
 
-    let text_len = unsafe { SendMessageW(dis.hwnd_item, LB_GETTEXTLEN, dis.item_id as usize, 0) };
+    let text_len = unsafe { SendMessageW(dis.hwndItem, LB_GETTEXTLEN, dis.itemID as usize, 0) };
     if text_len > 0 {
         let mut buf = vec![0u16; text_len as usize + 1];
         let copied = unsafe {
-            SendMessageW(dis.hwnd_item, LB_GETTEXT, dis.item_id as usize, buf.as_mut_ptr() as isize)
+            SendMessageW(dis.hwndItem, LB_GETTEXT, dis.itemID as usize, buf.as_mut_ptr() as isize)
         };
         if copied > 0 {
             draw_owner_item_text(
-                dis.hdc,
-                dis.hwnd_item,
+                dis.hDC,
+                dis.hwndItem,
                 item,
                 scale_dpi(14, dpi),
                 scale_dpi(4, dpi),
@@ -1706,16 +1428,16 @@ fn draw_nav_item(dis: &DrawItemStruct, dpi: u32, palette: &ThemePalette, selecte
 
     if focus {
         let inset = scale_dpi(2, dpi);
-        let focus_rc = ThemeRect {
+        let focus_rc = RECT {
             left: item.left + inset,
             top: item.top + inset,
             right: item.right - inset,
             bottom: item.bottom - inset,
         };
         unsafe {
-            SetTextColor(dis.hdc, palette.text_color);
-            SetBkColor(dis.hdc, fill);
-            DrawFocusRect(dis.hdc, &focus_rc);
+            SetTextColor(dis.hDC, palette.text_color);
+            SetBkColor(dis.hDC, fill);
+            DrawFocusRect(dis.hDC, &focus_rc);
         }
     }
 }
@@ -1727,7 +1449,8 @@ pub(crate) fn apply_updown_theme(hwnd: Handle, dark: bool) {
         return;
     }
     unsafe {
-        let _ = SetWindowSubclass(hwnd, updown_subclass_proc, UPDOWN_SUBCLASS_ID, usize::from(dark));
+        let proc = Some(updown_subclass_proc as SubclassProc);
+        let _ = SetWindowSubclass(hwnd, proc, UPDOWN_SUBCLASS_ID, usize::from(dark));
     }
     unsafe {
         let _ = InvalidateRect(hwnd, null(), 1);
@@ -1742,12 +1465,9 @@ unsafe extern "system" fn updown_subclass_proc(
     id_subclass: usize,
     dw_ref_data: usize,
 ) -> isize {
-    const WM_LBUTTONDOWN: u32 = 0x0201;
-    const WM_CAPTURECHANGED: u32 = 0x0215;
-    const WM_TIMER: u32 = 0x0113;
     match msg {
         WM_NCDESTROY => unsafe {
-            let _ = RemoveWindowSubclass(hwnd, updown_subclass_proc, id_subclass);
+            let _ = RemoveWindowSubclass(hwnd, Some(updown_subclass_proc), id_subclass);
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         },
         WM_ERASEBKGND => return 1,
@@ -1756,11 +1476,11 @@ unsafe extern "system" fn updown_subclass_proc(
             return 0;
         }
         WM_MOUSEMOVE => {
-            let mut tme = TrackMouseEventStruct {
-                cb_size: size_of::<TrackMouseEventStruct>() as u32,
-                dw_flags: TME_LEAVE,
-                hwnd_track: hwnd,
-                dw_hover_time: 0,
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
             };
             unsafe {
                 let _ = TrackMouseEvent(&mut tme);
@@ -1780,13 +1500,13 @@ unsafe extern "system" fn updown_subclass_proc(
 }
 
 fn paint_updown(hwnd: Handle, dark: bool) {
-    let mut ps = PaintStruct::default();
+    let mut ps = PAINTSTRUCT::default();
     let hdc = begin_paint(hwnd, &mut ps);
     if hdc.is_null() {
         end_paint(hwnd, &ps);
         return;
     }
-    let mut rc = ThemeRect::default();
+    let mut rc = RECT::default();
     unsafe {
         GetClientRect(hwnd, &mut rc);
     }
@@ -1816,7 +1536,7 @@ fn paint_updown(hwnd: Handle, dark: bool) {
     // The half under the cursor: hot, pressed while the button is held on it
     let mut hot_half: Option<bool> = None; // Some(false): left (down), Some(true): right (up)
     if enabled {
-        let mut pt = ThemePoint::default();
+        let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 }
             && pt.x >= rc.left
             && pt.x < rc.right
@@ -1826,18 +1546,18 @@ fn paint_updown(hwnd: Handle, dark: bool) {
             hot_half = Some(pt.x >= (rc.left + rc.right) / 2);
         }
     }
-    let held = unsafe { GetCapture() == hwnd && GetKeyState(0x01 /* VK_LBUTTON */) < 0 };
+    let held = unsafe { GetCapture() == hwnd && GetKeyState(VK_LBUTTON as i32) < 0 };
 
     let mid = (rc.left + rc.right) / 2;
     let halves = [
-        (false, ThemeRect { left: rc.left, top: rc.top, right: mid, bottom: rc.bottom }),
-        (true, ThemeRect { left: mid, top: rc.top, right: rc.right, bottom: rc.bottom }),
+        (false, RECT { left: rc.left, top: rc.top, right: mid, bottom: rc.bottom }),
+        (true, RECT { left: mid, top: rc.top, right: rc.right, bottom: rc.bottom }),
     ];
     let pad = scale_dpi(1, dpi);
     for (up, half) in halves {
         if hot_half == Some(up) {
             let col = if held { pressed_col } else { hot_col };
-            let inner = ThemeRect {
+            let inner = RECT {
                 left: half.left + pad,
                 top: half.top + pad,
                 right: half.right - pad,
@@ -1850,13 +1570,19 @@ fn paint_updown(hwnd: Handle, dark: bool) {
         let hw = scale_dpi(4, dpi).max(3);
         let hh = scale_dpi(2, dpi).max(2);
         let stroke = ((dpi as i32 + 48) / 96).clamp(1, 3) as u32;
-        let lb = LogBrush {
-            lb_style: BS_SOLID_BRUSH,
-            lb_color: if enabled { arrow } else { arrow_disabled },
-            lb_hatch: 0,
+        let lb = LOGBRUSH {
+            lbStyle: BS_SOLID,
+            lbColor: if enabled { arrow } else { arrow_disabled },
+            lbHatch: 0,
         };
         let pen = unsafe {
-            ExtCreatePen((PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32 | PS_JOIN_ROUND, stroke, &lb, 0, null())
+            ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
+                stroke,
+                &lb,
+                0,
+                null(),
+            )
         };
         if !pen.is_null() {
             // ▼ on the left (down), ▲ on the right (up)
@@ -1885,15 +1611,15 @@ pub(crate) fn handle_owner_draw_combobox(
     if lparam == 0 {
         return false;
     }
-    let dis = unsafe { &*(lparam as *const DrawItemStruct) };
-    if dis.ctl_type != ODT_COMBOBOX || dis.hdc.is_null() || dis.hwnd_item.is_null() {
+    let dis = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+    if dis.CtlType != ODT_COMBOBOX || dis.hDC.is_null() || dis.hwndItem.is_null() {
         return false;
     }
 
-    let is_edit_face = (dis.item_state & ODS_COMBOBOXEDIT) != 0;
-    let selected = (dis.item_state & ODS_SELECTED) != 0;
-    let disabled = (dis.item_state & ODS_DISABLED) != 0;
-    let focused = (dis.item_state & ODS_FOCUS) != 0;
+    let is_edit_face = (dis.itemState & ODS_COMBOBOXEDIT) != 0;
+    let selected = (dis.itemState & ODS_SELECTED) != 0;
+    let disabled = (dis.itemState & ODS_DISABLED) != 0;
+    let focused = (dis.itemState & ODS_FOCUS) != 0;
     let ui_state = if !parent.is_null() {
         unsafe { SendMessageW(parent, WM_QUERYUISTATE, 0, 0) }
     } else {
@@ -1934,25 +1660,25 @@ pub(crate) fn handle_owner_draw_combobox(
     let bg_brush = unsafe { CreateSolidBrush(bg_color) };
     if !bg_brush.is_null() {
         unsafe {
-            FillRect(dis.hdc, &dis.rc_item, bg_brush);
+            FillRect(dis.hDC, &dis.rcItem, bg_brush);
             DeleteObject(bg_brush);
         }
     }
 
     if draw_accent {
-        draw_left_accent_bar(dis.hdc, dis.rc_item, dpi, palette.dark, 4);
+        draw_left_accent_bar(dis.hDC, dis.rcItem, dpi, palette.dark, 4);
     }
 
-    if dis.item_id != u32::MAX {
+    if dis.itemID != u32::MAX {
         let text_len =
-            unsafe { SendMessageW(dis.hwnd_item, CB_GETLBTEXTLEN, dis.item_id as usize, 0) };
+            unsafe { SendMessageW(dis.hwndItem, CB_GETLBTEXTLEN, dis.itemID as usize, 0) };
         if text_len > 0 {
             let mut buf = vec![0u16; text_len as usize + 1];
             let copied = unsafe {
                 SendMessageW(
-                    dis.hwnd_item,
+                    dis.hwndItem,
                     CB_GETLBTEXT,
-                    dis.item_id as usize,
+                    dis.itemID as usize,
                     buf.as_mut_ptr() as isize,
                 )
             };
@@ -1969,9 +1695,9 @@ pub(crate) fn handle_owner_draw_combobox(
                 );
                 let right_pad = scale_dpi(4, dpi);
                 draw_owner_item_text(
-                    dis.hdc,
-                    dis.hwnd_item,
-                    dis.rc_item,
+                    dis.hDC,
+                    dis.hwndItem,
+                    dis.rcItem,
                     left_pad,
                     right_pad,
                     fg_color,
@@ -1984,18 +1710,18 @@ pub(crate) fn handle_owner_draw_combobox(
 
     if focused && !hide_focus && !is_edit_face {
         unsafe {
-            DrawFocusRect(dis.hdc, &dis.rc_item);
+            DrawFocusRect(dis.hDC, &dis.rcItem);
         }
     }
 
     true
 }
 
-fn draw_left_accent_bar(hdc: Handle, rc: ThemeRect, dpi: u32, dark: bool, inset_dp: i32) {
+fn draw_left_accent_bar(hdc: Handle, rc: RECT, dpi: u32, dark: bool, inset_dp: i32) {
     let bar_x = rc.left + scale_dpi(2, dpi);
     let bar_w = scale_dpi(3, dpi).max(2);
     let inset_y = scale_dpi(inset_dp, dpi);
-    let bar_rc = ThemeRect {
+    let bar_rc = RECT {
         left: bar_x,
         top: (rc.top + inset_y).min(rc.bottom),
         right: (bar_x + bar_w).min(rc.right),
@@ -2014,7 +1740,7 @@ fn draw_left_accent_bar(hdc: Handle, rc: ThemeRect, dpi: u32, dark: bool, inset_
 fn draw_owner_item_text(
     hdc: Handle,
     hwnd_item: Handle,
-    rc_item: ThemeRect,
+    rc_item: RECT,
     left_pad: i32,
     right_pad: i32,
     fg_color: u32,
@@ -2028,7 +1754,7 @@ fn draw_owner_item_text(
         null_mut()
     };
     let text_left = rc_item.left + left_pad;
-    let mut text_rc = ThemeRect {
+    let mut text_rc = RECT {
         left: text_left.min(rc_item.right),
         top: rc_item.top,
         right: (rc_item.right - right_pad).max(text_left.min(rc_item.right)),
@@ -2090,7 +1816,7 @@ impl ThemeWatcher {
                         &mut hkey,
                     )
                 };
-                if opened != ERROR_SUCCESS as i32 || hkey.is_null() {
+                if opened != ERROR_SUCCESS || hkey.is_null() {
                     return;
                 }
                 let change_event = unsafe { CreateEventW(null_mut(), 0, 0, null()) };
@@ -2110,7 +1836,7 @@ impl ThemeWatcher {
                             1,
                         )
                     };
-                    if res != ERROR_SUCCESS as i32 {
+                    if res != ERROR_SUCCESS {
                         break;
                     }
                     let current_dark = is_windows_dark();

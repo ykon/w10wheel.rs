@@ -28,7 +28,7 @@ use crate::ui_win32::{
     BN_CLICKED, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CW_USEDEFAULT, ComApartment, EN_CHANGE,
     ES_AUTOHSCROLL, FontHandle, Handle, LB_ADDSTRING, LB_GETCARETINDEX, LB_GETSELCOUNT,
     LB_GETSELITEMS, LB_RESETCONTENT, LB_SETITEMHEIGHT, LB_SETSEL, LBN_SELCHANGE, LBS_EXTENDEDSEL,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT, UiFontKind,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, SS_LEFT, UiFontKind,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DRAWITEM, WM_ERASEBKGND, WM_NCDESTROY, WM_NOTIFY, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
     WS_DISABLED, WS_EX_CONTROLPARENT, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -37,24 +37,25 @@ use crate::ui_win32::{
     move_window, register_window_class, run_modal_loop, scale, send_msg, set_focus, set_font,
     set_user_data, set_window_icon, set_window_text, to_wide, user_data,
 };
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::System::SystemServices::{SS_NOPREFIX, SS_PATHELLIPSIS};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, BM_SETSTYLE, DM_GETDEFID, GetClientRect, GetDlgItem, IDC_ARROW, PostMessageW,
+};
 
 const CLASS: &str = "W10WheelWindowsDialog";
-const IDC_ARROW: usize = 32512;
 const ID_LIST: u16 = 101;
 const ID_REFRESH: u16 = 102;
 const ID_FILTER: u16 = 103;
-const LBN_DBLCLK: u16 = 2;
-const LBN_SETFOCUS: u16 = 4;
-const LBN_KILLFOCUS: u16 = 5;
-const EN_SETFOCUS: u16 = 0x0100;
-const EN_KILLFOCUS: u16 = 0x0200;
-const SS_NOPREFIX: u32 = 0x0080;
-const SS_PATHELLIPSIS: u32 = 0x8000;
-const DM_GETDEFID: u32 = 0x0400;
-const DC_HASDEFID: isize = 0x534B;
-const BM_SETSTYLE: u32 = 0x00F4;
-const BS_NOTIFY: u32 = 0x4000;
-const BN_SETFOCUS: u16 = 6;
+const LBN_DBLCLK: u16 = WindowsAndMessaging::LBN_DBLCLK as u16;
+const LBN_SETFOCUS: u16 = WindowsAndMessaging::LBN_SETFOCUS as u16;
+const LBN_KILLFOCUS: u16 = WindowsAndMessaging::LBN_KILLFOCUS as u16;
+const EN_SETFOCUS: u16 = WindowsAndMessaging::EN_SETFOCUS as u16;
+const EN_KILLFOCUS: u16 = WindowsAndMessaging::EN_KILLFOCUS as u16;
+const DC_HASDEFID: isize = WindowsAndMessaging::DC_HASDEFID as isize;
+const BS_NOTIFY: u32 = WindowsAndMessaging::BS_NOTIFY as u32;
+const BN_SETFOCUS: u16 = WindowsAndMessaging::BN_SETFOCUS as u16;
 
 // The layout at 96 DPI: the filter (in its box), the headers of the columns, the list (in its box),
 // the entry of the window chosen and the note under it, and Refresh on the left of the buttons, OK
@@ -76,14 +77,6 @@ const ITEM_H: i32 = 24;
 const ICON: i32 = 16;
 // The padding in an item: before the icon, between it and the title, after the texts
 const PAD: i32 = 6;
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn GetFocus() -> Handle;
-    fn GetDlgItem(hwnd: Handle, id: i32) -> Handle;
-    fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
-}
 
 /// The windows found by a listing, and the icons of the programs that had none
 struct Listed {
@@ -542,7 +535,7 @@ impl WindowsDialog {
     /// hidden by them
     fn fit_columns(&mut self) {
         let pad = scale(PAD, self.dpi);
-        let mut client = Rect::default();
+        let mut client = RECT::default();
         unsafe { GetClientRect(self.list, &mut client) };
         let width = client.right - client.left;
         self.program_left = (width - self.program_width - 2 * pad).max(width / 2);

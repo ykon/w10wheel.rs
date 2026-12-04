@@ -9,6 +9,11 @@ use std::time::Duration;
 
 use crate::config::{Config, CustomTableState, UiLanguage};
 use crate::program_list::{ListKind, ProgramList, ProgramListFile};
+use windows_sys::Win32::Foundation::{self, GENERIC_READ, GENERIC_WRITE};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    SetFileInformationByHandle,
+};
 
 pub const PROGRAM_NAME: &str = "W10Wheel";
 pub const DEFAULT_PROFILE: &str = "Default";
@@ -18,8 +23,8 @@ const PROP_EXT: &str = "properties";
 const INVALID_FILE_CHARS: &str = "\"<>|:*?\\/";
 const REPLACE_RETRY_COUNT: usize = 3;
 const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(10);
-pub(crate) const ERROR_ACCESS_DENIED: i32 = 5;
-const ERROR_CANT_RESOLVE_FILENAME: i32 = 1921;
+pub(crate) const ERROR_ACCESS_DENIED: i32 = Foundation::ERROR_ACCESS_DENIED as i32;
+const ERROR_CANT_RESOLVE_FILENAME: i32 = Foundation::ERROR_CANT_RESOLVE_FILENAME as i32;
 
 static TEMP_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
@@ -105,20 +110,6 @@ impl TextFile {
         }
     }
 }
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn ReplaceFileW(
-        replaced: *const u16,
-        replacement: *const u16,
-        backup: *const u16,
-        flags: u32,
-        exclude: *mut std::ffi::c_void,
-        reserved: *mut std::ffi::c_void,
-    ) -> i32;
-}
-
-const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x0000_0002;
 
 /// A path of this length or longer, in UTF-16 units with its NUL, is given the `\\?\` prefix, as
 /// std does for its own calls (MAX_PATH less the 12 units that a directory must leave for a 8.3
@@ -683,7 +674,7 @@ impl NewProfileFile {
         let file = OpenOptions::new()
             // write: needed by OpenOptions for create_new (the access is access_mode)
             .write(true)
-            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE_ACCESS)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
             .share_mode(0)
             .create_new(true)
             .open(path)?;
@@ -700,14 +691,13 @@ impl NewProfileFile {
     fn discard(self) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
 
-        // FILE_DISPOSITION_INFO { DeleteFile: TRUE }
-        let delete: u8 = 1;
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         let ok = unsafe {
             SetFileInformationByHandle(
                 self.file.as_raw_handle(),
-                FILE_DISPOSITION_INFO_CLASS,
-                (&raw const delete).cast(),
-                size_of::<u8>() as u32,
+                FileDispositionInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
             )
         };
         if ok == 0 {
@@ -716,21 +706,6 @@ impl NewProfileFile {
         Ok(())
     }
 }
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn SetFileInformationByHandle(
-        file: std::os::windows::io::RawHandle,
-        class: u32,
-        info: *const std::ffi::c_void,
-        size: u32,
-    ) -> i32;
-}
-
-const DELETE_ACCESS: u32 = 0x0001_0000;
-const GENERIC_READ: u32 = 0x8000_0000;
-const GENERIC_WRITE: u32 = 0x4000_0000;
-const FILE_DISPOSITION_INFO_CLASS: u32 = 4;
 
 pub fn delete_profile(dir: &Path, name: &str) -> io::Result<()> {
     if name == DEFAULT_PROFILE {
@@ -1813,13 +1788,9 @@ mod tests {
         Ok(())
     }
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetFileAttributesW(file_name: *const u16, attributes: u32) -> i32;
-    }
-
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, SetFileAttributesW,
+    };
 
     fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
         if unsafe { SetFileAttributesW(wide_path(path).as_ptr(), attributes) } == 0 {

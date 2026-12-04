@@ -16,101 +16,29 @@ use w10wheel::{
 };
 
 use crate::icons::IconHandle;
+use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::Graphics::Dwm::{self, DwmGetWindowAttribute};
+use windows_sys::Win32::Storage::Packaging::Appx::{
+    _PACKAGE_INFO_REFERENCE, ClosePackageInfo, GetPackageApplicationIds, GetPackagesByPackageFamily,
+    OpenPackageInfoByFullName,
+};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::Shell::{
+    SHFILEINFOW, SHGetFileInfoW, SHGFI_DISPLAYNAME, SHGFI_ICON, SHGFI_PIDL, SHGFI_SMALLICON,
+    SHParseDisplayName,
+};
+use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, EnumWindows, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, GW_OWNER, GWL_EXSTYLE, IsWindowVisible,
+};
 
 type Handle = *mut c_void;
 
-const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
-const SHGFI_ICON: u32 = 0x100;
-const SHGFI_DISPLAYNAME: u32 = 0x200;
-const SHGFI_SMALLICON: u32 = 0x1;
-const SHGFI_PIDL: u32 = 0x8;
-const GWL_EXSTYLE: i32 = -20;
-const GW_OWNER: u32 = 4;
-const WS_EX_TOOLWINDOW: isize = 0x80;
-const WS_EX_APPWINDOW: isize = 0x40000;
-const DWMWA_CLOAKED: u32 = 14;
-
-#[repr(C)]
-struct ShFileInfoW {
-    icon: Handle,
-    icon_index: i32,
-    attributes: u32,
-    display_name: [u16; 260],
-    type_name: [u16; 80],
-}
-
-impl ShFileInfoW {
-    fn new() -> Self {
-        Self {
-            icon: null_mut(),
-            icon_index: 0,
-            attributes: 0,
-            display_name: [0; 260],
-            type_name: [0; 80],
-        }
-    }
-}
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn SHParseDisplayName(
-        name: *const u16,
-        bind_ctx: Handle,
-        pidl: *mut Handle,
-        sfgao_in: u32,
-        sfgao_out: *mut u32,
-    ) -> i32;
-    fn SHGetFileInfoW(
-        path: *const u16,
-        file_attributes: u32,
-        info: *mut ShFileInfoW,
-        info_size: u32,
-        flags: u32,
-    ) -> usize;
-}
-
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoTaskMemFree(pv: Handle);
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetPackagesByPackageFamily(
-        family: *const u16,
-        count: *mut u32,
-        full_names: *mut *mut u16,
-        buffer_length: *mut u32,
-        buffer: *mut u16,
-    ) -> i32;
-    fn OpenPackageInfoByFullName(full_name: *const u16, reserved: u32, info: *mut Handle) -> i32;
-    fn GetPackageApplicationIds(
-        info: Handle,
-        length: *mut u32,
-        buffer: *mut u8,
-        count: *mut u32,
-    ) -> i32;
-    fn ClosePackageInfo(info: Handle) -> i32;
-    fn GetCurrentProcessId() -> u32;
-}
-
-type EnumWindowsProc = unsafe extern "system" fn(hwnd: Handle, lparam: isize) -> i32;
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn EnumWindows(proc: EnumWindowsProc, lparam: isize) -> i32;
-    fn IsWindowVisible(hwnd: Handle) -> i32;
-    fn GetWindowTextLengthW(hwnd: Handle) -> i32;
-    fn GetWindowTextW(hwnd: Handle, text: *mut u16, max_count: i32) -> i32;
-    fn GetWindow(hwnd: Handle, cmd: u32) -> Handle;
-    fn GetShellWindow() -> Handle;
-    fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
-}
-
-#[link(name = "dwmapi")]
-unsafe extern "system" {
-    fn DwmGetWindowAttribute(hwnd: Handle, attribute: u32, value: *mut c_void, size: u32) -> i32;
-}
+const WS_EX_TOOLWINDOW: isize = WindowsAndMessaging::WS_EX_TOOLWINDOW as isize;
+const WS_EX_APPWINDOW: isize = WindowsAndMessaging::WS_EX_APPWINDOW as isize;
+const DWMWA_CLOAKED: u32 = Dwm::DWMWA_CLOAKED as u32;
 
 fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -125,21 +53,22 @@ fn from_wide_z(buf: &[u16]) -> String {
 /// None if it is not installed (for this user), or hidden from the Start menu
 fn with_app_item<R>(app_id: &str, f: impl FnOnce(Handle) -> Option<R>) -> Option<R> {
     let name = wide_z(&format!("shell:AppsFolder\\{app_id}"));
-    let mut pidl: Handle = null_mut();
+    let mut pidl: *mut ITEMIDLIST = null_mut();
     if unsafe { SHParseDisplayName(name.as_ptr(), null_mut(), &mut pidl, 0, null_mut()) } < 0
         || pidl.is_null()
     {
         return None;
     }
-    let result = f(pidl);
-    unsafe { CoTaskMemFree(pidl) };
+    let result = f(pidl.cast());
+    unsafe { CoTaskMemFree(pidl.cast()) };
     result
 }
 
 /// SHGetFileInfo of a PIDL or a path
-fn file_info(target: *const u16, flags: u32) -> Option<ShFileInfoW> {
-    let mut info = ShFileInfoW::new();
-    let ok = unsafe { SHGetFileInfoW(target, 0, &mut info, size_of::<ShFileInfoW>() as u32, flags) };
+fn file_info(target: *const u16, flags: u32) -> Option<SHFILEINFOW> {
+    let mut info = SHFILEINFOW::default();
+    let size = size_of::<SHFILEINFOW>() as u32;
+    let ok = unsafe { SHGetFileInfoW(target, 0, &mut info, size, flags) };
     (ok != 0).then_some(info)
 }
 
@@ -148,7 +77,7 @@ fn file_info(target: *const u16, flags: u32) -> Option<ShFileInfoW> {
 pub(crate) fn app_name(app_id: &str) -> Option<String> {
     with_app_item(app_id, |pidl| {
         let info = file_info(pidl as *const u16, SHGFI_PIDL | SHGFI_DISPLAYNAME)?;
-        let name = from_wide_z(&info.display_name);
+        let name = from_wide_z(&info.szDisplayName);
         (!name.is_empty()).then_some(name)
     })
 }
@@ -162,7 +91,7 @@ pub(crate) fn entry_icon(entry: &str) -> Option<IconHandle> {
         })?,
         None => file_info(wide_z(entry).as_ptr(), SHGFI_ICON | SHGFI_SMALLICON)?,
     };
-    IconHandle::from_raw(info.icon)
+    IconHandle::from_raw(info.hIcon)
 }
 
 /// The full names of the packages of a family installed (for this user). An error, or a size of 0,
@@ -209,7 +138,7 @@ fn packages_of_family(family: &str) -> Vec<String> {
 /// the ID of each Application after the family and "!")
 fn apps_of_package(full_name: &str) -> Vec<String> {
     let name = wide_z(full_name);
-    let mut info: Handle = null_mut();
+    let mut info: *mut _PACKAGE_INFO_REFERENCE = null_mut();
     if unsafe { OpenPackageInfoByFullName(name.as_ptr(), 0, &mut info) } != 0 || info.is_null() {
         return Vec::new();
     }
@@ -359,7 +288,7 @@ unsafe extern "system" fn collect_window(hwnd: Handle, lparam: isize) -> i32 {
 /// only those whose program is known (`entry_of_window`)
 pub(crate) fn open_windows() -> Vec<OpenWindow> {
     let mut handles: Vec<Handle> = Vec::new();
-    unsafe { EnumWindows(collect_window, &mut handles as *mut Vec<Handle> as isize) };
+    unsafe { EnumWindows(Some(collect_window), &mut handles as *mut Vec<Handle> as isize) };
     let own = unsafe { GetCurrentProcessId() };
     handles
         .into_iter()
@@ -393,6 +322,7 @@ mod tests {
 
     use super::*;
     use crate::ui_win32::ComApartment;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
 
     #[test]
     fn a_program_is_found_by_its_full_path_only() {
@@ -464,25 +394,6 @@ mod tests {
             );
             assert_ne!(Path::new(&window.entry), own.as_path());
         }
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn CreateWindowExW(
-            ex_style: u32,
-            class: *const u16,
-            title: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            width: i32,
-            height: i32,
-            parent: Handle,
-            menu: Handle,
-            instance: Handle,
-            param: Handle,
-        ) -> Handle;
-        fn DestroyWindow(hwnd: Handle) -> i32;
     }
 
     #[test]

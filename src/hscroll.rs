@@ -6,33 +6,33 @@
 //! sent (to a program that may not answer).
 
 use std::collections::HashSet;
-use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
 use crate::program_list::ProgramMatcher;
 use crate::sender::Point;
 use crate::win32::{self, Handle};
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, FindWindowExW, GA_PARENT, GA_ROOT, GetAncestor, GetWindowInfo, GetWindowLongPtrW,
+    GetWindowRect, GWL_STYLE, IsWindowVisible, PostMessageW, RealGetWindowClassW,
+    SPI_GETWHEELSCROLLCHARS, SystemParametersInfoW, WINDOWINFO, WM_HSCROLL,
+};
 
-const GWL_STYLE: i32 = -16;
-const GA_PARENT: u32 = 1;
-const GA_ROOT: u32 = 2;
 /// A scroll bar of the window (shown), disabled; of a ScrollBar control: vertical, a size box or
 /// grip (at the corner of a window, no scroll bar), else horizontal
-const WS_HSCROLL: isize = 0x0010_0000;
-const WS_DISABLED: isize = 0x0800_0000;
-const SBS_VERT: isize = 0x0001;
-const SBS_SIZEBOX: isize = 0x0008;
-const SBS_SIZEGRIP: isize = 0x0010;
-const WM_HSCROLL: u32 = 0x0114;
-const SB_LINELEFT: usize = 0;
-const SB_LINERIGHT: usize = 1;
-const SB_PAGELEFT: usize = 2;
-const SB_PAGERIGHT: usize = 3;
-const SB_ENDSCROLL: usize = 8;
-/// The characters scrolled by a notch of the horizontal wheel (WHEEL_PAGESCROLL: a page)
-const SPI_GETWHEELSCROLLCHARS: u32 = 0x006C;
+const WS_HSCROLL: isize = WindowsAndMessaging::WS_HSCROLL as isize;
+const WS_DISABLED: isize = WindowsAndMessaging::WS_DISABLED as isize;
+const SBS_VERT: isize = WindowsAndMessaging::SBS_VERT as isize;
+const SBS_SIZEBOX: isize = WindowsAndMessaging::SBS_SIZEBOX as isize;
+const SBS_SIZEGRIP: isize = WindowsAndMessaging::SBS_SIZEGRIP as isize;
+const SB_LINELEFT: usize = WindowsAndMessaging::SB_LINELEFT as usize;
+const SB_LINERIGHT: usize = WindowsAndMessaging::SB_LINERIGHT as usize;
+const SB_PAGELEFT: usize = WindowsAndMessaging::SB_PAGELEFT as usize;
+const SB_PAGERIGHT: usize = WindowsAndMessaging::SB_PAGERIGHT as usize;
+const SB_ENDSCROLL: usize = WindowsAndMessaging::SB_ENDSCROLL as usize;
+/// SPI_GETWHEELSCROLLCHARS (the characters scrolled by a notch of the horizontal wheel): a page
 const WHEEL_PAGESCROLL: u32 = u32::MAX;
-const WHEEL_DELTA: i64 = 120;
+const WHEEL_DELTA: i64 = WindowsAndMessaging::WHEEL_DELTA as i64;
 /// No more characters a notch: more would post many messages by a move, on the hook thread
 const CHARS_MAX: u32 = 100;
 /// Its default, if Windows' setting cannot be read
@@ -44,7 +44,6 @@ const LINES_MAX: i64 = 100;
 const CLASS_NAME_LEN: usize = 64;
 
 /// A rectangle of the screen: right and bottom out of it
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rect {
     pub left: i32,
@@ -66,40 +65,10 @@ impl Rect {
     }
 }
 
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
-    fn IsWindowVisible(hwnd: Handle) -> i32;
-    fn RealGetWindowClassW(hwnd: Handle, class_name: *mut u16, max_count: u32) -> u32;
-    fn GetAncestor(hwnd: Handle, flags: u32) -> Handle;
-    fn FindWindowExW(
-        parent: Handle,
-        child_after: Handle,
-        class: *const u16,
-        window: *const u16,
-    ) -> Handle;
-    fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn GetWindowInfo(hwnd: Handle, info: *mut WindowInfo) -> i32;
-    fn PostMessageW(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
-    fn SystemParametersInfoW(action: u32, param: u32, pv_param: *mut c_void, win_ini: u32) -> i32;
-}
-
-/// A window's rectangles on the screen (GetWindowInfo): rc_client, its client area (where its
-/// children are shown), its left the smaller for a right-to-left window too (ClientToScreen gives
-/// the right edge of a mirrored window: WS_EX_LAYOUTRTL)
-#[repr(C)]
-#[derive(Default)]
-struct WindowInfo {
-    cb_size: u32,
-    rc_window: Rect,
-    rc_client: Rect,
-    style: u32,
-    ex_style: u32,
-    window_status: u32,
-    cx_window_borders: u32,
-    cy_window_borders: u32,
-    atom_window_type: u16,
-    creator_version: u16,
+impl From<RECT> for Rect {
+    fn from(r: RECT) -> Self {
+        Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    }
 }
 
 /// The window posted WM_HSCROLL: the one with a scroll bar of its own (bar 0), or the parent of a
@@ -420,18 +389,20 @@ impl BarWindows for Win32BarWindows {
     }
 
     fn rect(&self, hwnd: usize) -> Option<Rect> {
-        let mut rect = Rect::default();
-        (unsafe { GetWindowRect(hwnd as Handle, &mut rect) } != 0).then_some(rect)
+        let mut rect = RECT::default();
+        (unsafe { GetWindowRect(hwnd as Handle, &mut rect) } != 0).then_some(rect.into())
     }
 
     /// By GetWindowInfo, not GetClientRect and ClientToScreen: of a right-to-left window
-    /// (mirrored), that gives the right edge as its left
+    /// (mirrored), that gives the right edge as its left. rcClient: its client area (where its
+    /// children are shown), its left the smaller for a right-to-left window too (ClientToScreen
+    /// gives the right edge of a mirrored window: WS_EX_LAYOUTRTL)
     fn client_rect(&self, hwnd: usize) -> Option<Rect> {
-        let mut info = WindowInfo {
-            cb_size: size_of::<WindowInfo>() as u32,
+        let mut info = WINDOWINFO {
+            cbSize: size_of::<WINDOWINFO>() as u32,
             ..Default::default()
         };
-        (unsafe { GetWindowInfo(hwnd as Handle, &mut info) } != 0).then_some(info.rc_client)
+        (unsafe { GetWindowInfo(hwnd as Handle, &mut info) } != 0).then_some(info.rcClient.into())
     }
 }
 
