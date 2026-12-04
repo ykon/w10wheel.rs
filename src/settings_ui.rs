@@ -832,7 +832,12 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         if matches!(
             mis.ctl_id as u16,
-            ID_PROFILE_COMBO | ID_LANG_COMBO | ID_PRIORITY_COMBO | ID_MOUSE_COMBO | ID_KB_COMBO
+            ID_PROFILE_COMBO
+                | ID_LANG_COMBO
+                | ID_PRIORITY_COMBO
+                | ID_MOUSE_COMBO
+                | ID_KB_COMBO
+                | ID_NOTCH_SOUND_COMBO
         ) {
             mis.item_height = scale(24, dpi).max(16) as u32;
             return 1;
@@ -880,6 +885,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     | ID_PRIORITY_COMBO
                     | ID_MOUSE_COMBO
                     | ID_KB_COMBO
+                    | ID_NOTCH_SOUND_COMBO
             ) && handle_owner_draw_combobox(hwnd, lparam, state.dpi, &state.palette)
             {
                 return 1;
@@ -3156,29 +3162,26 @@ impl SettingsState {
 
     fn commit_valid_dirty_numbers(&mut self) {
         let mut changed = false;
+        let mut notch_volume_changed = false;
         for idx in 0..self.numbers.len() {
             if self.numbers[idx].dirty && self.commit_number_index(idx, false) {
                 changed = true;
+                notch_volume_changed |= self.numbers[idx].edit_id == ID_NOTCH_VOLUME_EDIT;
             }
         }
         if changed {
             self.push_config_and_save();
             self.refresh_all();
+        }
+        // After the change is sent to the hook thread, as the other previews
+        if notch_volume_changed {
+            self.preview_notch_sound();
         }
     }
 
     fn commit_all_numbers(&mut self) {
         kill_timer(self.hwnd, NUMERIC_DEBOUNCE_TIMER);
-        let mut changed = false;
-        for idx in 0..self.numbers.len() {
-            if self.numbers[idx].dirty && self.commit_number_index(idx, false) {
-                changed = true;
-            }
-        }
-        if changed {
-            self.push_config_and_save();
-            self.refresh_all();
-        }
+        self.commit_valid_dirty_numbers();
     }
 
     fn drop_pending_numbers(&mut self) {
@@ -3231,11 +3234,11 @@ impl SettingsState {
         if standalone {
             if changed {
                 self.push_config_and_save();
+                if edit_id == ID_NOTCH_VOLUME_EDIT {
+                    self.preview_notch_sound();
+                }
             }
             self.refresh_all();
-        }
-        if changed && edit_id == ID_NOTCH_VOLUME_EDIT {
-            self.preview_notch_sound();
         }
         changed
     }
