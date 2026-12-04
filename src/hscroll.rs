@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     self, FindWindowExW, GA_PARENT, GA_ROOT, GetAncestor, GetWindowInfo, GetWindowLongPtrW,
     GetWindowRect, GWL_STYLE, IsWindowVisible, PostMessageW, RealGetWindowClassW,
-    SystemParametersInfoW, WINDOWINFO, WM_HSCROLL,
+    SPI_GETWHEELSCROLLCHARS, SystemParametersInfoW, WINDOWINFO, WM_HSCROLL,
 };
 
 /// A scroll bar of the window (shown), disabled; of a ScrollBar control: vertical, a size box or
@@ -30,8 +30,7 @@ const SB_LINERIGHT: usize = WindowsAndMessaging::SB_LINERIGHT as usize;
 const SB_PAGELEFT: usize = WindowsAndMessaging::SB_PAGELEFT as usize;
 const SB_PAGERIGHT: usize = WindowsAndMessaging::SB_PAGERIGHT as usize;
 const SB_ENDSCROLL: usize = WindowsAndMessaging::SB_ENDSCROLL as usize;
-/// The characters scrolled by a notch of the horizontal wheel (WHEEL_PAGESCROLL: a page)
-const SPI_GETWHEELSCROLLCHARS: u32 = WindowsAndMessaging::SPI_GETWHEELSCROLLCHARS;
+/// SPI_GETWHEELSCROLLCHARS (the characters scrolled by a notch of the horizontal wheel): a page
 const WHEEL_PAGESCROLL: u32 = u32::MAX;
 const WHEEL_DELTA: i64 = WindowsAndMessaging::WHEEL_DELTA as i64;
 /// No more characters a notch: more would post many messages by a move, on the hook thread

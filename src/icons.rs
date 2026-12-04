@@ -5,7 +5,8 @@ use std::ptr::null_mut;
 use std::sync::OnceLock;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::Shell::{
-    SHDefExtractIconW, SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO,
+    SHDefExtractIconW, SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO, SIID_ERROR,
+    SIID_INFO, SIID_SHIELD, SIID_WARNING,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, LR_DEFAULTCOLOR, SM_CXICON,
@@ -83,11 +84,12 @@ pub(crate) fn create_tray_icon(size: i32, paused: bool) -> Option<IconHandle> {
 /// The stock icons of the shell (as `SystemIcons.GetStockIcon` of the .NET version): drawn in the
 /// style of the running Windows (the flat ones of Windows 11), unlike `LoadIcon(IDI_*)`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub(crate) enum StockIcon {
-    Shield = 77,
-    Warning = 78,
-    Info = 79,
-    Error = 80,
+    Shield = SIID_SHIELD,
+    Warning = SIID_WARNING,
+    Info = SIID_INFO,
+    Error = SIID_ERROR,
 }
 
 /// A stock icon made at `size` pixels (not scaled from another size)

@@ -152,6 +152,7 @@ const ID_PROFILE_RELOAD: u16 = 105;
 const ID_NAV_LIST: u16 = 106;
 const ID_RESET_BTN: u16 = 107;
 const ID_CLOSE_BTN: u16 = 108;
+const IDCANCEL: u16 = WindowsAndMessaging::IDCANCEL as u16;
 
 // Page 0: General
 const ID_LANG_COMBO: u16 = 200;
@@ -2968,7 +2969,7 @@ impl SettingsState {
                     self.show_page(idx as u8);
                 }
             }
-            ID_CLOSE_BTN | 2 /* IDCANCEL */ if code == BN_CLICKED => {
+            ID_CLOSE_BTN | IDCANCEL if code == BN_CLICKED => {
                 self.commit_all_numbers();
                 show_window(self.hwnd, SW_HIDE);
             }

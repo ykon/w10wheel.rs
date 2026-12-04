@@ -11,7 +11,8 @@ use crate::config::{Config, CustomTableState, UiLanguage};
 use crate::program_list::{ListKind, ProgramList, ProgramListFile};
 use windows_sys::Win32::Foundation::{self, GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileInformationByHandle,
+    DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    SetFileInformationByHandle,
 };
 
 pub const PROGRAM_NAME: &str = "W10Wheel";
@@ -673,7 +674,7 @@ impl NewProfileFile {
         let file = OpenOptions::new()
             // write: needed by OpenOptions for create_new (the access is access_mode)
             .write(true)
-            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE_ACCESS)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
             .share_mode(0)
             .create_new(true)
             .open(path)?;
@@ -690,14 +691,13 @@ impl NewProfileFile {
     fn discard(self) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
 
-        // FILE_DISPOSITION_INFO { DeleteFile: TRUE }
-        let delete: u8 = 1;
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         let ok = unsafe {
             SetFileInformationByHandle(
                 self.file.as_raw_handle(),
                 FileDispositionInfo,
-                (&raw const delete).cast(),
-                size_of::<u8>() as u32,
+                (&raw const info).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
             )
         };
         if ok == 0 {
@@ -706,8 +706,6 @@ impl NewProfileFile {
         Ok(())
     }
 }
-
-const DELETE_ACCESS: u32 = 0x0001_0000;
 
 pub fn delete_profile(dir: &Path, name: &str) -> io::Result<()> {
     if name == DEFAULT_PROFILE {

@@ -55,7 +55,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GetAncestor,
     GetClassNameW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HWND_MESSAGE,
-    KBDLLHOOKSTRUCT, KillTimer, MSG, MSGFLT_ADD, MSGFLT_ALLOW, MSLLHOOKSTRUCT, PostMessageW,
+    KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
+    LLMHF_LOWER_IL_INJECTED, MSG, MSGFLT_ADD, MSGFLT_ALLOW, MSLLHOOKSTRUCT, PostMessageW,
     PostQuitMessage, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW,
     SendMessageTimeoutW, SetTimer, SetWindowsHookExW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
     SW_SHOWNORMAL, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WindowFromPoint, WM_ENDSESSION,
@@ -70,8 +71,8 @@ pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -
 
 const INITIAL_IMAGE_PATH_LEN: usize = 512;
 const MAX_IMAGE_PATH_LEN: usize = 32768;
-const KEY_INJECTED_FLAGS: u32 = 0x12; // LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED
-const MOUSE_INJECTED_FLAGS: u32 = 0x03; // LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
+const KEY_INJECTED_FLAGS: u32 = LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED;
+const MOUSE_INJECTED_FLAGS: u32 = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED;
 const POLL_WAIT_TIMER: usize = 1;
 const LOCK_FILE_NAME: &str = "W10Wheel.lock";
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
@@ -333,12 +334,15 @@ fn raw_motion(lparam: isize) -> Option<(i32, i32)> {
     // Win32 wrote at least RAWINPUT bytes into an 8-byte aligned buffer.
     const _: () = assert!(align_of::<RAWINPUT>() <= align_of::<u64>());
     let data = unsafe { &*ptr.cast::<RAWINPUT>() };
+    // The union read only as the type Windows wrote
+    if data.header.dwType != RIM_TYPEMOUSE {
+        return None;
+    }
     let mouse = unsafe { &data.data.mouse };
     // Any relative move, as Java and .NET take it: also one with no device (hDevice NULL: moves
     // injected by mouse software or drivers). usFlags can have other bits with a relative move
     // (e.g. MOUSE_MOVE_NOCOALESCE). W10Wheel's own wheel events carry no move (0, 0: ignored).
-    (data.header.dwType == RIM_TYPEMOUSE && mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0)
-        .then_some((mouse.lLastX, mouse.lLastY))
+    (mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0).then_some((mouse.lLastX, mouse.lLastY))
 }
 
 fn xbutton_from_mouse_data(mouse_data: u32) -> Option<MouseButton> {

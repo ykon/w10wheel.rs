@@ -9,15 +9,16 @@ use crate::ui_win32::{begin_paint, dpi_for_window, end_paint};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, POINT, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Dwm::{self, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    self, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, CreatePen, CreateSolidBrush,
-    DeleteObject, DrawFocusRect, DrawTextW, DT_CALCRECT, DT_END_ELLIPSIS, DT_HIDEPREFIX, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, Ellipse, ExtCreatePen, FillRect, GetSysColor,
-    InvalidateRect, LineTo, LOGBRUSH, MoveToEx, PAINTSTRUCT, PS_ENDCAP_ROUND, PS_GEOMETRIC,
-    PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    self, BS_SOLID, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, CreatePen,
+    CreateSolidBrush, DeleteObject, DrawFocusRect, DrawTextW, DT_CALCRECT, DT_END_ELLIPSIS,
+    DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, Ellipse, ExtCreatePen, FillRect,
+    GetSysColor, InvalidateRect, LineTo, LOGBRUSH, MoveToEx, PAINTSTRUCT, PS_ENDCAP_ROUND,
+    PS_GEOMETRIC, PS_JOIN_ROUND, PS_SOLID, RoundRect, ScreenToClient, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{
-    KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey, RegGetValueW,
+    HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey, RegGetValueW,
     RegNotifyChangeKeyValue, RegOpenKeyExW, RRF_RT_REG_DWORD,
 };
 use windows_sys::Win32::System::Threading::{
@@ -26,27 +27,27 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::{
     self, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_GRAYED, CDIS_HOT, CDIS_SELECTED,
     COMBOBOXINFO, DRAWITEMSTRUCT, DrawThemeParentBackground, GetComboBoxInfo, NMCUSTOMDRAW,
-    ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX, ODT_LISTBOX,
-    SetWindowTheme, WM_MOUSELEAVE,
+    NM_CUSTOMDRAW, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX,
+    ODT_LISTBOX, SetWindowTheme, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, GetKeyState, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_LBUTTON,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, BM_GETCHECK, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, DrawIconEx,
-    GetClassNameW, GetClientRect, GetCursorPos, GetPropW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, LB_GETTEXT, LB_GETTEXTLEN, PostMessageW,
-    RemovePropW, SendMessageW, SetPropW, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT, WM_KILLFOCUS, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_QUERYUISTATE, WM_SETFOCUS,
+    self, BM_GETCHECK, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, DI_NORMAL,
+    DrawIconEx, GetClassNameW, GetClientRect, GetCursorPos, GetPropW, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, LB_GETTEXT, LB_GETTEXTLEN,
+    PostMessageW, RemovePropW, SendMessageW, SetPropW, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CAPTURECHANGED, WM_CTLCOLORSTATIC, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
+    WM_QUERYUISTATE, WM_SETFOCUS, WM_TIMER,
 };
 
 type Handle = *mut c_void;
 
 pub(crate) use w10wheel::wm_app::THEME_CHANGED_MESSAGE;
-
-const HKEY_CURRENT_USER: Handle = 0x8000_0001_u32 as usize as Handle;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE as u32;
@@ -57,18 +58,17 @@ const UISF_HIDEFOCUS: isize = WindowsAndMessaging::UISF_HIDEFOCUS as isize;
 const UISF_HIDEACCEL: isize = WindowsAndMessaging::UISF_HIDEACCEL as isize;
 
 const BS_TYPEMASK: u32 = WindowsAndMessaging::BS_TYPEMASK as u32;
+const BS_PUSHBUTTON: u32 = WindowsAndMessaging::BS_PUSHBUTTON as u32;
+const BS_DEFPUSHBUTTON: u32 = WindowsAndMessaging::BS_DEFPUSHBUTTON as u32;
 const BS_CHECKBOX: u32 = WindowsAndMessaging::BS_CHECKBOX as u32;
 const BS_AUTOCHECKBOX: u32 = WindowsAndMessaging::BS_AUTOCHECKBOX as u32;
 const BS_RADIOBUTTON: u32 = WindowsAndMessaging::BS_RADIOBUTTON as u32;
 const BS_AUTORADIOBUTTON: u32 = WindowsAndMessaging::BS_AUTORADIOBUTTON as u32;
 
-const NM_CUSTOMDRAW: u32 = (-12i32) as u32;
 const CDRF_SKIPDEFAULT: isize = Controls::CDRF_SKIPDEFAULT as isize;
 
 const TRANSPARENT: i32 = Gdi::TRANSPARENT as i32;
 const OPAQUE: i32 = Gdi::OPAQUE as i32;
-const PS_JOIN_ROUND: u32 = Gdi::PS_JOIN_ROUND as u32;
-const BS_SOLID_BRUSH: u32 = 0;
 
 // COLORREF format: 0x00BBGGRR
 const DARK_BG: u32 = 0x0020_2020;
@@ -500,7 +500,7 @@ fn paint_dark_combobox(hwnd: Handle) {
     let hh = scale_dpi(2, dpi).max(2);
     let stroke = ((dpi as i32 + 48) / 96).clamp(1, 3) as u32;
     let lb = LOGBRUSH {
-        lbStyle: BS_SOLID_BRUSH,
+        lbStyle: BS_SOLID,
         lbColor: if enabled {
             DARK_COMBO_ARROW
         } else {
@@ -510,7 +510,7 @@ fn paint_dark_combobox(hwnd: Handle) {
     };
     let chev_pen = unsafe {
         ExtCreatePen(
-            (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32 | PS_JOIN_ROUND,
+            (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
             stroke,
             &lb,
             0,
@@ -839,7 +839,7 @@ fn has_button_shield(hwnd: Handle) -> bool {
 pub(crate) fn draw_icon(hdc: Handle, icon: Handle, x: i32, y: i32, size: i32) {
     if !hdc.is_null() && !icon.is_null() {
         unsafe {
-            DrawIconEx(hdc, x, y, icon, size, size, 0, null_mut(), 0x0003 /* DI_NORMAL */);
+            DrawIconEx(hdc, x, y, icon, size, size, 0, null_mut(), DI_NORMAL);
         }
     }
 }
@@ -880,13 +880,13 @@ pub(crate) fn handle_dark_button_custom_draw(
     let style = (unsafe { GetWindowLongPtrW(ctrl, GWL_STYLE) } as u32) & BS_TYPEMASK;
     let is_check = matches!(style, BS_CHECKBOX | BS_AUTOCHECKBOX);
     let is_radio = matches!(style, BS_RADIOBUTTON | BS_AUTORADIOBUTTON);
-    if matches!(style, BS_PUSHBUTTON_TYPE | BS_DEFPUSHBUTTON_TYPE) {
+    if matches!(style, BS_PUSHBUTTON | BS_DEFPUSHBUTTON) {
         return Some(draw_dark_push_button(
             parent,
             nm,
             dpi,
             palette,
-            accent_default && style == BS_DEFPUSHBUTTON_TYPE,
+            accent_default && style == BS_DEFPUSHBUTTON,
         ));
     }
     if !is_check && !is_radio {
@@ -961,13 +961,13 @@ pub(crate) fn handle_dark_button_custom_draw(
             };
             let stroke = (box_sz / 7).clamp(1, 4) as u32;
             let lb = LOGBRUSH {
-                lbStyle: BS_SOLID_BRUSH,
+                lbStyle: BS_SOLID,
                 lbColor: check_col,
                 lbHatch: 0,
             };
             let check_pen = unsafe {
                 ExtCreatePen(
-                    (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32 | PS_JOIN_ROUND,
+                    (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
                     stroke,
                     &lb,
                     0,
@@ -1119,9 +1119,6 @@ pub(crate) fn handle_dark_button_custom_draw(
 
     Some(CDRF_SKIPDEFAULT)
 }
-
-const BS_PUSHBUTTON_TYPE: u32 = 0x00;
-const BS_DEFPUSHBUTTON_TYPE: u32 = 0x01;
 
 fn draw_dark_push_button(
     parent: Handle,
@@ -1468,9 +1465,6 @@ unsafe extern "system" fn updown_subclass_proc(
     id_subclass: usize,
     dw_ref_data: usize,
 ) -> isize {
-    const WM_LBUTTONDOWN: u32 = 0x0201;
-    const WM_CAPTURECHANGED: u32 = 0x0215;
-    const WM_TIMER: u32 = 0x0113;
     match msg {
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(updown_subclass_proc), id_subclass);
@@ -1552,7 +1546,7 @@ fn paint_updown(hwnd: Handle, dark: bool) {
             hot_half = Some(pt.x >= (rc.left + rc.right) / 2);
         }
     }
-    let held = unsafe { GetCapture() == hwnd && GetKeyState(0x01 /* VK_LBUTTON */) < 0 };
+    let held = unsafe { GetCapture() == hwnd && GetKeyState(VK_LBUTTON as i32) < 0 };
 
     let mid = (rc.left + rc.right) / 2;
     let halves = [
@@ -1577,12 +1571,18 @@ fn paint_updown(hwnd: Handle, dark: bool) {
         let hh = scale_dpi(2, dpi).max(2);
         let stroke = ((dpi as i32 + 48) / 96).clamp(1, 3) as u32;
         let lb = LOGBRUSH {
-            lbStyle: BS_SOLID_BRUSH,
+            lbStyle: BS_SOLID,
             lbColor: if enabled { arrow } else { arrow_disabled },
             lbHatch: 0,
         };
         let pen = unsafe {
-            ExtCreatePen((PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32 | PS_JOIN_ROUND, stroke, &lb, 0, null())
+            ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND) as u32,
+                stroke,
+                &lb,
+                0,
+                null(),
+            )
         };
         if !pen.is_null() {
             // ▼ on the left (down), ▲ on the right (up)

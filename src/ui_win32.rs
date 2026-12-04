@@ -136,7 +136,7 @@ unsafe extern "system" fn cancel_system_dialog(hwnd: Handle, _: isize) -> i32 {
         && String::from_utf16_lossy(&buf[..len as usize]) == "#32770"
         && unsafe { IsWindowVisible(hwnd) } != 0
     {
-        unsafe { PostMessageW(hwnd, WM_COMMAND, 2 /* IDCANCEL */, 0) };
+        unsafe { PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0) };
     }
     1
 }
@@ -1210,11 +1210,13 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use windows_sys::Win32::UI::WindowsAndMessaging::LB_GETTEXT;
+
     use super::*;
 
     fn list_text(list: Handle, i: usize) -> String {
         let mut buf = vec![0u16; 256];
-        let n = send_msg(list, 0x0189 /* LB_GETTEXT */, i, buf.as_mut_ptr() as isize);
+        let n = send_msg(list, LB_GETTEXT, i, buf.as_mut_ptr() as isize);
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 
