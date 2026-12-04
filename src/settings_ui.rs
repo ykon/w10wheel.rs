@@ -5,7 +5,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use w10wheel::cli::OpenDialog;
-use w10wheel::config::{AccelPreset, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod};
+use w10wheel::config::{
+    AccelPreset, NotchSoundKind, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod,
+};
+use w10wheel::notch_sound;
 use w10wheel::locale::{
     format_custom_table_status, format_non_exe_warning, format_tooltip, remap_paused_text, store_status_key,
     tr,
@@ -187,6 +190,9 @@ const ID_V_WHEEL_MOVE_EDIT: u16 = 242;
 const ID_H_WHEEL_MOVE_EDIT: u16 = 243;
 const ID_QUICK_FIRST_CHK: u16 = 244;
 const ID_QUICK_TURN_CHK: u16 = 245;
+const ID_NOTCH_SOUND_CHK: u16 = 246;
+const ID_NOTCH_SOUND_COMBO: u16 = 247;
+const ID_NOTCH_VOLUME_EDIT: u16 = 248;
 
 // Page 5: VH Adjuster
 const ID_VHA_ENABLED_CHK: u16 = 250;
@@ -501,6 +507,9 @@ struct SettingsState {
     h_wheel_move_lbl: Handle,
     quick_first_chk: Handle,
     quick_turn_chk: Handle,
+    notch_sound_chk: Handle,
+    notch_sound_combo: Handle,
+    notch_volume_lbl: Handle,
 
     // Page 5
     vha_enabled_chk: Handle,
@@ -661,6 +670,9 @@ impl SettingsWindow {
             h_wheel_move_lbl: null_mut(),
             quick_first_chk: null_mut(),
             quick_turn_chk: null_mut(),
+            notch_sound_chk: null_mut(),
+            notch_sound_combo: null_mut(),
+            notch_volume_lbl: null_mut(),
             vha_enabled_chk: null_mut(),
             vha_fixed_radio: null_mut(),
             vha_switching_radio: null_mut(),
@@ -1863,6 +1875,41 @@ impl SettingsState {
             "Sends a notch at once when the move turns back, whatever the move",
             "quickTurn",
         );
+        // The vertical wheel only (TriggerEngine::on_raw_motion). Checking it, choosing a sound or
+        // changing the volume plays a click (notch_sound::preview).
+        self.notch_sound_chk = self.add_checkbox(
+            4,
+            "Notch Sound",
+            192,
+            254,
+            104,
+            ID_NOTCH_SOUND_CHK,
+            "Plays a click for each notch of the vertical wheel",
+            "notchSound, notchSoundType",
+        );
+        self.notch_sound_combo = self.add_combo(
+            4,
+            304,
+            252,
+            160,
+            140,
+            ID_NOTCH_SOUND_COMBO,
+            Some((
+                "Plays a click for each notch of the vertical wheel",
+                Some("notchSound, notchSoundType"),
+            )),
+        );
+        self.notch_volume_lbl = self.add_number_row(
+            4,
+            "Notch sound volume",
+            288,
+            ID_NOTCH_VOLUME_EDIT,
+            1,
+            100,
+            None,
+            "The volume of the notch sound (the volume mixer of Windows also sets it)",
+            "notchSoundVolume",
+        );
 
         // Page 5: VH Adjuster
         self.vha_enabled_chk = self.add_checkbox(
@@ -2048,6 +2095,7 @@ impl SettingsState {
             self.priority_combo,
             self.mouse_combo,
             self.kb_combo,
+            self.notch_sound_combo,
         ] {
             send_msg(
                 cb,
@@ -2210,6 +2258,16 @@ impl SettingsState {
         }
         if kb_sel >= 0 {
             send_msg(self.kb_combo, CB_SETCURSEL, kb_sel as usize, 0);
+        }
+
+        let notch_sel = send_msg(self.notch_sound_combo, CB_GETCURSEL, 0, 0);
+        send_msg(self.notch_sound_combo, CB_RESETCONTENT, 0, 0);
+        for kind in NotchSoundKind::ALL {
+            let w = to_wide(tr(lang, kind.as_property_value()));
+            send_msg(self.notch_sound_combo, CB_ADDSTRING, 0, w.as_ptr() as isize);
+        }
+        if notch_sel >= 0 {
+            send_msg(self.notch_sound_combo, CB_SETCURSEL, notch_sel as usize, 0);
         }
         self.refreshing = false;
     }
@@ -2433,6 +2491,23 @@ impl SettingsState {
             enable_window(self.quick_first_chk, rw);
             set_check(self.quick_turn_chk, cfg.quick_turn);
             enable_window(self.quick_turn_chk, rw);
+            set_check(self.notch_sound_chk, cfg.notch_sound);
+            enable_window(self.notch_sound_chk, rw);
+            enable_window(self.notch_sound_combo, rw && cfg.notch_sound);
+            let notch_idx = NotchSoundKind::ALL
+                .iter()
+                .position(|&k| k == cfg.notch_sound_type)
+                .unwrap_or(0);
+            send_msg(self.notch_sound_combo, CB_SETCURSEL, notch_idx, 0);
+            enable_number_row(
+                &mut self.disabled_labels,
+                self.notch_volume_lbl,
+                &mut self.numbers,
+                keep_pending,
+                ID_NOTCH_VOLUME_EDIT,
+                rw && cfg.notch_sound,
+                cfg.notch_sound_volume,
+            );
 
             // Page 5: VH Adjuster
             set_check(self.vha_enabled_chk, cfg.vh_adjuster_mode);
@@ -2700,6 +2775,31 @@ impl SettingsState {
             0,
         );
 
+        // Page 4: the sounds of the notch sound
+        let notch_content_w = self.fit_combo_width(
+            nf,
+            [UiLanguage::En, UiLanguage::Ja].into_iter().flat_map(|lang| {
+                NotchSoundKind::ALL
+                    .iter()
+                    .map(move |k| tr(lang, k.as_property_value()))
+            }),
+        );
+        let notch_box_w =
+            notch_content_w.clamp(scale(100, dpi), scale(PANEL_RIGHT - 12 - cols[4], dpi));
+        move_window(
+            self.notch_sound_combo,
+            scale(cols[4], dpi),
+            scale(252 + PAGE_DY, dpi),
+            notch_box_w,
+            scale(self.ctrl_logical_height(self.notch_sound_combo, 140), dpi),
+        );
+        send_msg(
+            self.notch_sound_combo,
+            CB_SETDROPPEDWIDTH,
+            notch_content_w.max(notch_box_w) as usize,
+            0,
+        );
+
         // Pages 6 and 7: Add from Window... / Browse... / Remove buttons
         for page in &self.lists {
             let mut x = scale(192 + PAGE_DX, dpi);
@@ -2778,6 +2878,7 @@ impl SettingsState {
         widen(0, logical(self.priority_lbl));
         widen(1, logical(self.mouse_chk) + CHECK_EXTRA);
         widen(1, logical(self.kb_chk) + CHECK_EXTRA);
+        widen(4, logical(self.notch_sound_chk) + CHECK_EXTRA);
         for nb in &self.numbers {
             widen(nb.page, logical(nb.label_hwnd));
         }
@@ -2788,10 +2889,10 @@ impl SettingsState {
     fn layout_value_columns(&mut self, cols: &[i32; PAGE_TITLES.len()]) {
         let dpi = self.dpi;
         // The check boxes before a combo box: up to the column (their tooltips cover their texts)
-        for chk in [self.mouse_chk, self.kb_chk] {
+        for (chk, page) in [(self.mouse_chk, 1), (self.kb_chk, 1), (self.notch_sound_chk, 4)] {
             if let Some(r) = client_rect_of(self.hwnd, chk) {
                 let x = scale(VALUE_LEFT, dpi);
-                move_window(chk, x, r.top, scale(cols[1] - VALUE_GAP / 2, dpi) - x, r.bottom - r.top);
+                move_window(chk, x, r.top, scale(cols[page] - VALUE_GAP / 2, dpi) - x, r.bottom - r.top);
             }
         }
         for lbl in [self.lang_lbl, self.priority_lbl] {
@@ -2946,6 +3047,20 @@ impl SettingsState {
                     },
                     false,
                 );
+            }
+            ID_NOTCH_SOUND_CHK if code == BN_CLICKED => {
+                let v = get_check(self.notch_sound_chk);
+                self.mutate_config(|cfg| cfg.notch_sound = v, false);
+                if v {
+                    self.preview_notch_sound();
+                }
+            }
+            ID_NOTCH_SOUND_COMBO if code == CBN_SELCHANGE => {
+                let idx = send_msg(self.notch_sound_combo, CB_GETCURSEL, 0, 0);
+                if let Some(&kind) = NotchSoundKind::ALL.get(idx as usize) {
+                    self.mutate_config(|cfg| cfg.notch_sound_type = kind, false);
+                    self.preview_notch_sound();
+                }
             }
             ID_KB_COMBO if code == CBN_SELCHANGE => {
                 let idx = send_msg(self.kb_combo, CB_GETCURSEL, 0, 0);
@@ -3103,6 +3218,7 @@ impl SettingsState {
                 ID_H_WHEEL_MOVE_EDIT => &mut cfg.h_wheel_move,
                 ID_FIRST_MIN_EDIT => &mut cfg.first_min_threshold,
                 ID_SWITCHING_EDIT => &mut cfg.switching_threshold,
+                ID_NOTCH_VOLUME_EDIT => &mut cfg.notch_sound_volume,
                 _ => return false,
             };
             if *target == clamped {
@@ -3118,7 +3234,17 @@ impl SettingsState {
             }
             self.refresh_all();
         }
+        if changed && edit_id == ID_NOTCH_VOLUME_EDIT {
+            self.preview_notch_sound();
+        }
         changed
+    }
+
+    /// One click of the notch sound as set (a change of it in the dialog)
+    fn preview_notch_sound(&self) {
+        let s = self.shared.borrow();
+        let cfg = s.store.config();
+        notch_sound::preview(cfg.notch_sound_type, cfg.notch_sound_volume);
     }
 
     fn push_config_and_save(&self) {

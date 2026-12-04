@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
-use crate::config::{Config, CustomTableState, Trigger, TriggerKey};
+use crate::config::{Config, CustomTableState, NotchSoundKind, Trigger, TriggerKey};
+use crate::notch_sound::NotchSoundConfig;
 use crate::program_list::{ListKind, ProgramMatcher};
 use crate::properties::ConfigStore;
 use crate::remap::{RemapConfig, RemapState, RemapTarget};
@@ -47,6 +48,7 @@ pub struct EngineConfig {
     pub exclusions: ProgramMatcher,
     /// The programs of H-Scroll Compatibility
     pub hscroll: ProgramMatcher,
+    pub notch_sound: NotchSoundConfig,
 }
 
 impl EngineConfig {
@@ -56,6 +58,7 @@ impl EngineConfig {
             trigger: TriggerConfig::from_config(config),
             exclusions: ProgramMatcher::default(),
             hscroll: ProgramMatcher::default(),
+            notch_sound: NotchSoundConfig::from_config(config),
         }
     }
 
@@ -135,6 +138,9 @@ pub trait TriggerHost {
     /// `count` of the same delta (more than one: the notches of a move in Real Wheel Mode), each
     /// an input of the wheel
     fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64);
+    /// The clicks of `count` notches of the vertical wheel sent in Real Wheel Mode, when the notch
+    /// sound is enabled (notch_sound::play)
+    fn play_notches(&mut self, count: u32, kind: NotchSoundKind, volume: i32);
     fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize);
     fn send_diff_point_click(
         &mut self,
@@ -1273,6 +1279,15 @@ impl TriggerEngine {
                 count += 1;
             }
             host.send_wheels(wheel_event, count, self.generation);
+            // The notch sound: the notches of the vertical wheel only (fewer clicks on a fast
+            // scroll: see notch_sound)
+            let notch = self.config.notch_sound;
+            if notch.enabled
+                && self.config.scroll.real_wheel_mode
+                && matches!(wheel_event, WheelEvent::Vertical(_))
+            {
+                host.play_notches(count, notch.kind, notch.volume);
+            }
             for _ in 0..count {
                 host.notify_scroll_activity();
             }
@@ -1554,6 +1569,8 @@ mod tests {
         hscroll_starts: Vec<(Point, bool)>,
         /// The count of each send_wheels
         wheel_counts: Vec<u32>,
+        /// The count of each play_notches
+        notches_played: Vec<u32>,
     }
 
     impl MockHost {
@@ -1569,6 +1586,7 @@ mod tests {
                 raw_input_fails: false,
                 hscroll_starts: Vec::new(),
                 wheel_counts: Vec::new(),
+                notches_played: Vec::new(),
             }
         }
 
@@ -1602,6 +1620,9 @@ mod tests {
         }
         fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>) {
             self.hscroll_starts.push((point, programs.is_some()));
+        }
+        fn play_notches(&mut self, count: u32, _kind: NotchSoundKind, _volume: i32) {
+            self.notches_played.push(count);
         }
         fn send_wheels(&mut self, event: WheelEvent, count: u32, _generation: u64) {
             self.wheel_counts.push(count);
@@ -2172,6 +2193,68 @@ mod tests {
             .collect();
         assert_eq!(wheels.len(), 10);
         assert!(wheels.iter().all(|&e| matches!(e, WheelEvent::Horizontal(d) if d.abs() == 120)));
+    }
+
+    /// A scroll of the middle trigger with the moves (as Raw Input gives them): the vertical and
+    /// the horizontal wheels sent, and the notches played
+    fn scroll_moves(cfg: &Config, moves: &[(i32, i32)]) -> (usize, usize, Vec<u32>) {
+        let mut engine = TriggerEngine::new(
+            EngineConfig::from_config(cfg, &CustomTableState::default()),
+            ResendTags::next_unique(),
+        );
+        let mut host = MockHost::new();
+        engine.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Middle), 30, 40, 10), &mut host);
+        assert!(engine.is_scrolling());
+        for (i, &(dx, dy)) in moves.iter().enumerate() {
+            engine.on_raw_motion(dx, dy, 20 + i as u32, &mut host);
+        }
+        let calls = host.take_calls();
+        let count = |vertical: bool| {
+            calls
+                .iter()
+                .filter(|c| match c {
+                    HostCall::Wheel(WheelEvent::Vertical(_)) => vertical,
+                    HostCall::Wheel(WheelEvent::Horizontal(_)) => !vertical,
+                    _ => false,
+                })
+                .count()
+        };
+        (count(true), count(false), host.notches_played)
+    }
+
+    #[test]
+    fn in_real_wheel_mode_the_notch_sound_plays_the_notches_of_each_move_of_the_vertical_wheel() {
+        let cfg = Config {
+            first_trigger: Trigger::Middle,
+            real_wheel_mode: true,
+            v_wheel_move: 10,
+            notch_sound: true,
+            ..Config::default()
+        };
+        // Half of a notch counted at the start: 5 + 40 makes 4 notches, 5 + 5 one, 3 none
+        let (v, _, played) = scroll_moves(&cfg, &[(0, 40), (0, 5), (0, 3)]);
+        assert_eq!(v, 5);
+        assert_eq!(played, [4, 1]);
+    }
+
+    #[test]
+    fn the_notch_sound_plays_nothing_disabled_out_of_real_wheel_mode_or_for_the_horizontal_wheel() {
+        let mut cfg = Config {
+            first_trigger: Trigger::Middle,
+            real_wheel_mode: true,
+            v_wheel_move: 10,
+            ..Config::default()
+        };
+        assert_eq!(scroll_moves(&cfg, &[(0, 40)]), (4, 0, vec![]));
+
+        cfg.notch_sound = true;
+        cfg.real_wheel_mode = false;
+        assert_eq!(scroll_moves(&cfg, &[(0, 40)]), (1, 0, vec![]));
+
+        cfg.real_wheel_mode = true;
+        cfg.horizontal_threshold = 0;
+        cfg.h_wheel_move = 10;
+        assert_eq!(scroll_moves(&cfg, &[(40, 0)]), (0, 4, vec![]));
     }
 
     fn key(vk: u32, action: KeyAction, time: u32) -> HookKeyEvent {
