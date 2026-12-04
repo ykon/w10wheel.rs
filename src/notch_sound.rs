@@ -189,18 +189,49 @@ pub fn wav_image(x: &[f64], amplitude: f64) -> Vec<u8> {
 }
 
 /// What the player plays next: the notches not played yet, with the sound and the volume of the
-/// last request
+/// last request. Those of a preview are kept until it is played: the hook thread may still have
+/// the settings before (the dialog's change is sent to it, see EngineControl::set_config).
+#[derive(Debug, PartialEq, Eq)]
 struct Request {
     pending: usize,
     kind: NotchSoundKind,
     volume: i32,
+    preview: bool,
 }
 
-static REQUEST: Mutex<Request> = Mutex::new(Request {
-    pending: 0,
-    kind: NotchSoundKind::Ratchet,
-    volume: 50,
-});
+impl Request {
+    const fn new() -> Self {
+        Self {
+            pending: 0,
+            kind: NotchSoundKind::Ratchet,
+            volume: 50,
+            preview: false,
+        }
+    }
+
+    fn add_notches(&mut self, n: usize, kind: NotchSoundKind, volume: i32) {
+        self.pending = self.pending.saturating_add(n);
+        if !self.preview {
+            self.kind = kind;
+            self.volume = volume;
+        }
+    }
+
+    fn add_preview(&mut self, kind: NotchSoundKind, volume: i32) {
+        self.pending = self.pending.max(1);
+        self.kind = kind;
+        self.volume = volume;
+        self.preview = true;
+    }
+
+    /// The clicks to play now (none if 0), with their sound and volume
+    fn take(&mut self) -> (usize, NotchSoundKind, i32) {
+        self.preview = false;
+        (std::mem::take(&mut self.pending), self.kind, self.volume)
+    }
+}
+
+static REQUEST: Mutex<Request> = Mutex::new(Request::new());
 static WAKE: Condvar = Condvar::new();
 static PLAYER: Once = Once::new();
 
@@ -238,7 +269,7 @@ fn player_loop() {
             while req.pending == 0 {
                 req = WAKE.wait(req).unwrap_or_else(|e| e.into_inner());
             }
-            (std::mem::take(&mut req.pending), req.kind, req.volume)
+            req.take()
         };
         if !current
             .as_ref()
@@ -277,9 +308,7 @@ pub fn play(n: usize, kind: NotchSoundKind, volume: i32) {
     }
     {
         let mut req = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
-        req.pending = req.pending.saturating_add(n);
-        req.kind = kind;
-        req.volume = volume;
+        req.add_notches(n, kind, volume);
     }
     wake_player();
 }
@@ -290,9 +319,7 @@ pub fn play(n: usize, kind: NotchSoundKind, volume: i32) {
 pub fn preview(kind: NotchSoundKind, volume: i32) {
     {
         let mut req = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
-        req.pending = req.pending.max(1);
-        req.kind = kind;
-        req.volume = volume;
+        req.add_preview(kind, volume);
     }
     wake_player();
 }
@@ -355,6 +382,31 @@ mod tests {
         assert!((amplitude_of_volume(1) - 0.0001).abs() < 1e-12);
         assert_eq!(amplitude_of_volume(0), amplitude_of_volume(1));
         assert_eq!(amplitude_of_volume(101), 1.0);
+    }
+
+    #[test]
+    fn a_preview_not_played_yet_keeps_its_sound_over_the_notches_of_the_settings_before() {
+        use NotchSoundKind::{Click, Plastic, Ratchet};
+        let mut req = Request::new();
+        // Notches: the last sound and volume
+        req.add_notches(2, Ratchet, 50);
+        req.add_notches(1, Click, 60);
+        assert_eq!(req.take(), (3, Click, 60));
+
+        // The volume changed to 80 in the dialog, then a move with the settings before (the hook
+        // thread does not have the new ones yet): played with the preview's
+        req.add_preview(Ratchet, 80);
+        req.add_notches(2, Ratchet, 50);
+        assert_eq!(req.take(), (3, Ratchet, 80));
+        // Once it is played, the notches set them again
+        req.add_notches(1, Plastic, 50);
+        assert_eq!(req.take(), (1, Plastic, 50));
+
+        // Previews faster than the player: one click of the last
+        req.add_preview(Click, 10);
+        req.add_preview(Plastic, 20);
+        assert_eq!(req.take(), (1, Plastic, 20));
+        assert_eq!(req.take().0, 0);
     }
 
     #[test]
