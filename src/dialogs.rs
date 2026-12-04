@@ -26,6 +26,8 @@ use crate::ui_win32::{
     set_hand_cursor_now, set_user_data, set_window_icon, set_window_text, user_data,
 };
 use crate::ui_win32::{measure_text_height, measure_text_width, move_window};
+use windows_sys::Win32::Graphics::Gdi::SetTextColor;
+use windows_sys::Win32::UI::WindowsAndMessaging::IDC_ARROW;
 
 // The repository of the Rust version (About: GitHub). No link to a Wiki: that of the .NET version
 // describes the .NET version.
@@ -33,8 +35,6 @@ pub(crate) const PROJECT_URL: &str = "https://github.com/ykon/w10wheel.rs";
 // The version of Cargo.toml (as the version information of the exe)
 const PROGRAM_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Rust)");
 const MODAL_CLASS: &str = "W10WheelModalDialog";
-
-const IDC_ARROW: usize = 32512;
 
 static ABOUT_OPEN: AtomicBool = AtomicBool::new(false);
 static ABOUT_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -274,11 +274,6 @@ unsafe extern "system" fn modal_wnd_proc(
     }
 
     def_window_proc(hwnd, msg, wparam, lparam)
-}
-
-#[link(name = "gdi32")]
-unsafe extern "system" {
-    fn SetTextColor(hdc: Handle, color: u32) -> u32;
 }
 
 unsafe fn set_text_color_raw(hdc: Handle, color: u32) {

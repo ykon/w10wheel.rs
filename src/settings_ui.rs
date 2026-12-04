@@ -24,7 +24,7 @@ use crate::apps::describe_entry;
 use crate::dialogs::{ask_profile_name, confirm_warning, show_error_dialog, show_warning_dialog};
 use crate::icons::{IconHandle, StockIcon, cached_stock_icon, create_app_icon, system_icon_size};
 use crate::theme::{
-    ControlTheme, MeasureItemStruct, ThemePalette, apply_control_theme, apply_updown_theme,
+    ControlTheme, ThemePalette, apply_control_theme, apply_updown_theme,
     apply_window_dark_mode, draw_icon, handle_dark_button_custom_draw, handle_owner_draw_combobox,
     handle_owner_draw_excluded_item, handle_owner_draw_listbox,
 };
@@ -39,7 +39,7 @@ use crate::ui_win32::{
     FontHandle, Handle, LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETSELCOUNT, LB_GETSELITEMS,
     LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL,
     LB_SETHORIZONTALEXTENT, LB_SETITEMHEIGHT, LB_SETSEL, LBN_SELCHANGE, LBS_EXTENDEDSEL,
-    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, Rect, SS_LEFT, SS_NOTIFY,
+    LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, SS_LEFT, SS_NOTIFY,
     TooltipManager, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
     UDS_SETBUDDYINT, UiFontKind, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_GROUP, WS_HSCROLL, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WM_CLOSE,
@@ -56,6 +56,13 @@ use crate::ui_win32::{
 
 pub(crate) use w10wheel::wm_app::{ADMIN_RESTART_MESSAGE, DIALOG_STATE_MESSAGE, TRAY_SYNC_MESSAGE};
 use w10wheel::wm_app::EXCLUSION_DESCRIBED_MESSAGE;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
+use windows_sys::Win32::UI::Controls::{MEASUREITEMSTRUCT, UDS_HORZ};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    self, GetClientRect, GetWindowRect, IDC_ARROW, IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOW,
+};
 pub(crate) const ADMIN_RESTART_STARTED: usize = 0;
 pub(crate) const ADMIN_RESTART_CANCELED: usize = 1;
 pub(crate) const ADMIN_RESTART_FAILED: usize = 2;
@@ -67,10 +74,7 @@ const NUMERIC_DEBOUNCE_MS: u32 = 300;
 // on_mouse_move_for_disabled_tips)
 const DISABLED_TIP_DELAY_TIMER: usize = 11;
 const DISABLED_TIP_AUTOPOP_TIMER: usize = 12;
-const WA_INACTIVE: usize = 0;
-const IDC_ARROW: usize = 32512;
-const SW_HIDE: i32 = 0;
-const SW_SHOW: i32 = 5;
+const WA_INACTIVE: usize = WindowsAndMessaging::WA_INACTIVE as usize;
 const PAGE_ALL: u8 = 0xFF;
 
 // The layout, at 96 DPI (as the .NET version: the list of the pages on the left, the page in an
@@ -104,9 +108,8 @@ const NUMBER_SPIN_W: i32 = 34;
 const VALUE_LEFT: i32 = 192 + PAGE_DX;
 const VALUE_MIN_LABEL_W: i32 = 64;
 const VALUE_GAP: i32 = 20;
-const ES_RIGHT: u32 = 0x0002;
-const UDS_HORZ: u32 = 0x0040;
-const EN_SETFOCUS: u16 = 0x0100;
+const ES_RIGHT: u32 = WindowsAndMessaging::ES_RIGHT as u32;
+const EN_SETFOCUS: u16 = WindowsAndMessaging::EN_SETFOCUS as u16;
 
 /// The kind of a note (as NoteKind of the .NET version): Info (an explanation, gray with the info
 /// icon), Warning (a setting does not work as set, in the color of the texts with the warning
@@ -777,33 +780,21 @@ impl SettingsWindow {
     }
 }
 
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn IsWindowVisible(hwnd: Handle) -> i32;
-    fn IsWindowEnabled(hwnd: Handle) -> i32;
-    fn GetFocus() -> Handle;
-    fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn GetWindowRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    fn InvalidateRect(hwnd: Handle, rect: *const Rect, erase: i32) -> i32;
-    fn MapWindowPoints(from: Handle, to: Handle, points: *mut Rect, count: u32) -> i32;
-    fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
-}
-
-const LBN_SETFOCUS: u16 = 4;
-const LBN_KILLFOCUS: u16 = 5;
+const LBN_SETFOCUS: u16 = WindowsAndMessaging::LBN_SETFOCUS as u16;
+const LBN_KILLFOCUS: u16 = WindowsAndMessaging::LBN_KILLFOCUS as u16;
 
 fn is_window_visible(hwnd: Handle) -> bool {
     !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 }
 }
 
 /// The rectangle of a control in the client area of `parent`
-fn client_rect_of(parent: Handle, ctrl: Handle) -> Option<Rect> {
-    let mut r = Rect::default();
+fn client_rect_of(parent: Handle, ctrl: Handle) -> Option<RECT> {
+    let mut r = RECT::default();
     unsafe {
         if GetWindowRect(ctrl, &mut r) == 0 {
             return None;
         }
-        MapWindowPoints(null_mut(), parent, &mut r, 2);
+        MapWindowPoints(null_mut(), parent, (&raw mut r).cast(), 2);
     }
     Some(r)
 }
@@ -820,21 +811,21 @@ unsafe extern "system" fn settings_wnd_proc(
     lparam: isize,
 ) -> isize {
     if msg == WM_MEASUREITEM && lparam != 0 {
-        let mis = unsafe { &mut *(lparam as *mut MeasureItemStruct) };
+        let mis = unsafe { &mut *(lparam as *mut MEASUREITEMSTRUCT) };
         let dpi = dpi_for_window(hwnd);
-        if mis.ctl_id == ID_NAV_LIST as u32 {
-            mis.item_height = scale(NAV_ITEM_H, dpi).max(16) as u32;
+        if mis.CtlID == ID_NAV_LIST as u32 {
+            mis.itemHeight = scale(NAV_ITEM_H, dpi).max(16) as u32;
             return 1;
         }
-        if list_of_control(mis.ctl_id as u16).is_some() {
-            mis.item_height = scale(22, dpi).max(16) as u32;
+        if list_of_control(mis.CtlID as u16).is_some() {
+            mis.itemHeight = scale(22, dpi).max(16) as u32;
             return 1;
         }
         if matches!(
-            mis.ctl_id as u16,
+            mis.CtlID as u16,
             ID_PROFILE_COMBO | ID_LANG_COMBO | ID_PRIORITY_COMBO | ID_MOUSE_COMBO | ID_KB_COMBO
         ) {
-            mis.item_height = scale(24, dpi).max(16) as u32;
+            mis.itemHeight = scale(24, dpi).max(16) as u32;
             return 1;
         }
     }
@@ -949,7 +940,7 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
             if new_dpi >= 96 && lparam != 0 {
-                let suggested = unsafe { &*(lparam as *const Rect) };
+                let suggested = unsafe { &*(lparam as *const RECT) };
                 state.on_dpi_changed(new_dpi, suggested);
             }
             return 0;
@@ -1183,7 +1174,7 @@ impl SettingsState {
         }
         let dpi = self.dpi;
         let p = &self.palette;
-        let mut rc = Rect::default();
+        let mut rc = RECT::default();
         unsafe {
             GetClientRect(self.hwnd, &mut rc);
         }
@@ -1258,7 +1249,7 @@ impl SettingsState {
     fn invalidate_frame_of(&self, control: Handle) {
         let dpi = self.dpi;
         if let Some(f) = self.frames.iter().find(|f| f.control == control) {
-            let rc = Rect {
+            let rc = RECT {
                 left: scale(f.lx, dpi) - 1,
                 top: scale(f.ly, dpi) - 1,
                 right: scale(f.lx + f.lw, dpi) + 1,
@@ -2048,7 +2039,7 @@ impl SettingsState {
         // (retext_all)
     }
 
-    fn on_dpi_changed(&mut self, new_dpi: u32, suggested: &Rect) {
+    fn on_dpi_changed(&mut self, new_dpi: u32, suggested: &RECT) {
         self.dpi = new_dpi;
         self.normal_font = create_ui_font(new_dpi, UiFontKind::Normal);
         self.heading_font = create_ui_font(new_dpi, UiFontKind::Heading);

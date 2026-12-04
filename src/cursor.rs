@@ -1,19 +1,13 @@
-use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use w10wheel::ScrollAxis;
 use winsafe::{self as w, co, gui, prelude::Handle};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_SETCURSORS, SystemParametersInfoW};
 
 pub(super) const RESTORE_TIMER: usize = 2;
 const RESTORE_INTERVAL_MS: u32 = 150;
-const SPI_SETCURSORS: u32 = 0x0057;
 
 const CURSOR_ROLES: [co::OCR; 3] = [co::OCR::NORMAL, co::OCR::IBEAM, co::OCR::HAND];
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn SystemParametersInfoW(action: u32, param: u32, pv_param: *mut c_void, win_ini: u32) -> i32;
-}
 
 #[derive(Default)]
 pub(super) struct ScrollCursor {

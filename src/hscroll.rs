@@ -13,9 +13,9 @@ use crate::sender::Point;
 use crate::win32::{self, Handle};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, WINDOWINFO, FindWindowExW, GA_PARENT, GA_ROOT, GetAncestor, GetWindowInfo, GetWindowLongPtrW,
+    self, FindWindowExW, GA_PARENT, GA_ROOT, GetAncestor, GetWindowInfo, GetWindowLongPtrW,
     GetWindowRect, GWL_STYLE, IsWindowVisible, PostMessageW, RealGetWindowClassW,
-    SystemParametersInfoW, WM_HSCROLL,
+    SystemParametersInfoW, WINDOWINFO, WM_HSCROLL,
 };
 
 /// A scroll bar of the window (shown), disabled; of a ScrollBar control: vertical, a size box or

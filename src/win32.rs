@@ -19,23 +19,51 @@ use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
 use crate::{EngineConfig, SCROLL_ACTIVITY_MESSAGE, ScrollAxis};
-use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{POINT, PROPERTYKEY, CloseHandle, ERROR_CANCELLED, ERROR_CLASS_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, WAIT_OBJECT_0};
-use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, ERROR_CLASS_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER,
+    GetLastError, POINT, PROPERTYKEY, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows_sys::Win32::Storage::FileSystem::{SYNCHRONIZE};
-use windows_sys::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows_sys::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW};
-use windows_sys::Win32::System::SystemServices::{LANG_JAPANESE};
-use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThreadId, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetPriorityClass, WaitForSingleObject};
-use windows_sys::Win32::System::Variant::{VT_LPWSTR};
-use windows_sys::Win32::UI::Input::{RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, GetRawInputData, MOUSE_MOVE_ABSOLUTE, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE, RegisterRawInputDevices};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, MOUSEINPUT, GetAsyncKeyState, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT};
-use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::Shell::PropertiesSystem::{SHGetPropertyStoreForWindow};
-use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WNDCLASSEXW, CallNextHookEx, ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, KillTimer, MSGFLT_ADD, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SW_SHOWNORMAL, SendMessageTimeoutW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ENDSESSION, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint, XBUTTON1, XBUTTON2};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemServices::LANG_JAPANESE;
+use windows_sys::Win32::System::Threading::{
+    ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThreadId, HIGH_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, SetPriorityClass, WaitForSingleObject,
+};
+use windows_sys::Win32::System::Variant::VT_LPWSTR;
+use windows_sys::Win32::UI::Input::{
+    GetRawInputData, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
+    RegisterRawInputDevices, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    SendInput, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+};
+use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GetAncestor,
+    GetClassNameW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HWND_MESSAGE,
+    KBDLLHOOKSTRUCT, KillTimer, MSG, MSGFLT_ADD, MSGFLT_ALLOW, MSLLHOOKSTRUCT, PostMessageW,
+    PostQuitMessage, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW,
+    SendMessageTimeoutW, SetTimer, SetWindowsHookExW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
+    SW_SHOWNORMAL, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WindowFromPoint, WM_ENDSESSION,
+    WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, XBUTTON1, XBUTTON2,
+};
+use windows_sys::core::GUID;
 
 pub(crate) type Handle = *mut c_void;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -423,7 +451,8 @@ pub(crate) enum KeyboardHookSync {
 
 impl KeyboardHook {
     fn install() -> io::Result<Self> {
-        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module_handle()?, 0) };
+        let module = module_handle()?;
+        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0) };
         if hook.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -1042,7 +1071,8 @@ fn window_property_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> usize {
     let hr = unsafe { (vtbl.get_value)(store, &PKEY_APP_USER_MODEL_ID, &mut value) };
     let mut len = 0usize;
     // The union read as the type GetValue wrote (VT_EMPTY, nothing to read, if it failed)
-    let (vt, text) = unsafe { (value.Anonymous.Anonymous.vt, value.Anonymous.Anonymous.Anonymous.pwszVal) };
+    let fields = unsafe { &value.Anonymous.Anonymous };
+    let (vt, text) = (fields.vt, unsafe { fields.Anonymous.pwszVal });
     if hr >= 0 && vt == VT_LPWSTR && !text.is_null() {
         let text = text.cast_const();
         while len < buf.len() && unsafe { *text.add(len) } != 0 {

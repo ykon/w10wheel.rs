@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::properties::{TextEncoding, TextFile};
-use windows_sys::Wdk::System::SystemServices::{RtlUpcaseUnicodeChar};
-use windows_sys::Win32::Storage::FileSystem::{GetFullPathNameW};
-use windows_sys::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW};
+use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
+use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
+use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
 const STACK_PATH_LEN: usize = 512;
 
