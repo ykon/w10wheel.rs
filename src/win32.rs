@@ -1070,11 +1070,14 @@ fn window_property_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> usize {
     let mut value = PROPVARIANT::default();
     let hr = unsafe { (vtbl.get_value)(store, &PKEY_APP_USER_MODEL_ID, &mut value) };
     let mut len = 0usize;
-    // The union read as the type GetValue wrote (VT_EMPTY, nothing to read, if it failed)
     let fields = unsafe { &value.Anonymous.Anonymous };
-    let (vt, text) = (fields.vt, unsafe { fields.Anonymous.pwszVal });
-    if hr >= 0 && vt == VT_LPWSTR && !text.is_null() {
-        let text = text.cast_const();
+    // The value read only as the type GetValue wrote: none (VT_EMPTY) if the property is not set
+    let text = if hr >= 0 && fields.vt == VT_LPWSTR {
+        unsafe { fields.Anonymous.pwszVal }.cast_const()
+    } else {
+        null()
+    };
+    if !text.is_null() {
         while len < buf.len() && unsafe { *text.add(len) } != 0 {
             buf[len] = unsafe { *text.add(len) };
             len += 1;
