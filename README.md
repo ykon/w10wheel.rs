@@ -123,7 +123,7 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
   - **入力の送信**: `dwExtraInfo` にタグを付けた送信（クリックの間隔、送れなかった Up の再送、重複や単独の Up の抑止）、Escape を押しながらのクリックで状態を初期化。
 - **スクロール**:
   - **通常のモードと加速テーブル**: `accelTable`, `accelMultiplier`（`M5`〜`M9`）, `customAccelTable` / `customAccelThreshold` / `customAccelMultiplier`, `verticalThreshold`, `horizontalThreshold`
-  - **リアルホイールモード**: `realWheelMode`, `wheelDelta`, `vWheelMove`, `hWheelMove`, `quickFirst`, `quickTurn`
+  - **リアルホイールモード**: `realWheelMode`, `wheelDelta`, `vWheelMove`, `hWheelMove`, `quickFirst`, `quickTurn`、ノッチ音（`notchSound`, `notchSoundType`（`Ratchet` / `Click` / `Plastic`）, `notchSoundVolume`。縦ホイールのノッチごとに合成したクリック音を `PlaySound` で専用のスレッドから鳴らします。.NET 版・Java 版と同じ波形）
   - **方向・カーソル**: `horizontalScroll`, `reverseScroll`, `swapScroll`, `cursorChange`, `vhAdjusterMode`, `vhAdjusterMethod`（`Fixed` / `Switching`）, `firstPreferVertical`, `firstMinThreshold`, `switchingThreshold`
   - **カーソルの変更と復元**: スクロールモードの間は、システムカーソルの通常の選択・テキスト選択・リンクの選択を上下（左右）の矢印に差し替えます。終了時は `SPI_SETCURSORS` で Windows に設定されているカーソル（ユーザーのポインターの設定）を読み込み直して戻します。戻せなかった場合は、戻せるまで 150ms ごとにタイマーで再試行します（差し替えていなければ何もしません）。
 
