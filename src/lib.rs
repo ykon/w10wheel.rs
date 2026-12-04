@@ -6,6 +6,7 @@ pub mod config;
 mod hscroll;
 pub mod ipc;
 pub mod locale;
+pub mod notch_sound;
 pub mod program_list;
 pub mod properties;
 pub mod remap;
@@ -165,6 +166,10 @@ impl TriggerHost for Win32Host {
         for _ in 0..wheels {
             self.sender.send_wheel(event, generation);
         }
+    }
+
+    fn play_notches(&mut self, count: u32, kind: config::NotchSoundKind, volume: i32) {
+        notch_sound::play(count as usize, kind, volume);
     }
 
     fn send_click(&mut self, button: MouseButton, point: Point, extra_info: usize) {

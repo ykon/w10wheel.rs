@@ -297,6 +297,11 @@ unsafe extern "system" {
     fn PropVariantClear(value: *mut PropVariant) -> i32;
 }
 
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(sound: *const u16, module: Handle, flags: u32) -> i32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn RegisterClassExW(wnd_class: *const WndClassExW) -> u16;
@@ -1080,6 +1085,32 @@ pub(crate) fn send_message_timeout(
 
 pub(crate) fn quit() {
     unsafe { PostQuitMessage(0) };
+}
+
+const SND_ASYNC: u32 = 0x0001;
+const SND_NODEFAULT: u32 = 0x0002;
+const SND_MEMORY: u32 = 0x0004;
+
+/// Plays a WAV file image asynchronously (PlaySound: a sound playing is stopped)
+///
+/// # Safety
+/// The image is read while it plays: it must stay valid until it ends or is stopped (stop_sound,
+/// or the next sound).
+pub(crate) unsafe fn play_sound_async(image: &[u8]) -> bool {
+    unsafe {
+        PlaySoundW(
+            image.as_ptr().cast(),
+            null_mut(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        ) != 0
+    }
+}
+
+/// Stops the sound playing (play_sound_async)
+pub(crate) fn stop_sound() {
+    unsafe {
+        PlaySoundW(null(), null_mut(), 0);
+    }
 }
 
 pub(crate) fn cursor_pos() -> Point {

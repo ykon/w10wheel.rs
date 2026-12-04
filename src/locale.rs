@@ -234,6 +234,17 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Sends a notch at once when the move turns back, whatever the move" => {
             "折り返した場合、移動量に関係なく一回分を送ります"
         }
+        "Notch Sound" => "ノッチ音",
+        "Ratchet" => "ラチェット",
+        "Click" => "クリック",
+        "Plastic" => "プラスチック",
+        "Notch sound volume" => "ノッチ音の音量",
+        "Plays a click for each notch of the vertical wheel" => {
+            "縦ホイールの一回分ごとにクリック音を鳴らします"
+        }
+        "The volume of the notch sound (the volume mixer of Windows also sets it)" => {
+            "ノッチ音の音量です (Windows の音量ミキサーでも調整できます)"
+        }
 
         // VH Adjuster Page
         "Fixed" => "固定",

@@ -10,6 +10,7 @@ pub mod keys {
     pub const TARGET_VK_CODE: &str = "targetVKCode";
     pub const VH_ADJUSTER_METHOD: &str = "vhAdjusterMethod";
     pub const UI_LANGUAGE: &str = "uiLanguage";
+    pub const NOTCH_SOUND_TYPE: &str = "notchSoundType";
 
     // Boolean settings (persisted)
     pub const REAL_WHEEL_MODE: &str = "realWheelMode";
@@ -27,6 +28,7 @@ pub mod keys {
     pub const VH_ADJUSTER_MODE: &str = "vhAdjusterMode";
     pub const FIRST_PREFER_VERTICAL: &str = "firstPreferVertical";
     pub const ADMIN_CHECK: &str = "adminCheck";
+    pub const NOTCH_SOUND: &str = "notchSound";
 
     // Integer settings
     pub const POLL_TIMEOUT: &str = "pollTimeout";
@@ -38,6 +40,7 @@ pub mod keys {
     pub const H_WHEEL_MOVE: &str = "hWheelMove";
     pub const FIRST_MIN_THRESHOLD: &str = "firstMinThreshold";
     pub const SWITCHING_THRESHOLD: &str = "switchingThreshold";
+    pub const NOTCH_SOUND_VOLUME: &str = "notchSoundVolume";
 
     // Read-only custom acceleration table arrays
     pub const CUSTOM_ACCEL_THRESHOLD: &str = "customAccelThreshold";
@@ -53,6 +56,7 @@ pub const V_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
 pub const H_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
 pub const FIRST_MIN_THRESHOLD_RANGE: RangeInclusive<i32> = 1..=10;
 pub const SWITCHING_THRESHOLD_RANGE: RangeInclusive<i32> = 10..=500;
+pub const NOTCH_SOUND_VOLUME_RANGE: RangeInclusive<i32> = 1..=100;
 
 /// Kensington MouseWorks default acceleration thresholds.
 pub const DEFAULT_ACCEL_THRESHOLD: [i32; 12] = [1, 2, 3, 5, 7, 10, 14, 20, 30, 43, 63, 91];
@@ -349,6 +353,36 @@ impl VhAdjusterMethod {
     }
 }
 
+/// The sound of the notch sound (notch_sound): its name in the properties as in Java and .NET
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotchSoundKind {
+    /// Two ticks: the detent left, then entered
+    #[default]
+    Ratchet,
+    /// One click
+    Click,
+    /// A click with the resonances of a plastic body
+    Plastic,
+}
+
+impl NotchSoundKind {
+    pub const ALL: [Self; 3] = [Self::Ratchet, Self::Click, Self::Plastic];
+
+    pub fn as_property_value(self) -> &'static str {
+        match self {
+            Self::Ratchet => "Ratchet",
+            Self::Click => "Click",
+            Self::Plastic => "Plastic",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_property_value() == value)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UiLanguage {
     #[default]
@@ -402,6 +436,7 @@ pub struct Config {
     pub target_vk_code: TriggerKey,
     pub vh_adjuster_method: VhAdjusterMethod,
     pub ui_language: UiLanguage,
+    pub notch_sound_type: NotchSoundKind,
 
     pub real_wheel_mode: bool,
     pub cursor_change: bool,
@@ -418,6 +453,7 @@ pub struct Config {
     pub vh_adjuster_mode: bool,
     pub first_prefer_vertical: bool,
     pub admin_check: bool,
+    pub notch_sound: bool,
 
     pub poll_timeout: i32,
     pub scroll_locktime: i32,
@@ -428,6 +464,7 @@ pub struct Config {
     pub h_wheel_move: i32,
     pub first_min_threshold: i32,
     pub switching_threshold: i32,
+    pub notch_sound_volume: i32,
 }
 
 impl Default for Config {
@@ -446,6 +483,7 @@ impl Config {
             target_vk_code: TriggerKey::VkNonconvert,
             vh_adjuster_method: VhAdjusterMethod::Switching,
             ui_language: system_lang,
+            notch_sound_type: NotchSoundKind::Ratchet,
 
             real_wheel_mode: false,
             cursor_change: true,
@@ -462,6 +500,7 @@ impl Config {
             vh_adjuster_mode: false,
             first_prefer_vertical: true,
             admin_check: true,
+            notch_sound: false,
 
             poll_timeout: 200,
             scroll_locktime: 200,
@@ -472,6 +511,7 @@ impl Config {
             h_wheel_move: 60,
             first_min_threshold: 5,
             switching_threshold: 50,
+            notch_sound_volume: 50,
         }
     }
 
@@ -515,6 +555,12 @@ impl Config {
         {
             config.ui_language = v;
         }
+        if let Some(v) = map
+            .get(keys::NOTCH_SOUND_TYPE)
+            .and_then(|s| NotchSoundKind::parse(s))
+        {
+            config.notch_sound_type = v;
+        }
 
         apply_bool(map, keys::REAL_WHEEL_MODE, &mut config.real_wheel_mode);
         apply_bool(map, keys::CURSOR_CHANGE, &mut config.cursor_change);
@@ -535,6 +581,7 @@ impl Config {
             &mut config.first_prefer_vertical,
         );
         apply_bool(map, keys::ADMIN_CHECK, &mut config.admin_check);
+        apply_bool(map, keys::NOTCH_SOUND, &mut config.notch_sound);
 
         apply_int(
             map,
@@ -590,12 +637,18 @@ impl Config {
             SWITCHING_THRESHOLD_RANGE,
             &mut config.switching_threshold,
         );
+        apply_int(
+            map,
+            keys::NOTCH_SOUND_VOLUME,
+            NOTCH_SOUND_VOLUME_RANGE,
+            &mut config.notch_sound_volume,
+        );
 
         let custom_table = parse_custom_table(map);
         (config, custom_table)
     }
 
-    /// Serializes all 30 persisted settings into sorted property pairs.
+    /// Serializes all 33 persisted settings into sorted property pairs.
     pub fn to_property_map(&self) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
         map.insert(
@@ -622,6 +675,10 @@ impl Config {
             keys::UI_LANGUAGE.into(),
             self.ui_language.as_property_value().into(),
         );
+        map.insert(
+            keys::NOTCH_SOUND_TYPE.into(),
+            self.notch_sound_type.as_property_value().into(),
+        );
 
         for (key, value) in [
             (keys::REAL_WHEEL_MODE, self.real_wheel_mode),
@@ -639,6 +696,7 @@ impl Config {
             (keys::VH_ADJUSTER_MODE, self.vh_adjuster_mode),
             (keys::FIRST_PREFER_VERTICAL, self.first_prefer_vertical),
             (keys::ADMIN_CHECK, self.admin_check),
+            (keys::NOTCH_SOUND, self.notch_sound),
         ] {
             map.insert(key.into(), value.to_string());
         }
@@ -653,6 +711,7 @@ impl Config {
             (keys::H_WHEEL_MOVE, self.h_wheel_move),
             (keys::FIRST_MIN_THRESHOLD, self.first_min_threshold),
             (keys::SWITCHING_THRESHOLD, self.switching_threshold),
+            (keys::NOTCH_SOUND_VOLUME, self.notch_sound_volume),
         ] {
             map.insert(key.into(), value.to_string());
         }
@@ -776,9 +835,12 @@ mod tests {
         assert_eq!(cfg.h_wheel_move, 60);
         assert_eq!(cfg.first_min_threshold, 5);
         assert_eq!(cfg.switching_threshold, 50);
+        assert!(!cfg.notch_sound);
+        assert_eq!(cfg.notch_sound_type, NotchSoundKind::Ratchet);
+        assert_eq!(cfg.notch_sound_volume, 50);
 
         let serialized = cfg.to_property_map();
-        assert_eq!(serialized.len(), 30);
+        assert_eq!(serialized.len(), 33);
         assert!(!serialized.contains_key("passMode"));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_THRESHOLD));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_MULTIPLIER));
@@ -884,6 +946,60 @@ mod tests {
         assert_eq!(cfg.first_min_threshold, 10);
         assert_eq!(cfg.switching_threshold, 50);
         assert_eq!(table, CustomTableState::NotWritten);
+    }
+
+    #[test]
+    fn notch_sound_settings_are_loaded_an_invalid_one_is_its_default_and_stored_as_set() {
+        let load = |pairs: &[(&str, &str)]| {
+            let map: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
+            (cfg.notch_sound, cfg.notch_sound_type, cfg.notch_sound_volume)
+        };
+        let not_defaults = [
+            (keys::NOTCH_SOUND, "True"),
+            (keys::NOTCH_SOUND_TYPE, "Plastic"),
+            (keys::NOTCH_SOUND_VOLUME, "80"),
+        ];
+        assert_eq!(load(&not_defaults), (true, NotchSoundKind::Plastic, 80));
+        // Out of the range (1-100) or unknown: the default, whatever was loaded before
+        assert_eq!(
+            load(&[
+                (keys::NOTCH_SOUND, "true"),
+                (keys::NOTCH_SOUND_TYPE, "Bell"),
+                (keys::NOTCH_SOUND_VOLUME, "0"),
+            ]),
+            (true, NotchSoundKind::Ratchet, 50)
+        );
+        assert_eq!(
+            load(&[
+                (keys::NOTCH_SOUND, "yes"),
+                (keys::NOTCH_SOUND_TYPE, "Click"),
+                (keys::NOTCH_SOUND_VOLUME, "101"),
+            ]),
+            (false, NotchSoundKind::Click, 50)
+        );
+        assert_eq!(load(&[(keys::NOTCH_SOUND_VOLUME, "1")]).2, 1);
+        assert_eq!(load(&[(keys::NOTCH_SOUND_VOLUME, "100")]).2, 100);
+
+        for kind in NotchSoundKind::ALL {
+            assert_eq!(NotchSoundKind::parse(kind.as_property_value()), Some(kind));
+        }
+
+        // Stored as set, read back
+        let cfg = Config {
+            notch_sound: true,
+            notch_sound_type: NotchSoundKind::Click,
+            notch_sound_volume: 1,
+            ..Config::default()
+        };
+        let map = cfg.to_property_map();
+        assert_eq!(map.get(keys::NOTCH_SOUND).map(String::as_str), Some("true"));
+        assert_eq!(map.get(keys::NOTCH_SOUND_TYPE).map(String::as_str), Some("Click"));
+        assert_eq!(map.get(keys::NOTCH_SOUND_VOLUME).map(String::as_str), Some("1"));
+        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
     }
 
     #[test]
