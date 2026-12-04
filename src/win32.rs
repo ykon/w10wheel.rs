@@ -19,76 +19,32 @@ use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
 use crate::{EngineConfig, SCROLL_ACTIVITY_MESSAGE, ScrollAxis};
+use windows_sys::core::GUID;
+use windows_sys::Win32::Foundation::{POINT, PROPERTYKEY, CloseHandle, ERROR_CANCELLED, ERROR_CLASS_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, WAIT_OBJECT_0};
+use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage};
+use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows_sys::Win32::Storage::FileSystem::{SYNCHRONIZE};
+use windows_sys::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId};
+use windows_sys::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW};
+use windows_sys::Win32::System::SystemServices::{LANG_JAPANESE};
+use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThreadId, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetPriorityClass, WaitForSingleObject};
+use windows_sys::Win32::System::Variant::{VT_LPWSTR};
+use windows_sys::Win32::UI::Input::{RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, GetRawInputData, MOUSE_MOVE_ABSOLUTE, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE, RegisterRawInputDevices};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, MOUSEINPUT, GetAsyncKeyState, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT};
+use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows_sys::Win32::UI::Shell::PropertiesSystem::{SHGetPropertyStoreForWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WNDCLASSEXW, CallNextHookEx, ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, KillTimer, MSGFLT_ADD, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SW_SHOWNORMAL, SendMessageTimeoutW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ENDSESSION, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint, XBUTTON1, XBUTTON2};
 
 pub(crate) type Handle = *mut c_void;
-type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
 
-const GA_ROOT: u32 = 2;
-const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-const SYNCHRONIZE: u32 = 0x0010_0000;
-const WAIT_OBJECT_0: u32 = 0;
-const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
-const ERROR_CANCELLED: u32 = 1223;
-const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 const INITIAL_IMAGE_PATH_LEN: usize = 512;
 const MAX_IMAGE_PATH_LEN: usize = 32768;
-const WH_KEYBOARD_LL: i32 = 13;
-const WH_MOUSE_LL: i32 = 14;
-const HC_ACTION: i32 = 0;
 const KEY_INJECTED_FLAGS: u32 = 0x12; // LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED
 const MOUSE_INJECTED_FLAGS: u32 = 0x03; // LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
-const WM_ENDSESSION: u32 = 0x0016;
-const WM_INPUT: u32 = 0x00ff;
-const WM_KEYDOWN: u32 = 0x0100;
-const WM_KEYUP: u32 = 0x0101;
-const WM_SYSKEYDOWN: u32 = 0x0104;
-const WM_SYSKEYUP: u32 = 0x0105;
-const WM_TIMER: u32 = 0x0113;
-const WM_MOUSEMOVE: u32 = 0x0200;
-const WM_LBUTTONDOWN: u32 = 0x0201;
-const WM_LBUTTONUP: u32 = 0x0202;
-const WM_RBUTTONDOWN: u32 = 0x0204;
-const WM_RBUTTONUP: u32 = 0x0205;
-const WM_MBUTTONDOWN: u32 = 0x0207;
-const WM_MBUTTONUP: u32 = 0x0208;
-const WM_XBUTTONDOWN: u32 = 0x020B;
-const WM_XBUTTONUP: u32 = 0x020C;
-const XBUTTON1: u16 = 0x0001;
-const XBUTTON2: u16 = 0x0002;
 const POLL_WAIT_TIMER: usize = 1;
-const MSGFLT_ADD: u32 = 1;
-const HWND_MESSAGE: Handle = -3isize as Handle;
-const MSGFLT_ALLOW: u32 = 1;
-const SMTO_ABORTIFHUNG: u32 = 0x0002;
-const SMTO_ERRORONEXIT: u32 = 0x0020;
-const SW_SHOWNORMAL: i32 = 1;
-const TOKEN_QUERY: u32 = 0x0008;
-const TOKEN_ELEVATION_CLASS: u32 = 20;
-const RIDEV_REMOVE: u32 = 0x01;
-const RIDEV_INPUTSINK: u32 = 0x0100;
-const RID_INPUT: u32 = 0x1000_0003;
-const RIM_TYPEMOUSE: u32 = 0;
-const MOUSE_MOVE_ABSOLUTE: u16 = 0x01;
-const INPUT_MOUSE: u32 = 0;
-const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
-const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
-const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
-const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
-const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
-const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
-const MOUSEEVENTF_XDOWN: u32 = 0x0080;
-const MOUSEEVENTF_XUP: u32 = 0x0100;
-const MOUSEEVENTF_WHEEL: u32 = 0x0800;
-const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
-const VK_SHIFT: i32 = 0x10;
-const VK_CONTROL: i32 = 0x11;
-const VK_MENU: i32 = 0x12;
-const VK_ESCAPE: i32 = 0x1B;
-const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
-const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
-const HIGH_PRIORITY_CLASS: u32 = 0x0000_0080;
-const LANG_JAPANESE: u16 = 0x0011;
 const LOCK_FILE_NAME: &str = "W10Wheel.lock";
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -113,262 +69,6 @@ pub(crate) enum LoopEvent {
     RawMotion { x: i32, y: i32, time: u32 },
     PollTimeout,
     Wake,
-}
-
-#[repr(C)]
-struct Msg {
-    hwnd: Handle,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    point: Point,
-}
-
-#[repr(C)]
-struct MouseHookInfo {
-    point: Point,
-    mouse_data: u32,
-    flags: u32,
-    time: u32,
-    extra_info: usize,
-}
-
-#[repr(C)]
-struct KeyboardHookInfo {
-    vk_code: u32,
-    scan_code: u32,
-    flags: u32,
-    time: u32,
-    extra_info: usize,
-}
-
-#[repr(C)]
-struct RawInputDevice {
-    usage_page: u16,
-    usage: u16,
-    flags: u32,
-    target: Handle,
-}
-
-#[repr(C)]
-struct RawInputHeader {
-    kind: u32,
-    size: u32,
-    device: Handle,
-    wparam: usize,
-}
-
-#[repr(C)]
-struct RawMouse {
-    flags: u16,
-    buttons: u32,
-    raw_buttons: u32,
-    x: i32,
-    y: i32,
-    extra_info: u32,
-}
-
-// Only the generic mouse usage is registered, so RAWINPUT's union holds RAWMOUSE.
-#[repr(C)]
-struct RawMouseInput {
-    header: RawInputHeader,
-    mouse: RawMouse,
-}
-
-// MOUSEINPUT is the largest member of INPUT's union on x64.
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct MouseInputPacket {
-    kind: u32,
-    mouse: MouseInput,
-}
-
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct MouseInput {
-    x: i32,
-    y: i32,
-    data: u32,
-    flags: u32,
-    time: u32,
-    extra_info: usize,
-}
-
-#[repr(C)]
-struct WndClassExW {
-    cb_size: u32,
-    style: u32,
-    wnd_proc: WndProc,
-    cls_extra: i32,
-    wnd_extra: i32,
-    instance: Handle,
-    icon: Handle,
-    cursor: Handle,
-    background: Handle,
-    menu_name: *const u16,
-    class_name: *const u16,
-    icon_sm: Handle,
-}
-
-#[repr(C)]
-struct ShellExecuteInfoW {
-    cb_size: u32,
-    mask: u32,
-    hwnd: Handle,
-    verb: *const u16,
-    file: *const u16,
-    parameters: *const u16,
-    directory: *const u16,
-    show: i32,
-    inst_app: Handle,
-    id_list: Handle,
-    class: *const u16,
-    key_class: Handle,
-    hot_key: u32,
-    icon_or_monitor: Handle,
-    process: Handle,
-}
-
-#[repr(C)]
-struct TokenElevation {
-    token_is_elevated: u32,
-}
-
-const _: () = {
-    assert!(size_of::<Point>() == 8);
-    assert!(align_of::<Point>() == 4);
-    assert!(size_of::<Msg>() == 48);
-    assert!(size_of::<MouseHookInfo>() == 32);
-    assert!(size_of::<KeyboardHookInfo>() == 24);
-    assert!(size_of::<WndClassExW>() == 80);
-    assert!(size_of::<ShellExecuteInfoW>() == 112);
-    assert!(size_of::<RawInputDevice>() == 16);
-    assert!(size_of::<RawInputHeader>() == 24);
-    assert!(size_of::<RawMouseInput>() == 48);
-    assert!(size_of::<MouseInputPacket>() == 40);
-    assert!(align_of::<RawMouseInput>() <= align_of::<u64>());
-};
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn GetCurrentProcess() -> Handle;
-    fn GetCurrentThreadId() -> u32;
-    fn GetLastError() -> u32;
-    fn GetUserDefaultUILanguage() -> u16;
-    fn SetPriorityClass(process: Handle, priority_class: u32) -> i32;
-    fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
-    fn QueryFullProcessImageNameW(
-        process: Handle,
-        flags: u32,
-        exe_name: *mut u16,
-        size: *mut u32,
-    ) -> i32;
-    fn CloseHandle(object: Handle) -> i32;
-    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-    fn GetApplicationUserModelId(process: Handle, length: *mut u32, app_id: *mut u16) -> i32;
-}
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn OpenProcessToken(
-        process_handle: Handle,
-        desired_access: u32,
-        token_handle: *mut Handle,
-    ) -> i32;
-    fn GetTokenInformation(
-        token_handle: Handle,
-        token_information_class: u32,
-        token_information: *mut c_void,
-        token_information_length: u32,
-        return_length: *mut u32,
-    ) -> i32;
-}
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn ShellExecuteExW(exec_info: *mut ShellExecuteInfoW) -> i32;
-    fn SHGetPropertyStoreForWindow(hwnd: Handle, iid: *const Guid, store: *mut *mut c_void) -> i32;
-}
-
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn PropVariantClear(value: *mut PropVariant) -> i32;
-}
-
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn PlaySoundW(sound: *const u16, module: Handle, flags: u32) -> i32;
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn RegisterClassExW(wnd_class: *const WndClassExW) -> u16;
-    fn RegisterWindowMessageW(string: *const u16) -> u32;
-    fn ChangeWindowMessageFilter(message: u32, flag: u32) -> i32;
-    fn ChangeWindowMessageFilterEx(
-        hwnd: Handle,
-        message: u32,
-        action: u32,
-        change_filter_struct: *mut c_void,
-    ) -> i32;
-    fn SendMessageTimeoutW(
-        hwnd: Handle,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        flags: u32,
-        timeout: u32,
-        result: *mut usize,
-    ) -> isize;
-    fn CreateWindowExW(
-        ex_style: u32,
-        class: *const u16,
-        title: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        parent: Handle,
-        menu: Handle,
-        instance: Handle,
-        param: Handle,
-    ) -> Handle;
-    fn DestroyWindow(hwnd: Handle) -> i32;
-    fn DefWindowProcW(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
-    fn SetWindowsHookExW(id: i32, proc: HookProc, instance: Handle, thread: u32) -> Handle;
-    fn UnhookWindowsHookEx(hook: Handle) -> i32;
-    fn CallNextHookEx(hook: Handle, code: i32, wparam: usize, lparam: isize) -> isize;
-    fn GetMessageW(message: *mut Msg, hwnd: Handle, first: u32, last: u32) -> i32;
-    fn DispatchMessageW(message: *const Msg) -> isize;
-    fn PostMessageW(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
-    fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
-    fn PostQuitMessage(exit_code: i32);
-    fn RegisterRawInputDevices(devices: *const RawInputDevice, count: u32, size: u32) -> i32;
-    fn GetRawInputData(
-        input: Handle,
-        command: u32,
-        data: *mut c_void,
-        size: *mut u32,
-        header_size: u32,
-    ) -> u32;
-    fn SendInput(count: u32, inputs: *const MouseInputPacket, packet_size: i32) -> u32;
-    fn SetTimer(hwnd: Handle, id: usize, elapse: u32, func: Handle) -> usize;
-    fn KillTimer(hwnd: Handle, id: usize) -> i32;
-    fn GetAsyncKeyState(vkey: i32) -> i16;
-    fn GetCursorPos(point: *mut Point) -> i32;
-    fn WindowFromPoint(point: Point) -> Handle;
-    fn GetAncestor(hwnd: Handle, flags: u32) -> Handle;
-    fn GetWindowThreadProcessId(hwnd: Handle, process_id: *mut u32) -> u32;
-    fn GetClassNameW(hwnd: Handle, class_name: *mut u16, max_count: i32) -> i32;
-    fn FindWindowExW(
-        parent: Handle,
-        child_after: Handle,
-        class: *const u16,
-        window: *const u16,
-    ) -> Handle;
 }
 
 fn module_handle() -> io::Result<Handle> {
@@ -439,7 +139,7 @@ pub fn set_process_priority(priority: ProcessPriority) -> io::Result<()> {
 
 pub fn system_ui_language() -> UiLanguage {
     let primary = unsafe { GetUserDefaultUILanguage() } & 0x03FF;
-    if primary == LANG_JAPANESE {
+    if u32::from(primary) == LANG_JAPANESE {
         UiLanguage::Ja
     } else {
         UiLanguage::En
@@ -480,19 +180,12 @@ unsafe extern "system" fn input_window_proc(
 
 fn ensure_input_window_class(module: Handle) -> io::Result<()> {
     let reg = INPUT_WINDOW_CLASS_REG.get_or_init(|| {
-        let wx = WndClassExW {
-            cb_size: size_of::<WndClassExW>() as u32,
-            style: 0,
-            wnd_proc: input_window_proc,
-            cls_extra: 0,
-            wnd_extra: 0,
-            instance: module,
-            icon: null_mut(),
-            cursor: null_mut(),
-            background: null_mut(),
-            menu_name: null(),
-            class_name: INPUT_WINDOW_CLASS.as_ptr(),
-            icon_sm: null_mut(),
+        let wx = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(input_window_proc),
+            hInstance: module,
+            lpszClassName: INPUT_WINDOW_CLASS.as_ptr(),
+            ..Default::default()
         };
         let atom = unsafe { RegisterClassExW(&wx) };
         if atom != 0 {
@@ -550,7 +243,7 @@ impl InputWindow {
     }
 
     pub(crate) fn set_poll_timer(&self, timeout_ms: u32) {
-        unsafe { SetTimer(self.0, POLL_WAIT_TIMER, timeout_ms, null_mut()) };
+        unsafe { SetTimer(self.0, POLL_WAIT_TIMER, timeout_ms, None) };
     }
 
     pub(crate) fn kill_poll_timer(&self) {
@@ -567,18 +260,19 @@ impl Drop for InputWindow {
 }
 
 fn register_mouse(flags: u32, target: Handle) -> bool {
-    let device = RawInputDevice {
-        usage_page: 1, // Generic Desktop Controls
-        usage: 2,      // Mouse
-        flags,
-        target,
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 1, // Generic Desktop Controls
+        usUsage: 2,     // Mouse
+        dwFlags: flags,
+        hwndTarget: target,
     };
-    unsafe { RegisterRawInputDevices(&device, 1, size_of::<RawInputDevice>() as u32) != 0 }
+    unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
 }
 
 fn raw_motion(lparam: isize) -> Option<(i32, i32)> {
-    let header_size = size_of::<RawInputHeader>() as u32;
-    let min_size = size_of::<RawMouseInput>();
+    let header_size = size_of::<RAWINPUTHEADER>() as u32;
+    // Only the generic mouse usage is registered, so RAWINPUT's union holds RAWMOUSE.
+    let min_size = size_of::<RAWINPUT>();
     let mut size = 0u32;
     let query = unsafe {
         GetRawInputData(
@@ -608,13 +302,15 @@ fn raw_motion(lparam: isize) -> Option<(i32, i32)> {
         return None;
     }
 
-    // Win32 wrote at least RawMouseInput bytes into an 8-byte aligned buffer.
-    let data = unsafe { &*ptr.cast::<RawMouseInput>() };
+    // Win32 wrote at least RAWINPUT bytes into an 8-byte aligned buffer.
+    const _: () = assert!(align_of::<RAWINPUT>() <= align_of::<u64>());
+    let data = unsafe { &*ptr.cast::<RAWINPUT>() };
+    let mouse = unsafe { &data.data.mouse };
     // Any relative move, as Java and .NET take it: also one with no device (hDevice NULL: moves
     // injected by mouse software or drivers). usFlags can have other bits with a relative move
     // (e.g. MOUSE_MOVE_NOCOALESCE). W10Wheel's own wheel events carry no move (0, 0: ignored).
-    (data.header.kind == RIM_TYPEMOUSE && data.mouse.flags & MOUSE_MOVE_ABSOLUTE == 0)
-        .then_some((data.mouse.x, data.mouse.y))
+    (data.header.dwType == RIM_TYPEMOUSE && mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0)
+        .then_some((mouse.lLastX, mouse.lLastY))
 }
 
 fn xbutton_from_mouse_data(mouse_data: u32) -> Option<MouseButton> {
@@ -626,9 +322,9 @@ fn xbutton_from_mouse_data(mouse_data: u32) -> Option<MouseButton> {
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) -> isize {
-    if code == HC_ACTION && lparam != 0 {
+    if code == HC_ACTION as i32 && lparam != 0 {
         // Windows provides this structure for the duration of an HC_ACTION callback.
-        let info = unsafe { &*(lparam as *const MouseHookInfo) };
+        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
         let kind = match wparam as u32 {
             WM_MOUSEMOVE => Some(HookMouseKind::Move),
             WM_LBUTTONDOWN => Some(HookMouseKind::Down(MouseButton::Left)),
@@ -637,17 +333,17 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) ->
             WM_RBUTTONUP => Some(HookMouseKind::Up(MouseButton::Right)),
             WM_MBUTTONDOWN => Some(HookMouseKind::Down(MouseButton::Middle)),
             WM_MBUTTONUP => Some(HookMouseKind::Up(MouseButton::Middle)),
-            WM_XBUTTONDOWN => xbutton_from_mouse_data(info.mouse_data).map(HookMouseKind::Down),
-            WM_XBUTTONUP => xbutton_from_mouse_data(info.mouse_data).map(HookMouseKind::Up),
+            WM_XBUTTONDOWN => xbutton_from_mouse_data(info.mouseData).map(HookMouseKind::Down),
+            WM_XBUTTONUP => xbutton_from_mouse_data(info.mouseData).map(HookMouseKind::Up),
             _ => None,
         };
         if let Some(kind) = kind {
             let event = HookMouseEvent {
                 kind,
-                point: info.point,
+                point: Point { x: info.pt.x, y: info.pt.y },
                 time: info.time,
                 injected: (info.flags & MOUSE_INJECTED_FLAGS) != 0,
-                extra_info: info.extra_info,
+                extra_info: info.dwExtraInfo,
             };
             if matches!(crate::handle_mouse(event), HookDecision::Suppress) {
                 return 1;
@@ -658,8 +354,8 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) ->
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: usize, lparam: isize) -> isize {
-    if code == HC_ACTION && lparam != 0 {
-        let info = unsafe { &*(lparam as *const KeyboardHookInfo) };
+    if code == HC_ACTION as i32 && lparam != 0 {
+        let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         if (info.flags & KEY_INJECTED_FLAGS) == 0 {
             let action = match wparam as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => Some(KeyAction::Down),
@@ -668,7 +364,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: usize, lparam: isize)
             };
             if let Some(action) = action {
                 let event = HookKeyEvent {
-                    vk_code: info.vk_code,
+                    vk_code: info.vkCode,
                     action,
                     time: info.time,
                 };
@@ -685,7 +381,7 @@ struct MouseHook(Handle);
 
 impl MouseHook {
     fn install() -> io::Result<Self> {
-        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, mouse_hook, module_handle()?, 0) };
+        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module_handle()?, 0) };
         if hook.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -727,7 +423,7 @@ pub(crate) enum KeyboardHookSync {
 
 impl KeyboardHook {
     fn install() -> io::Result<Self> {
-        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook, module_handle()?, 0) };
+        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module_handle()?, 0) };
         if hook.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -871,7 +567,7 @@ pub(crate) fn message_loop(
     on_ready(unsafe { GetCurrentThreadId() });
     let mut loop_result = Ok(());
     loop {
-        let mut message = MaybeUninit::<Msg>::uninit();
+        let mut message = MaybeUninit::<MSG>::uninit();
         match unsafe { GetMessageW(message.as_mut_ptr(), null_mut(), 0, 0) } {
             -1 => {
                 loop_result = Err(io::Error::last_os_error());
@@ -883,14 +579,14 @@ pub(crate) fn message_loop(
         let message = unsafe { message.assume_init() };
         match message.message {
             WM_INPUT => {
-                let motion = raw_motion(message.lparam);
+                let motion = raw_motion(message.lParam);
                 // Let Windows clean up the WM_INPUT after reading its handle.
                 unsafe {
                     DefWindowProcW(
                         message.hwnd,
                         message.message,
-                        message.wparam,
-                        message.lparam,
+                        message.wParam,
+                        message.lParam,
                     );
                 }
                 if let Some((x, y)) = motion {
@@ -904,7 +600,7 @@ pub(crate) fn message_loop(
                     );
                 }
             }
-            WM_TIMER if message.wparam == POLL_WAIT_TIMER => {
+            WM_TIMER if message.wParam == POLL_WAIT_TIMER => {
                 on_event(LoopEvent::PollTimeout, &mut hooks);
             }
             COMMAND_WAKE_MESSAGE if message.hwnd.is_null() => {
@@ -982,19 +678,12 @@ impl MessageWindow {
     pub(crate) fn create(class_name: &str, wnd_proc: WndProc) -> io::Result<Self> {
         let module = module_handle()?;
         let class = to_wide_null(std::ffi::OsStr::new(class_name));
-        let wx = WndClassExW {
-            cb_size: size_of::<WndClassExW>() as u32,
-            style: 0,
-            wnd_proc,
-            cls_extra: 0,
-            wnd_extra: 0,
-            instance: module,
-            icon: null_mut(),
-            cursor: null_mut(),
-            background: null_mut(),
-            menu_name: null(),
-            class_name: class.as_ptr(),
-            icon_sm: null_mut(),
+        let wx = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: module,
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
         };
         if unsafe { RegisterClassExW(&wx) } == 0 {
             let err = io::Error::last_os_error();
@@ -1087,10 +776,6 @@ pub(crate) fn quit() {
     unsafe { PostQuitMessage(0) };
 }
 
-const SND_ASYNC: u32 = 0x0001;
-const SND_NODEFAULT: u32 = 0x0002;
-const SND_MEMORY: u32 = 0x0004;
-
 /// Plays a WAV file image asynchronously (PlaySound: a sound playing is stopped)
 ///
 /// # Safety
@@ -1114,9 +799,9 @@ pub(crate) fn stop_sound() {
 }
 
 pub(crate) fn cursor_pos() -> Point {
-    let mut pt = Point::default();
+    let mut pt = POINT::default();
     unsafe { GetCursorPos(&mut pt) };
-    pt
+    Point { x: pt.x, y: pt.y }
 }
 
 fn is_vk_down(vk: i32) -> bool {
@@ -1129,11 +814,11 @@ pub(crate) fn is_key_down(vk_code: u32) -> bool {
 }
 
 pub(crate) fn is_escape_down() -> bool {
-    is_vk_down(VK_ESCAPE)
+    is_vk_down(VK_ESCAPE.into())
 }
 
 pub(crate) fn is_modifier_down() -> bool {
-    is_vk_down(VK_SHIFT) || is_vk_down(VK_CONTROL) || is_vk_down(VK_MENU)
+    is_vk_down(VK_SHIFT.into()) || is_vk_down(VK_CONTROL.into()) || is_vk_down(VK_MENU.into())
 }
 
 struct KernelHandle(Handle);
@@ -1189,20 +874,18 @@ pub fn is_process_elevated() -> bool {
     let Some(token) = KernelHandle::open_current_process_token() else {
         return false;
     };
-    let mut elevation = TokenElevation {
-        token_is_elevated: 0,
-    };
+    let mut elevation = TOKEN_ELEVATION::default();
     let mut ret_len = 0u32;
     let ok = unsafe {
         GetTokenInformation(
             token.0,
-            TOKEN_ELEVATION_CLASS,
+            TokenElevation,
             (&raw mut elevation).cast::<c_void>(),
-            size_of::<TokenElevation>() as u32,
+            size_of::<TOKEN_ELEVATION>() as u32,
             &mut ret_len,
         )
     };
-    ok != 0 && elevation.token_is_elevated != 0
+    ok != 0 && elevation.TokenIsElevated != 0
 }
 
 pub enum AdminStartResult {
@@ -1226,22 +909,14 @@ pub fn restart_as_admin(profile: Option<&str>, open: OpenDialog) -> AdminStartRe
     let cwd_buf = env::current_dir().ok().map(|p| to_wide_null(p.as_os_str()));
     let directory = cwd_buf.as_ref().map_or(null(), |v| v.as_ptr());
 
-    let mut info = ShellExecuteInfoW {
-        cb_size: size_of::<ShellExecuteInfoW>() as u32,
-        mask: 0,
-        hwnd: null_mut(),
-        verb: verb.as_ptr(),
-        file: file.as_ptr(),
-        parameters: params.as_ptr(),
-        directory,
-        show: SW_SHOWNORMAL,
-        inst_app: null_mut(),
-        id_list: null_mut(),
-        class: null(),
-        key_class: null_mut(),
-        hot_key: 0,
-        icon_or_monitor: null_mut(),
-        process: null_mut(),
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: params.as_ptr(),
+        lpDirectory: directory,
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
     };
     if unsafe { ShellExecuteExW(&raw mut info) } != 0 {
         AdminStartResult::Started
@@ -1328,30 +1003,6 @@ fn is_app_frame(hwnd: Handle) -> bool {
             .eq(CLASS.encode_utf16())
 }
 
-#[repr(C)]
-struct Guid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-#[repr(C)]
-struct PropertyKey {
-    fmtid: Guid,
-    pid: u32,
-}
-
-/// A PROPVARIANT (16 bytes, 24 on 64 bits): its type, 3 reserved words, then its value
-#[repr(C)]
-struct PropVariant {
-    vt: u16,
-    reserved: [u16; 3],
-    data: [usize; 2],
-}
-
-const VT_LPWSTR: u16 = 31;
-
 /// The table of IPropertyStore up to GetValue (after the 3 of IUnknown, GetCount and GetAt)
 #[repr(C)]
 struct PropertyStoreVtbl {
@@ -1362,26 +1013,16 @@ struct PropertyStoreVtbl {
     get_at: usize,
     get_value: unsafe extern "system" fn(
         this: *mut c_void,
-        key: *const PropertyKey,
-        value: *mut PropVariant,
+        key: *const PROPERTYKEY,
+        value: *mut PROPVARIANT,
     ) -> i32,
 }
 
-const IID_IPROPERTY_STORE: Guid = Guid {
-    data1: 0x886D_8EEB,
-    data2: 0x8CF2,
-    data3: 0x4446,
-    data4: [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99],
-};
+const IID_IPROPERTY_STORE: GUID = GUID::from_u128(0x886D_8EEB_8CF2_4446_8D02_CDBA_1DBD_CF99);
 
 /// PKEY_AppUserModel_ID
-const PKEY_APP_USER_MODEL_ID: PropertyKey = PropertyKey {
-    fmtid: Guid {
-        data1: 0x9F4C_2855,
-        data2: 0x9F79,
-        data3: 0x4B39,
-        data4: [0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3],
-    },
+const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9F4C_2855_9F79_4B39_A8D0_E1D4_2DE1_D5F3),
     pid: 5,
 };
 
@@ -1397,15 +1038,13 @@ fn window_property_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> usize {
         return 0;
     }
     let vtbl = unsafe { &**(store as *const *const PropertyStoreVtbl) };
-    let mut value = PropVariant {
-        vt: 0,
-        reserved: [0; 3],
-        data: [0; 2],
-    };
+    let mut value = PROPVARIANT::default();
     let hr = unsafe { (vtbl.get_value)(store, &PKEY_APP_USER_MODEL_ID, &mut value) };
     let mut len = 0usize;
-    if hr >= 0 && value.vt == VT_LPWSTR && value.data[0] != 0 {
-        let text = value.data[0] as *const u16;
+    // The union read as the type GetValue wrote (VT_EMPTY, nothing to read, if it failed)
+    let (vt, text) = unsafe { (value.Anonymous.Anonymous.vt, value.Anonymous.Anonymous.Anonymous.pwszVal) };
+    if hr >= 0 && vt == VT_LPWSTR && !text.is_null() {
+        let text = text.cast_const();
         while len < buf.len() && unsafe { *text.add(len) } != 0 {
             buf[len] = unsafe { *text.add(len) };
             len += 1;
@@ -1485,7 +1124,7 @@ struct Win32Windows;
 
 impl ListedWindows for Win32Windows {
     fn window_from_point(&self, point: Point) -> Handle {
-        unsafe { WindowFromPoint(point) }
+        unsafe { WindowFromPoint(POINT { x: point.x, y: point.y }) }
     }
 
     fn root_window(&self, hwnd: Handle) -> Handle {
@@ -1576,25 +1215,25 @@ pub(crate) fn listed_window_at(point: Point, matcher: &ProgramMatcher) -> Option
     is_window_listed(&Win32Windows, hwnd, matcher).then_some(hwnd as usize)
 }
 
-impl MouseInputPacket {
-    fn new(point: Point, flags: u32, data: i32, extra_info: usize) -> Self {
-        Self {
-            kind: INPUT_MOUSE,
-            mouse: MouseInput {
-                x: point.x,
-                y: point.y,
-                data: data as u32,
-                flags,
+fn mouse_input(point: Point, flags: u32, data: i32, extra_info: usize) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: point.x,
+                dy: point.y,
+                mouseData: data as u32,
+                dwFlags: flags,
                 time: 0,
-                extra_info,
+                dwExtraInfo: extra_info,
             },
-        }
+        },
     }
 }
 
-fn send_input(inputs: &[MouseInputPacket]) -> bool {
+fn send_input(inputs: &[INPUT]) -> bool {
     let count = inputs.len() as u32;
-    unsafe { SendInput(count, inputs.as_ptr(), size_of::<MouseInputPacket>() as i32) == count }
+    unsafe { SendInput(count, inputs.as_ptr(), size_of::<INPUT>() as i32) == count }
 }
 
 pub(crate) struct Win32SendSink;
@@ -1607,7 +1246,7 @@ impl SendSink for Win32SendSink {
                     ScrollAxis::Vertical => MOUSEEVENTF_WHEEL,
                     ScrollAxis::Horizontal => MOUSEEVENTF_HWHEEL,
                 };
-                MouseInputPacket::new(Point::default(), flag, delta, 0)
+                mouse_input(Point::default(), flag, delta, 0)
             }
             SendPacket::ButtonDown {
                 button,
@@ -1621,7 +1260,7 @@ impl SendSink for Win32SendSink {
                     MouseButton::X1 => (MOUSEEVENTF_XDOWN, XBUTTON1 as i32),
                     MouseButton::X2 => (MOUSEEVENTF_XDOWN, XBUTTON2 as i32),
                 };
-                MouseInputPacket::new(point, flags, data, extra_info)
+                mouse_input(point, flags, data, extra_info)
             }
             SendPacket::ButtonUp {
                 button,
@@ -1635,7 +1274,7 @@ impl SendSink for Win32SendSink {
                     MouseButton::X1 => (MOUSEEVENTF_XUP, XBUTTON1 as i32),
                     MouseButton::X2 => (MOUSEEVENTF_XUP, XBUTTON2 as i32),
                 };
-                MouseInputPacket::new(point, flags, data, extra_info)
+                mouse_input(point, flags, data, extra_info)
             }
         };
         send_input(&[input])
