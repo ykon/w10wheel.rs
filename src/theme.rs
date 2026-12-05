@@ -2,11 +2,10 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::thread::{self, JoinHandle};
 
 use crate::ui_win32::{begin_paint, dpi_for_window, end_paint};
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, POINT, RECT, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{self, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     self, BS_SOLID, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, CreatePen,
@@ -17,13 +16,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey, RegGetValueW,
-    RegNotifyChangeKeyValue, RegOpenKeyExW, RRF_RT_REG_DWORD,
-};
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
-};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Controls::{
     self, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_GRAYED, CDIS_HOT, CDIS_SELECTED,
     COMBOBOXINFO, DRAWITEMSTRUCT, DrawThemeParentBackground, GetComboBoxInfo, NMCUSTOMDRAW,
@@ -39,15 +32,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     self, BM_GETCHECK, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, DI_NORMAL,
     DrawIconEx, GetClassNameW, GetClientRect, GetCursorPos, GetPropW, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GWL_STYLE, LB_GETTEXT, LB_GETTEXTLEN,
-    PostMessageW, RemovePropW, SendMessageW, SetPropW, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    RemovePropW, SendMessageW, SetPropW, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CAPTURECHANGED, WM_CTLCOLORSTATIC, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
     WM_QUERYUISTATE, WM_SETFOCUS, WM_TIMER,
 };
 
 type Handle = *mut c_void;
-
-pub(crate) use w10wheel::wm_app::THEME_CHANGED_MESSAGE;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE as u32;
@@ -231,16 +222,13 @@ pub(crate) fn allow_dark_mode_for_window(hwnd: Handle, dark: bool) {
     }
 }
 
-const PERSONALIZE_KEY: *const u16 =
-    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-
 pub(crate) fn is_windows_dark() -> bool {
     let mut data: u32 = 1;
     let mut size: u32 = size_of::<u32>() as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            PERSONALIZE_KEY,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
             w!("AppsUseLightTheme"),
             RRF_RT_REG_DWORD,
             null_mut(),
@@ -1765,123 +1753,6 @@ fn draw_owner_item_text(
         );
         if !old_font.is_null() {
             SelectObject(hdc, old_font);
-        }
-    }
-}
-
-struct SendHandle(Handle);
-unsafe impl Send for SendHandle {}
-
-pub(crate) struct ThemeWatcher {
-    stop_event: Handle,
-    join: Option<JoinHandle<()>>,
-}
-
-impl ThemeWatcher {
-    pub fn start(target_hwnd: Handle) -> Option<Self> {
-        let stop_event = unsafe { CreateEventW(null_mut(), 1, 0, null()) };
-        if stop_event.is_null() {
-            return None;
-        }
-        let target = SendHandle(target_hwnd);
-        let stop_for_thread = SendHandle(stop_event);
-
-        let join = thread::Builder::new()
-            .name("w10wheel-theme".to_owned())
-            .spawn(move || {
-                let target_ref = target;
-                let stop_ref = stop_for_thread;
-                let mut hkey = null_mut();
-                let opened = unsafe {
-                    RegOpenKeyExW(
-                        HKEY_CURRENT_USER,
-                        PERSONALIZE_KEY,
-                        0,
-                        KEY_NOTIFY | KEY_READ,
-                        &mut hkey,
-                    )
-                };
-                if opened != ERROR_SUCCESS || hkey.is_null() {
-                    return;
-                }
-                let change_event = unsafe { CreateEventW(null_mut(), 0, 0, null()) };
-                if change_event.is_null() {
-                    unsafe { RegCloseKey(hkey) };
-                    return;
-                }
-
-                let mut last_dark = is_windows_dark();
-                loop {
-                    let res = unsafe {
-                        RegNotifyChangeKeyValue(
-                            hkey,
-                            0,
-                            REG_NOTIFY_CHANGE_LAST_SET,
-                            change_event,
-                            1,
-                        )
-                    };
-                    if res != ERROR_SUCCESS {
-                        break;
-                    }
-                    let current_dark = is_windows_dark();
-                    if current_dark != last_dark {
-                        last_dark = current_dark;
-                        unsafe {
-                            let _ = PostMessageW(
-                                target_ref.0,
-                                THEME_CHANGED_MESSAGE,
-                                usize::from(current_dark),
-                                0,
-                            );
-                        }
-                    }
-                    let handles = [stop_ref.0, change_event];
-                    let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-                    if wait == WAIT_OBJECT_0 {
-                        break;
-                    }
-                    if wait != WAIT_OBJECT_0 + 1 {
-                        break;
-                    }
-                    let next_dark = is_windows_dark();
-                    if next_dark != last_dark {
-                        last_dark = next_dark;
-                        unsafe {
-                            let _ = PostMessageW(
-                                target_ref.0,
-                                THEME_CHANGED_MESSAGE,
-                                usize::from(next_dark),
-                                0,
-                            );
-                        }
-                    }
-                }
-                unsafe {
-                    CloseHandle(change_event);
-                    RegCloseKey(hkey);
-                }
-            })
-            .ok()?;
-
-        Some(Self {
-            stop_event,
-            join: Some(join),
-        })
-    }
-}
-
-impl Drop for ThemeWatcher {
-    fn drop(&mut self) {
-        if !self.stop_event.is_null() {
-            unsafe { SetEvent(self.stop_event) };
-        }
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-        if !self.stop_event.is_null() {
-            unsafe { CloseHandle(self.stop_event) };
-            self.stop_event = null_mut();
         }
     }
 }

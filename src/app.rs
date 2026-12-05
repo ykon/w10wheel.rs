@@ -29,10 +29,7 @@ use crate::settings_ui::{
     ADMIN_RESTART_MESSAGE, ADMIN_RESTART_STARTED, AppShared, SettingsWindow, TRAY_SYNC_MESSAGE,
     admin_restart_origin,
 };
-use crate::theme::{
-    THEME_CHANGED_MESSAGE, ThemeWatcher, flush_menu_themes, init_uxtheme_dark_mode,
-    is_windows_dark,
-};
+use crate::theme::{flush_menu_themes, init_uxtheme_dark_mode, is_windows_dark};
 use crate::ui_win32::{
     Handle, WS_OVERLAPPED, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCDESTROY, WM_TIMER,
     ModalGuard, create_window, def_window_proc, destroy_window, dpi_for_window, end_modals,
@@ -52,6 +49,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     self, DEVICE_NOTIFY_WINDOW_HANDLE, IDC_ARROW, IDI_APPLICATION, LoadIconW, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE,
     WM_WTSSESSION_CHANGE,
 };
 
@@ -96,7 +94,6 @@ struct TrayHostState {
     cursor: ScrollCursor,
     settings: Option<SettingsWindow>,
     remap: Option<RemapWindow>,
-    theme_watcher: Option<ThemeWatcher>,
     tray_icon: Option<IconHandle>,
     taskbar_created_msg: u32,
     paused: bool,
@@ -325,7 +322,6 @@ fn run(options: LaunchOptions) -> ExitCode {
         cursor: ScrollCursor::default(),
         settings: Some(settings),
         remap,
-        theme_watcher: ThemeWatcher::start(tray_host),
         tray_icon: None,
         taskbar_created_msg,
         paused: false,
@@ -339,7 +335,6 @@ fn run(options: LaunchOptions) -> ExitCode {
     });
 
     if let Err(err) = sync_tray(tray_host, &mut host_state) {
-        let _ = host_state.theme_watcher.take();
         if let Some(mut s) = host_state.settings.take() {
             s.destroy();
         }
@@ -408,6 +403,17 @@ fn run(options: LaunchOptions) -> ExitCode {
     let _ = engine.shutdown();
     drop(instance_lock);
     ExitCode::SUCCESS
+}
+
+/// The area of the settings that a WM_SETTINGCHANGE names (its lparam) is "ImmersiveColorSet"
+fn is_immersive_color_set(lparam: isize) -> bool {
+    if lparam == 0 {
+        return false;
+    }
+    let name = lparam as *const u16;
+    // Up to the first unit that differs: never past the end of a shorter name
+    let expected = "ImmersiveColorSet".encode_utf16().chain([0]);
+    expected.enumerate().all(|(i, unit)| unsafe { *name.add(i) } == unit)
 }
 
 unsafe extern "system" fn tray_wnd_proc(
@@ -499,8 +505,14 @@ unsafe extern "system" fn tray_wnd_proc(
             handle_mouse_hook_failed(hwnd, state, wparam);
             return 0;
         }
-        THEME_CHANGED_MESSAGE => {
+        // The colors of Windows changed ("ImmersiveColorSet", sent to the top-level windows): the
+        // dialogs and the menu themed again if the apps turned dark or light (not for the accent)
+        WM_SETTINGCHANGE if is_immersive_color_set(lparam) => {
             let dark = is_windows_dark();
+            if dark == state.shared.borrow().dark {
+                return 0;
+            }
+            state.shared.borrow_mut().dark = dark;
             flush_menu_themes();
             if let Some(ref mut settings) = state.settings {
                 settings.apply_theme(dark);
@@ -821,7 +833,6 @@ fn cleanup_tray_resources(hwnd: Handle, state: &mut TrayHostState) {
     let _ = state.cursor.restore();
     delete_tray_icon(&hw);
     state.tray_icon = None;
-    state.theme_watcher = None;
 }
 
 fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
