@@ -16,6 +16,7 @@ use w10wheel::{
 };
 
 use crate::icons::IconHandle;
+use crate::ui_win32::to_wide;
 use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Graphics::Dwm::{self, DwmGetWindowAttribute};
 use windows_sys::Win32::Storage::Packaging::Appx::{
@@ -40,10 +41,6 @@ const WS_EX_TOOLWINDOW: isize = WindowsAndMessaging::WS_EX_TOOLWINDOW as isize;
 const WS_EX_APPWINDOW: isize = WindowsAndMessaging::WS_EX_APPWINDOW as isize;
 const DWMWA_CLOAKED: u32 = Dwm::DWMWA_CLOAKED as u32;
 
-fn wide_z(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn from_wide_z(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..len])
@@ -52,7 +49,7 @@ fn from_wide_z(buf: &[u16]) -> String {
 /// The shell item of an app (shell:AppsFolder\<AUMID>, as the Start menu lists them), given to `f`:
 /// None if it is not installed (for this user), or hidden from the Start menu
 fn with_app_item<R>(app_id: &str, f: impl FnOnce(Handle) -> Option<R>) -> Option<R> {
-    let name = wide_z(&format!("shell:AppsFolder\\{app_id}"));
+    let name = to_wide(&format!("shell:AppsFolder\\{app_id}"));
     let mut pidl: *mut ITEMIDLIST = null_mut();
     if unsafe { SHParseDisplayName(name.as_ptr(), null_mut(), &mut pidl, 0, null_mut()) } < 0
         || pidl.is_null()
@@ -89,7 +86,7 @@ pub(crate) fn entry_icon(entry: &str) -> Option<IconHandle> {
         Some(id) => with_app_item(id, |pidl| {
             file_info(pidl as *const u16, SHGFI_PIDL | SHGFI_ICON | SHGFI_SMALLICON)
         })?,
-        None => file_info(wide_z(entry).as_ptr(), SHGFI_ICON | SHGFI_SMALLICON)?,
+        None => file_info(to_wide(entry).as_ptr(), SHGFI_ICON | SHGFI_SMALLICON)?,
     };
     IconHandle::from_raw(info.hIcon)
 }
@@ -97,7 +94,7 @@ pub(crate) fn entry_icon(entry: &str) -> Option<IconHandle> {
 /// The full names of the packages of a family installed (for this user). An error, or a size of 0,
 /// stops the lookup, as .NET (1ecdc18).
 fn packages_of_family(family: &str) -> Vec<String> {
-    let family = wide_z(family);
+    let family = to_wide(family);
     let mut count = 0u32;
     let mut length = 0u32;
     // ERROR_INSUFFICIENT_BUFFER with the sizes, as no buffer is given
@@ -137,7 +134,7 @@ fn packages_of_family(family: &str) -> Vec<String> {
 /// The AUMIDs of the apps of a package (GetPackageApplicationIds: as Windows reads its manifest,
 /// the ID of each Application after the family and "!")
 fn apps_of_package(full_name: &str) -> Vec<String> {
-    let name = wide_z(full_name);
+    let name = to_wide(full_name);
     let mut info: *mut _PACKAGE_INFO_REFERENCE = null_mut();
     if unsafe { OpenPackageInfoByFullName(name.as_ptr(), 0, &mut info) } != 0 || info.is_null() {
         return Vec::new();
@@ -398,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_window_of_a_program_is_excluded_by_its_path() {
-        let class = wide_z("STATIC");
+        let class = to_wide("STATIC");
         let hwnd = unsafe {
             CreateWindowExW(
                 0,

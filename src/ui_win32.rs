@@ -1,19 +1,26 @@
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::mem::{MaybeUninit, size_of};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, POINT, RECT, RPC_E_CHANGED_MODE};
+use windows_sys::core::w;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS,
+    FOS_PATHMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+};
+use windows::core::HSTRING;
+pub(crate) use w10wheel::ComApartment;
+use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     self, BeginPaint, CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject,
     DrawTextW, DT_CALCRECT, DT_EDITCONTROL, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, EndPaint, GetDC,
     GetMonitorInfoW, InvalidateRect, LOGFONTW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
     PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
     ReleaseDC, SelectObject,
-};
-use windows_sys::Win32::System::Com::{
-    self, CLSCTX_INPROC_SERVER, CoCreateInstance, CoInitializeEx, CoUninitialize, STGM_READ,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -22,11 +29,7 @@ use windows_sys::Win32::UI::Controls::{
     self, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, TTF_ABSOLUTE, TTF_IDISHWND, TTF_SUBCLASS, TTF_TRACK, TTM_ACTIVATE,
     TTM_ADDTOOLW, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION,
-    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
-};
-use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NODEREFERENCELINKS,
-    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, TOOLTIPS_CLASSW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, IsWindowEnabled, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
@@ -44,7 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOZORDER, SystemParametersInfoW, TranslateMessage, WM_HSCROLL, WM_NULL, WM_QUIT,
     WM_SETREDRAW, WNDCLASSEXW,
 };
-use windows_sys::core::{GUID, PCWSTR};
+use windows_sys::core::PCWSTR;
 pub(crate) use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
 pub(crate) use windows_sys::Win32::System::SystemServices::{
     SS_EDITCONTROL, SS_ICON, SS_LEFT, SS_NOPREFIX, SS_NOTIFY, SS_REALSIZECONTROL,
@@ -70,7 +73,7 @@ pub(crate) use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub(crate) type Handle = *mut c_void;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
 /// What GetProcAddress gives (FARPROC), cast to the type of the function it is
-type FarProc = unsafe extern "system" fn() -> isize;
+pub(crate) type FarProc = unsafe extern "system" fn() -> isize;
 type SetProcessDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> i32;
 type GetDpiForWindowFn = unsafe extern "system" fn(Handle) -> u32;
 type AdjustWindowRectExForDpiFn =
@@ -111,8 +114,6 @@ pub(crate) const BST_UNCHECKED: usize = Controls::BST_UNCHECKED as usize;
 pub(crate) const BST_CHECKED: usize = Controls::BST_CHECKED as usize;
 const SB_THUMBPOSITION: usize = WindowsAndMessaging::SB_THUMBPOSITION as usize;
 
-const COINIT_APARTMENTTHREADED: u32 = Com::COINIT_APARTMENTTHREADED as u32;
-const COINIT_DISABLE_OLE1DDE: u32 = Com::COINIT_DISABLE_OLE1DDE as u32;
 
 #[derive(Clone, Copy)]
 pub(crate) enum UiFontKind {
@@ -122,10 +123,6 @@ pub(crate) enum UiFontKind {
     /// A heading: bold, 1.3 times larger (as the .NET and Java versions)
     Heading,
 }
-
-const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x0002_1401_0000_0000_C000_0000_0000_0046);
-const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x0002_14F9_0000_0000_C000_0000_0000_0046);
-const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000_010B_0000_0000_C000_0000_0000_0046);
 
 /// The dialogs of Windows on this thread (class "#32770": the file dialog of the excluded
 /// programs) are canceled, as their Cancel button would
@@ -149,17 +146,22 @@ pub(crate) fn module_handle() -> Handle {
     unsafe { GetModuleHandleW(null()) }
 }
 
+/// A function of user32.dll by its name (cast to its type by the caller): None if this Windows has
+/// none (the functions of the DPI are of Windows 10 1607 and 1703)
+pub(crate) fn user32_proc(name: &CStr) -> Option<FarProc> {
+    let module = unsafe { GetModuleHandleW(w!("user32.dll")) };
+    if module.is_null() {
+        return None;
+    }
+    unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+}
+
 pub(crate) fn init_ui_process() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| unsafe {
-        let user32 = to_wide("user32.dll");
-        let h_user32 = GetModuleHandleW(user32.as_ptr());
-        if !h_user32.is_null() {
-            let proc = GetProcAddress(h_user32, c"SetProcessDpiAwarenessContext".as_ptr().cast());
-            if let Some(proc) = proc {
-                let set_dpi = std::mem::transmute::<FarProc, SetProcessDpiAwarenessContextFn>(proc);
-                let _ = set_dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            }
+        if let Some(proc) = user32_proc(c"SetProcessDpiAwarenessContext") {
+            let set_dpi = std::mem::transmute::<FarProc, SetProcessDpiAwarenessContextFn>(proc);
+            let _ = set_dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -174,14 +176,9 @@ pub(crate) fn dpi_for_window(hwnd: Handle) -> u32 {
     if hwnd.is_null() {
         return 96;
     }
-    let f = *GET_DPI.get_or_init(|| unsafe {
-        let user32 = to_wide("user32.dll");
-        let h_user32 = GetModuleHandleW(user32.as_ptr());
-        if h_user32.is_null() {
-            return None;
-        }
-        let proc = GetProcAddress(h_user32, c"GetDpiForWindow".as_ptr().cast());
-        proc.map(|proc| std::mem::transmute::<FarProc, GetDpiForWindowFn>(proc))
+    let f = *GET_DPI.get_or_init(|| {
+        user32_proc(c"GetDpiForWindow")
+            .map(|proc| unsafe { std::mem::transmute::<FarProc, GetDpiForWindowFn>(proc) })
     });
     if let Some(get_dpi) = f {
         let dpi = unsafe { get_dpi(hwnd) };
@@ -204,14 +201,9 @@ pub(crate) fn adjust_window_size(
     client_h: i32,
 ) -> (i32, i32) {
     static ADJUST_FOR_DPI: OnceLock<Option<AdjustWindowRectExForDpiFn>> = OnceLock::new();
-    let f = *ADJUST_FOR_DPI.get_or_init(|| unsafe {
-        let user32 = to_wide("user32.dll");
-        let h_user32 = GetModuleHandleW(user32.as_ptr());
-        if h_user32.is_null() {
-            return None;
-        }
-        let proc = GetProcAddress(h_user32, c"AdjustWindowRectExForDpi".as_ptr().cast());
-        proc.map(|proc| std::mem::transmute::<FarProc, AdjustWindowRectExForDpiFn>(proc))
+    let f = *ADJUST_FOR_DPI.get_or_init(|| {
+        user32_proc(c"AdjustWindowRectExForDpi")
+            .map(|proc| unsafe { std::mem::transmute::<FarProc, AdjustWindowRectExForDpiFn>(proc) })
     });
     let mut rc = RECT {
         left: 0,
@@ -791,12 +783,11 @@ pub(crate) fn set_button_shield(hwnd: Handle, show: bool) {
 pub(crate) fn open_shell_target(target: &str) -> bool {
     // ShellExecute can pump messages (COM) while it runs: an exit meanwhile waits for it
     let _guard = ModalGuard::enter();
-    let verb = to_wide("open");
     let file = to_wide(target);
     let res = unsafe {
         ShellExecuteW(
             null_mut(),
-            verb.as_ptr(),
+            w!("open"),
             file.as_ptr(),
             null(),
             null(),
@@ -810,11 +801,10 @@ pub(crate) fn open_shell_target(target: &str) -> bool {
 const DISABLED_TIP_TOOL_ID: usize = 1;
 
 fn create_tooltip_window(owner: Handle, dpi: u32) -> Handle {
-    let class = to_wide("tooltips_class32");
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST,
-            class.as_ptr(),
+            TOOLTIPS_CLASSW,
             null(),
             WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
             CW_USEDEFAULT,
@@ -998,128 +988,6 @@ impl Drop for TooltipManager {
     }
 }
 
-struct ComPtr(Handle);
-
-impl ComPtr {
-    fn vtable(&self) -> *const usize {
-        unsafe { *(self.0.cast::<*const usize>()) }
-    }
-}
-
-impl Drop for ComPtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let release_ptr = *self.vtable().add(2);
-                let release: unsafe extern "system" fn(Handle) -> u32 =
-                    std::mem::transmute(release_ptr);
-                let _ = release(self.0);
-            }
-            self.0 = null_mut();
-        }
-    }
-}
-
-/// COM on this thread (STA) while it is kept: for the shell (shortcuts, the apps of the excluded
-/// programs)
-pub(crate) struct ComApartment {
-    should_uninit: bool,
-}
-
-impl ComApartment {
-    pub(crate) fn init() -> Option<Self> {
-        let hr =
-            unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        if hr >= 0 {
-            Some(Self { should_uninit: true })
-        } else if hr == RPC_E_CHANGED_MODE {
-            Some(Self {
-                should_uninit: false,
-            })
-        } else {
-            None
-        }
-    }
-}
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        if self.should_uninit {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-fn resolve_shortcut_once(path: &Path) -> Option<PathBuf> {
-    let mut link_raw: Handle = null_mut();
-    let hr = unsafe {
-        CoCreateInstance(
-            &CLSID_SHELL_LINK,
-            null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_ISHELL_LINK_W,
-            &mut link_raw,
-        )
-    };
-    if hr < 0 || link_raw.is_null() {
-        return None;
-    }
-    let link = ComPtr(link_raw);
-
-    let mut persist_raw: Handle = null_mut();
-    let qi_res = unsafe {
-        let qi_ptr = *link.vtable();
-        let qi: unsafe extern "system" fn(Handle, *const GUID, *mut Handle) -> i32 =
-            std::mem::transmute(qi_ptr);
-        qi(link.0, &IID_IPERSIST_FILE, &mut persist_raw)
-    };
-    if qi_res < 0 || persist_raw.is_null() {
-        return None;
-    }
-    let persist = ComPtr(persist_raw);
-
-    let wide_path: Vec<u16> = path
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let load_res = unsafe {
-        let load_ptr = *persist.vtable().add(5);
-        let load: unsafe extern "system" fn(Handle, *const u16, u32) -> i32 =
-            std::mem::transmute(load_ptr);
-        load(persist.0, wide_path.as_ptr(), STGM_READ)
-    };
-    if load_res < 0 {
-        return None;
-    }
-
-    let mut target_buf = vec![0u16; 32768];
-    let get_path_res = unsafe {
-        let get_path_ptr = *link.vtable().add(3);
-        let get_path: unsafe extern "system" fn(Handle, *mut u16, i32, Handle, u32) -> i32 =
-            std::mem::transmute(get_path_ptr);
-        get_path(
-            link.0,
-            target_buf.as_mut_ptr(),
-            target_buf.len() as i32,
-            null_mut(),
-            0,
-        )
-    };
-    if get_path_res < 0 {
-        return None;
-    }
-    let end = target_buf
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(target_buf.len());
-    if end == 0 {
-        return None;
-    }
-    Some(PathBuf::from(String::from_utf16_lossy(&target_buf[..end])))
-}
-
 fn resolve_exe_target(path: &Path) -> Option<String> {
     let mut current = path.to_path_buf();
     for _ in 0..8 {
@@ -1130,7 +998,7 @@ fn resolve_exe_target(path: &Path) -> Option<String> {
         if !is_lnk {
             break;
         }
-        current = resolve_shortcut_once(&current)?;
+        current = PathBuf::from(w10wheel::autostart::shortcut_target(&current)?.0);
     }
     let is_exe = current
         .extension()
@@ -1140,27 +1008,6 @@ fn resolve_exe_target(path: &Path) -> Option<String> {
         Some(current.to_string_lossy().into_owned())
     } else {
         None
-    }
-}
-
-fn parse_open_file_buffer(buf: &[u16]) -> Vec<PathBuf> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    while start < buf.len() {
-        let rel_end = buf[start..].iter().position(|&c| c == 0).unwrap_or(0);
-        if rel_end == 0 {
-            break;
-        }
-        parts.push(String::from_utf16_lossy(&buf[start..start + rel_end]));
-        start += rel_end + 1;
-    }
-    match parts.as_slice() {
-        [] => Vec::new(),
-        [single] => vec![PathBuf::from(single)],
-        [dir, files @ ..] => {
-            let base = PathBuf::from(dir);
-            files.iter().map(|name| base.join(name)).collect()
-        }
     }
 }
 
@@ -1191,49 +1038,51 @@ pub(crate) fn pick_excluded_programs(
     title: &str,
     exe_filter_label: &str,
 ) -> Option<(Vec<String>, Vec<String>)> {
-    let mut filter_w = Vec::new();
-    filter_w.extend(exe_filter_label.encode_utf16());
-    filter_w.push(0);
-    filter_w.extend("*.exe".encode_utf16());
-    filter_w.push(0);
-    filter_w.push(0);
-
     // The file dialog runs its own message loop (see is_modal_active); not opened when exiting
     let _guard = ModalGuard::enter();
     if modals_ending() {
         return None;
     }
-    let title_w = to_wide(title);
-    let mut file_buf = vec![0u16; 32 * 1024];
-
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: owner,
-        lpstrFilter: filter_w.as_ptr(),
-        nFilterIndex: 1,
-        lpstrFile: file_buf.as_mut_ptr(),
-        nMaxFile: file_buf.len() as u32,
-        lpstrTitle: title_w.as_ptr(),
-        Flags: OFN_ALLOWMULTISELECT
-            | OFN_EXPLORER
-            | OFN_FILEMUSTEXIST
-            | OFN_PATHMUSTEXIST
-            | OFN_NODEREFERENCELINKS,
-        ..Default::default()
+    let _com = ComApartment::init();
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let label = HSTRING::from(exe_filter_label);
+    let filter = [COMDLG_FILTERSPEC {
+        pszName: windows::core::PCWSTR(label.as_ptr()),
+        pszSpec: windows::core::w!("*.exe"),
+    }];
+    let paths = unsafe {
+        dialog.SetFileTypes(&filter).ok()?;
+        dialog.SetTitle(&HSTRING::from(title)).ok()?;
+        let options = dialog.GetOptions().ok()?
+            | FOS_ALLOWMULTISELECT
+            | FOS_FILEMUSTEXIST
+            | FOS_PATHMUSTEXIST
+            | FOS_NODEREFERENCELINKS
+            | FOS_FORCEFILESYSTEM;
+        dialog.SetOptions(options).ok()?;
+        // Canceled: None; nor taken when exiting (chosen as the exit closed it)
+        dialog.Show(Some(HWND(owner))).ok()?;
+        if modals_ending() {
+            return None;
+        }
+        let items = dialog.GetResults().ok()?;
+        (0..items.GetCount().ok()?)
+            .filter_map(|i| {
+                let name = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let path = String::from_utf16_lossy(name.as_wide());
+                CoTaskMemFree(Some(name.0.cast_const().cast()));
+                Some(PathBuf::from(path))
+            })
+            .collect::<Vec<_>>()
     };
-
-    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
-        return None;
-    }
-    let selected = parse_open_file_buffer(&file_buf);
-    Some(filter_exe_selection(&selected))
+    Some(filter_exe_selection(&paths))
 }
 
 #[cfg(test)]
 mod tests {
     use std::env;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows_sys::Win32::UI::WindowsAndMessaging::LB_GETTEXT;
 
@@ -1315,38 +1164,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_single_and_multiselect_open_file_buffers() {
-        let single: Vec<u16> = "C:\\Apps\\one.exe\0\0".encode_utf16().collect();
-        assert_eq!(
-            parse_open_file_buffer(&single),
-            vec![PathBuf::from("C:\\Apps\\one.exe")]
-        );
-
-        let multi: Vec<u16> = "C:\\Apps\0first.exe\0second.txt\0\0"
-            .encode_utf16()
-            .collect();
-        assert_eq!(
-            parse_open_file_buffer(&multi),
-            vec![
-                PathBuf::from("C:\\Apps\\first.exe"),
-                PathBuf::from("C:\\Apps\\second.txt"),
-            ]
-        );
-    }
-
-    #[test]
     fn filter_exe_selection_keeps_existing_exe_and_rejects_non_exe() -> std::io::Result<()> {
         let exe = env::current_exe()?;
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp_txt =
-            env::temp_dir().join(format!("w10wheel-nonexe-{}-{ts}.txt", std::process::id()));
+        let tmp = tempfile::Builder::new().suffix(".txt").tempfile()?;
+        let tmp_txt = tmp.path().to_path_buf();
         fs::write(&tmp_txt, "not an exe")?;
 
         let (valid, rejected) = filter_exe_selection(&[exe.clone(), tmp_txt.clone()]);
-        let _ = fs::remove_file(&tmp_txt);
 
         assert_eq!(valid, vec![exe.to_string_lossy().into_owned()]);
         assert_eq!(rejected, vec![tmp_txt.to_string_lossy().into_owned()]);

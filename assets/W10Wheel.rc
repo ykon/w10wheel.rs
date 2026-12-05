@@ -1,10 +1,11 @@
 // The resources of W10Wheel.exe. A template: build.rs replaces the @...@ values (the paths, and the
 // version of Cargo.toml) and compiles it with rc.exe. Numbers instead of the names of winver.h
 // (rc.exe is run without the include paths of the SDK).
-// The tray icons (TrayIcon-Run.ico, TrayIcon-Stop.ico) are in the exe too, included as data
-// (src/icons.rs): drawn at the size of each DPI from the frames of the files.
+// The icons (src/icons.rs): the first is that of the exe.
 
 1 ICON "@APP_ICON@"
+2 ICON "@TRAY_RUN_ICON@"
+3 ICON "@TRAY_STOP_ICON@"
 1 24 "@MANIFEST@"
 
 1 VERSIONINFO

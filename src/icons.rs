@@ -1,28 +1,25 @@
-use std::cmp::Reverse;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use crate::ui_win32::{FarProc, user32_proc};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::Shell::{
     SHDefExtractIconW, SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO, SIID_ERROR,
     SIID_INFO, SIID_SHIELD, SIID_WARNING,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, LR_DEFAULTCOLOR, SM_CXICON,
-    SM_CXSMICON,
+    DestroyIcon, GetSystemMetrics, SM_CXICON, SM_CXSMICON,
 };
 
 type Handle = *mut c_void;
-/// What GetProcAddress gives (FARPROC), cast to the type of the function it is
-type FarProc = unsafe extern "system" fn() -> isize;
 type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
 
-const ICON_VERSION_3: u32 = 0x0003_0000;
-
-const APP_ICON_ICO: &[u8] = include_bytes!("../assets/AppIcon.ico");
-const TRAY_RUN_ICO: &[u8] = include_bytes!("../assets/TrayIcon-Run.ico");
-const TRAY_STOP_ICO: &[u8] = include_bytes!("../assets/TrayIcon-Stop.ico");
+// The icons of the exe (assets/W10Wheel.rc)
+const APP_ICON_ID: u16 = 1;
+const TRAY_RUN_ICON_ID: u16 = 2;
+const TRAY_STOP_ICON_ID: u16 = 3;
 
 pub(crate) struct IconHandle(Handle);
 
@@ -52,14 +49,9 @@ impl Drop for IconHandle {
 
 pub(crate) fn system_icon_size(dpi: u32, small: bool) -> i32 {
     static METRICS_FOR_DPI: OnceLock<Option<GetSystemMetricsForDpiFn>> = OnceLock::new();
-    let f = *METRICS_FOR_DPI.get_or_init(|| unsafe {
-        let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
-        let module = GetModuleHandleW(user32.as_ptr());
-        if module.is_null() {
-            return None;
-        }
-        let proc = GetProcAddress(module, c"GetSystemMetricsForDpi".as_ptr().cast());
-        proc.map(|proc| std::mem::transmute::<FarProc, GetSystemMetricsForDpiFn>(proc))
+    let f = *METRICS_FOR_DPI.get_or_init(|| {
+        user32_proc(c"GetSystemMetricsForDpi")
+            .map(|proc| unsafe { std::mem::transmute::<FarProc, GetSystemMetricsForDpiFn>(proc) })
     });
     let index = if small { SM_CXSMICON } else { SM_CXICON };
     if let Some(get_for_dpi) = f {
@@ -73,12 +65,22 @@ pub(crate) fn system_icon_size(dpi: u32, small: bool) -> i32 {
 }
 
 pub(crate) fn create_app_icon(size: i32) -> Option<IconHandle> {
-    load_ico_from_bytes(APP_ICON_ICO, size)
+    load_icon(APP_ICON_ID, size)
 }
 
 pub(crate) fn create_tray_icon(size: i32, paused: bool) -> Option<IconHandle> {
-    let bytes = if paused { TRAY_STOP_ICO } else { TRAY_RUN_ICO };
-    load_ico_from_bytes(bytes, size)
+    load_icon(if paused { TRAY_STOP_ICON_ID } else { TRAY_RUN_ICON_ID }, size)
+}
+
+/// An icon of the exe at `size` pixels: its image of that size, else one larger scaled down (not
+/// a smaller one scaled up, unless it has none larger)
+fn load_icon(id: u16, size: i32) -> Option<IconHandle> {
+    let size = size.clamp(16, 256);
+    let mut icon: Handle = null_mut();
+    let hr = unsafe {
+        LoadIconWithScaleDown(GetModuleHandleW(null()), id as usize as *const u16, size, size, &mut icon)
+    };
+    (hr == 0 && !icon.is_null()).then_some(IconHandle(icon))
 }
 
 /// The stock icons of the shell (as `SystemIcons.GetStockIcon` of the .NET version): drawn in the
@@ -141,96 +143,6 @@ pub(crate) fn cached_stock_icon(icon: StockIcon, size: i32) -> Handle {
     })
 }
 
-#[derive(Clone, Copy)]
-struct SelectedIcoFrame {
-    offset: usize,
-    len: usize,
-    #[cfg_attr(not(test), allow(dead_code))]
-    width: i32,
-}
-
-fn read_u16_le(data: &[u8], off: usize) -> Option<u16> {
-    let bytes = data.get(off..off + 2)?;
-    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
-}
-
-fn read_u32_le(data: &[u8], off: usize) -> Option<u32> {
-    let bytes = data.get(off..off + 4)?;
-    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-}
-
-fn select_ico_frame(data: &[u8], target_size: i32) -> Option<SelectedIcoFrame> {
-    if data.len() < 6 {
-        return None;
-    }
-    let reserved = read_u16_le(data, 0)?;
-    let kind = read_u16_le(data, 2)?;
-    let count = read_u16_le(data, 4)? as usize;
-    if reserved != 0 || kind != 1 || count == 0 {
-        return None;
-    }
-    let dir_end = 6usize.checked_add(count.checked_mul(16)?)?;
-    if data.len() < dir_end {
-        return None;
-    }
-
-    let mut best: Option<((u8, i32, Reverse<u16>), SelectedIcoFrame)> = None;
-    for idx in 0..count {
-        let entry = 6 + idx * 16;
-        let raw_w = data[entry];
-        let raw_h = data[entry + 1];
-        let width = if raw_w == 0 { 256 } else { raw_w as i32 };
-        let height = if raw_h == 0 { 256 } else { raw_h as i32 };
-        if width <= 0 || height <= 0 {
-            continue;
-        }
-        let bpp = read_u16_le(data, entry + 6)?;
-        let res_len = read_u32_le(data, entry + 8)? as usize;
-        let res_off = read_u32_le(data, entry + 12)? as usize;
-        let res_end = res_off.checked_add(res_len)?;
-        if res_len == 0 || res_end > data.len() {
-            continue;
-        }
-
-        let key = if width == target_size {
-            (0u8, 0i32, Reverse(bpp))
-        } else if width > target_size {
-            (1u8, width - target_size, Reverse(bpp))
-        } else {
-            (2u8, target_size - width, Reverse(bpp))
-        };
-
-        let candidate = SelectedIcoFrame {
-            offset: res_off,
-            len: res_len,
-            width,
-        };
-        if best.is_none_or(|(best_key, _)| key < best_key) {
-            best = Some((key, candidate));
-        }
-    }
-
-    best.map(|(_, frame)| frame)
-}
-
-fn load_ico_from_bytes(data: &[u8], size: i32) -> Option<IconHandle> {
-    let desired = size.clamp(16, 256);
-    let selected = select_ico_frame(data, desired)?;
-    let frame = data.get(selected.offset..selected.offset + selected.len)?;
-    let hicon = unsafe {
-        CreateIconFromResourceEx(
-            frame.as_ptr(),
-            frame.len() as u32,
-            1,
-            ICON_VERSION_3,
-            desired,
-            desired,
-            LR_DEFAULTCOLOR,
-        )
-    };
-    (!hicon.is_null()).then_some(IconHandle(hicon))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,22 +173,5 @@ mod tests {
             assert!(!a.is_null());
             assert_eq!(a, cached_stock_icon(icon, 24));
         }
-    }
-
-    #[test]
-    fn selects_exact_ico_frame_sizes() {
-        for exact in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
-            let frame = select_ico_frame(APP_ICON_ICO, exact).expect("app frame");
-            assert_eq!(frame.width, exact);
-        }
-        for exact in [16, 20, 24, 28, 32, 36, 40, 48] {
-            let run = select_ico_frame(TRAY_RUN_ICO, exact).expect("run frame");
-            assert_eq!(run.width, exact);
-            let stop = select_ico_frame(TRAY_STOP_ICO, exact).expect("stop frame");
-            assert_eq!(stop.width, exact);
-        }
-        // Size without an exact match picks the closest larger frame
-        let fallback = select_ico_frame(TRAY_RUN_ICO, 30).expect("fallback frame");
-        assert_eq!(fallback.width, 32);
     }
 }

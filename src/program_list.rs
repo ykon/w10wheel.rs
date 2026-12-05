@@ -4,6 +4,8 @@ use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use indexmap::IndexMap;
+
 use crate::properties::{TextEncoding, TextFile};
 use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
 use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
@@ -22,18 +24,11 @@ fn ntfs_upcase_unit(unit: u16) -> u16 {
 
 pub fn ntfs_upcase_utf16_slice(units: &[u16], out: &mut Vec<u16>) {
     out.clear();
-    out.reserve(units.len());
-    for &unit in units {
-        out.push(ntfs_upcase_unit(unit));
-    }
+    out.extend(units.iter().map(|&unit| ntfs_upcase_unit(unit)));
 }
 
 pub fn ntfs_upcase_utf16(path: &str) -> Box<[u16]> {
-    let mut out = Vec::new();
-    for unit in path.encode_utf16() {
-        out.push(ntfs_upcase_unit(unit));
-    }
-    out.into_boxed_slice()
+    path.encode_utf16().map(ntfs_upcase_unit).collect()
 }
 
 /// As .NET Path.IsPathFullyQualified: a UNC or device path (`\\`), or a drive with its root
@@ -78,11 +73,11 @@ pub fn entry_of_app(app_id: &str) -> String {
 /// The AUMID of an app's entry: its prefix in any case, the spaces after it dropped. None for a
 /// path, or for the prefix alone (kept as a path, never matched, as an older version keeps it).
 pub fn app_id_of_entry(entry: &str) -> Option<&str> {
-    let prefix = entry.get(..APP_PREFIX.len())?;
+    let (prefix, id) = entry.split_at_checked(APP_PREFIX.len())?;
     if !prefix.eq_ignore_ascii_case(APP_PREFIX) {
         return None;
     }
-    let id = entry[APP_PREFIX.len()..].trim();
+    let id = id.trim();
     (!id.is_empty()).then_some(id)
 }
 
@@ -181,11 +176,20 @@ impl ProgramMatcher {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The entries in their order, each by its key: upcased (as the paths are compared)
+#[derive(Clone, Debug, Default)]
 pub struct ProgramList {
-    paths: Vec<String>,
-    keys: HashSet<Box<[u16]>>,
+    entries: IndexMap<Box<[u16]>, String>,
 }
+
+/// The same entries in the same order (IndexMap's own ignores the order)
+impl PartialEq for ProgramList {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries.as_slice() == other.entries.as_slice()
+    }
+}
+
+impl Eq for ProgramList {}
 
 impl ProgramList {
     pub fn new() -> Self {
@@ -204,36 +208,35 @@ impl ProgramList {
         list
     }
 
-    pub fn entries(&self) -> &[String] {
-        &self.paths
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &str> + Clone {
+        self.entries.values().map(String::as_str)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.entries.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.paths.len()
+        self.entries.len()
     }
 
     pub fn contains(&self, path: &str) -> bool {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
-        let key = ntfs_upcase_utf16(&norm);
-        self.keys.contains(key.as_ref())
+        self.entries.contains_key(&ntfs_upcase_utf16(&norm))
     }
 
     pub fn add(&mut self, path: &str) -> bool {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
-        let key = ntfs_upcase_utf16(&norm);
-        if self.keys.insert(key) {
-            self.paths.push(norm);
-            true
-        } else {
-            false
+        match self.entries.entry(ntfs_upcase_utf16(&norm)) {
+            indexmap::map::Entry::Vacant(entry) => {
+                entry.insert(norm);
+                true
+            }
+            indexmap::map::Entry::Occupied(_) => false,
         }
     }
 
@@ -241,42 +244,26 @@ impl ProgramList {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
-        let key = ntfs_upcase_utf16(&norm);
-        if self.keys.remove(key.as_ref()) {
-            if let Some(pos) = self
-                .paths
-                .iter()
-                .position(|existing| ntfs_upcase_utf16(existing) == key)
-            {
-                self.paths.remove(pos);
-            }
-            true
-        } else {
-            false
-        }
+        self.entries
+            .shift_remove(&ntfs_upcase_utf16(&norm))
+            .is_some()
     }
 
     pub fn clear(&mut self) {
-        self.paths.clear();
-        self.keys.clear();
+        self.entries.clear();
     }
 
     /// The same entries in the same order, a path without case (as they are looked up)
     pub fn same_entries(&self, other: &ProgramList) -> bool {
-        self.paths.len() == other.paths.len()
-            && self
-                .paths
-                .iter()
-                .zip(&other.paths)
-                .all(|(a, b)| ntfs_upcase_utf16(a) == ntfs_upcase_utf16(b))
+        self.entries.keys().eq(other.entries.keys())
     }
 
     pub fn to_matcher(&self) -> ProgramMatcher {
         let mut matcher = ProgramMatcher::default();
-        for entry in &self.paths {
+        for (key, entry) in &self.entries {
             match app_id_of_entry(entry) {
                 Some(id) => matcher.apps.insert(ntfs_upcase_utf16(id)),
-                None => matcher.paths.insert(ntfs_upcase_utf16(entry)),
+                None => matcher.paths.insert(key.clone()),
             };
         }
         matcher
@@ -371,7 +358,7 @@ impl ProgramListFile {
         TextFile::write(
             path,
             &TextFile {
-                lines: list.entries().to_vec(),
+                lines: list.entries().map(str::to_owned).collect(),
                 newline,
                 encoding,
             },
@@ -388,39 +375,9 @@ fn read_format_or_default(path: &Path) -> (TextEncoding, String) {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::os::windows::fs::symlink_file;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-
-    static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> io::Result<Self> {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = env::temp_dir().join(format!(
-                "w10wheel-excl-test-{}-{ts}-{seq}",
-                std::process::id()
-            ));
-            fs::create_dir(&dir)?;
-            Ok(Self(dir))
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn normalization_deduplication_and_ntfs_case_rules() {
@@ -434,7 +391,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            list.entries(),
+            list.entries().collect::<Vec<_>>(),
             &[
                 "C:\\Games\\My#App\\game.exe",
                 "\\\\server\\share\\Tools\\app.exe",
@@ -481,8 +438,8 @@ mod tests {
     #[test]
     fn exclusions_file_read_write_preserves_encoding_and_handles_empty_and_readonly() -> io::Result<()>
     {
-        let dir = TestDir::new()?;
-        let path = dir.0.join(".W10Wheel.exclusions");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(".W10Wheel.exclusions");
 
         // Missing file reads as empty and writing empty does not create a file.
         assert!(ProgramListFile::read(&path, &ProgramList::new())?.is_empty());
@@ -532,8 +489,8 @@ mod tests {
 
     #[test]
     fn a_list_with_defaults_is_deleted_as_them_and_written_empty() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = dir.0.join(".W10Wheel.hscroll");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(".W10Wheel.hscroll");
         let defaults = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]);
 
         // Not found: the defaults, and they are not written
@@ -561,9 +518,9 @@ mod tests {
     #[test]
     fn writing_empty_exclusions_through_symlink_clears_target_without_deleting_link()
     -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let target = dir.0.join("shared.exclusions");
-        let link = dir.0.join(".W10Wheel.exclusions");
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("shared.exclusions");
+        let link = dir.path().join(".W10Wheel.exclusions");
         TextFile::write(
             &target,
             &TextFile {
@@ -634,7 +591,7 @@ mod tests {
             "aumid:".to_owned(),
         ]);
         assert_eq!(
-            list.entries(),
+            list.entries().collect::<Vec<_>>(),
             &[app.as_str(), "C:\\Games\\game.exe", "aumid:"]
         );
         assert!(list.contains(&app.to_lowercase()));

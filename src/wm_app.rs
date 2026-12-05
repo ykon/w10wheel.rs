@@ -16,8 +16,6 @@ pub const SCROLL_ACTIVITY_MESSAGE: u32 = WM_APP + 3;
 pub const IPC_COMMAND_MESSAGE: u32 = WM_APP + 4;
 /// To the tray window: the restart as administrator started, or failed
 pub const ADMIN_RESTART_MESSAGE: u32 = WM_APP + 5;
-/// To the tray window: the Windows theme (dark or light) changed
-pub const THEME_CHANGED_MESSAGE: u32 = WM_APP + 6;
 /// To the tray window: the tray icon and its tooltip to be updated
 pub const TRAY_SYNC_MESSAGE: u32 = WM_APP + 7;
 /// To the GUI: the keyboard hook could not be installed. wparam is the Win32 error code, lparam
@@ -52,7 +50,6 @@ mod tests {
             SCROLL_ACTIVITY_MESSAGE,
             IPC_COMMAND_MESSAGE,
             ADMIN_RESTART_MESSAGE,
-            THEME_CHANGED_MESSAGE,
             TRAY_SYNC_MESSAGE,
             KEYBOARD_HOOK_FAILED_MESSAGE,
             DIALOG_STATE_MESSAGE,

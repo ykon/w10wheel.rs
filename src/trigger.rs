@@ -334,9 +334,7 @@ impl Press {
     }
 
     fn remove_queued_release(&mut self, id: u32) {
-        if let Some(pos) = self.releases_queued.iter().position(|&(queued, _)| queued == id) {
-            self.releases_queued.remove(pos);
-        }
+        self.releases_queued.retain(|&(queued, _)| queued != id);
     }
 
     fn has_queued_release(&self, id: u32) -> bool {
@@ -1272,12 +1270,9 @@ impl TriggerEngine {
         }
         self.sync_cursor(host);
         // The same deltas of a move together (to the scroll bar of H-Scroll Compatibility as one)
-        let mut events = events.into_iter().peekable();
-        while let Some(wheel_event) = events.next() {
-            let mut count = 1;
-            while events.next_if_eq(&wheel_event).is_some() {
-                count += 1;
-            }
+        for run in events.chunk_by(|a, b| a == b) {
+            let wheel_event = run[0];
+            let count = run.len() as u32;
             host.send_wheels(wheel_event, count, self.generation);
             // The notch sound: the notches of the vertical wheel only (fewer clicks on a fast
             // scroll: see notch_sound)

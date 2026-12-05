@@ -13,19 +13,37 @@ use std::sync::OnceLock;
 
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{OffsetDateTime, PrimitiveDateTime};
+use windows::Win32::Foundation::VARIANT_BOOL;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ,
+};
+use windows::Win32::System::TaskScheduler::{
+    IAction, IExecAction, ILogonTrigger, IPrincipal, ITaskDefinition, ITaskFolder, ITaskService,
+    ITrigger, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_ENUM_HIDDEN,
+    TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON, TaskScheduler,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::{
+    FOLDERID_CommonStartup, FOLDERID_Startup, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    ShellLink,
+};
+use windows::core::{BSTR, HRESULT, Interface};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type};
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
+use windows_sys::Win32::System::Registry::KEY_SET_VALUE;
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
     SHFileOperationW,
 };
-use winsafe::{self as w, co, prelude::*};
+use windows_sys::core::w;
 
 use crate::cli::RESTART_ADMIN_ARG;
 use crate::properties::PROGRAM_NAME;
+use crate::win32::{self, ComApartment};
 
-/// An error of Task Scheduler (an HRESULT, or an exception of its IDispatch), of the registry or of
-/// the shell: told by error_message
+/// An error of Task Scheduler, of the registry (a windows::core::Error: its HRESULT and the
+/// description of the object if it gives one) or of the shell: told by error_message
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -33,144 +51,71 @@ const EXE_NAME: &str = "W10Wheel.exe";
 /// The author of the task, as W10Wheel.NET writes its own
 const AUTHOR: &str = "W10Wheel.rs";
 
-// Task Scheduler 2.0 (Schedule.Service) by late binding (IDispatch), as the .NET and Java versions
-const TASK_ENUM_HIDDEN: i32 = 1;
-const TASK_CREATE_OR_UPDATE: i32 = 6;
-const TASK_LOGON_INTERACTIVE_TOKEN: i32 = 3;
-const TASK_ACTION_EXEC: i32 = 0;
-const TASK_TRIGGER_LOGON: i32 = 9;
-const TASK_RUNLEVEL_HIGHEST: i32 = 1;
-
-/// COM on this thread while it is kept (an STA, as the UI thread). On a thread already in another
-/// apartment (an MTA: RPC_E_CHANGED_MODE), COM is used as it is and not uninitialized: winsafe's
-/// guard would call CoUninitialize for it too.
-fn com() -> Option<w::guard::CoUninitializeGuard> {
-    match w::CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE) {
-        Ok(guard) if guard.hr() == co::HRESULT::RPC_E_CHANGED_MODE => {
-            std::mem::forget(guard);
-            None
-        }
-        Ok(guard) => Some(guard),
-        Err(_) => None,
-    }
+/// A value that a method of Task Scheduler writes (its out parameter)
+fn out<T: Default>(get: impl FnOnce(*mut T) -> windows::core::Result<()>) -> Result<T> {
+    let mut value = T::default();
+    get(&mut value)?;
+    Ok(value)
 }
 
-fn unexpected(name: &str) -> Error {
-    format!("Task Scheduler: unexpected value of {name}").into()
+/// A text that a method of Task Scheduler writes (none: "")
+fn text(get: impl FnOnce(*mut BSTR) -> windows::core::Result<()>) -> Result<String> {
+    out(get).map(|b| String::from_utf16_lossy(&b))
 }
 
-fn get(o: &w::IDispatch, name: &str) -> Result<w::Variant> {
-    o.invoke_get(name, &[])
+fn is_true(value: VARIANT_BOOL) -> bool {
+    value.as_bool()
 }
 
-fn obj(o: &w::IDispatch, name: &str) -> Result<w::IDispatch> {
-    match get(o, name)? {
-        w::Variant::Dispatch(d) => Ok(d),
-        _ => Err(unexpected(name)),
-    }
-}
-
-/// A string (none: "")
-fn string(o: &w::IDispatch, name: &str) -> Result<String> {
-    match get(o, name)? {
-        w::Variant::Bstr(s) => Ok(s),
-        w::Variant::Empty => Ok(String::new()),
-        _ => Err(unexpected(name)),
-    }
-}
-
-fn int(o: &w::IDispatch, name: &str) -> Result<i32> {
-    match get(o, name)? {
-        w::Variant::I4(n) => Ok(n),
-        w::Variant::I2(n) => Ok(i32::from(n)),
-        w::Variant::UI4(n) => i32::try_from(n).map_err(|_| unexpected(name)),
-        _ => Err(unexpected(name)),
-    }
-}
-
-fn boolean(o: &w::IDispatch, name: &str) -> Result<bool> {
-    match get(o, name)? {
-        w::Variant::Bool(b) => Ok(b),
-        _ => Err(unexpected(name)),
-    }
-}
-
-fn call(o: &w::IDispatch, name: &str, args: &[&w::Variant]) -> Result<w::Variant> {
-    o.invoke_method(name, args)
-}
-
-fn call_obj(o: &w::IDispatch, name: &str, args: &[&w::Variant]) -> Result<w::IDispatch> {
-    match call(o, name, args)? {
-        w::Variant::Dispatch(d) => Ok(d),
-        _ => Err(unexpected(name)),
-    }
-}
-
-/// The items of a collection of Task Scheduler (indexed from 1)
-fn items(collection: &w::IDispatch) -> Result<Vec<w::IDispatch>> {
-    (1..=int(collection, "Count")?)
-        .map(
-            |i| match collection.invoke_get("Item", &[&w::Variant::I4(i)])? {
-                w::Variant::Dispatch(d) => Ok(d),
-                _ => Err(unexpected("Item")),
-            },
-        )
-        .collect()
-}
-
-/// The code of an error of COM: of the call, or of the exception the object raised (if it gives
-/// one: else its text is told)
+/// The code of an error of Windows (an HRESULT)
 fn hresult_of(e: &Error) -> Option<u32> {
-    if let Some(hr) = e.downcast_ref::<co::HRESULT>() {
-        Some(hr.raw())
-    } else {
-        e.downcast_ref::<w::EXCEPINFO>()
-            .map(|info| info.scode as u32)
-            .filter(|&code| code != 0)
-    }
+    e.downcast_ref::<windows::core::Error>()
+        .map(|e| e.code().0 as u32)
 }
 
-/// The task (or its folder) does not exist
+/// The task (or its folder, a key or a value of the registry) does not exist
 fn is_not_found(e: &Error) -> bool {
     matches!(hresult_of(e), Some(0x8007_0002 | 0x8007_0003))
 }
 
 /// The message of a code of Windows (a Win32 error or an HRESULT), as the system tells it
 fn system_message(code: u32) -> String {
-    unsafe { co::HRESULT::from_raw(code) }
-        .FormatMessage()
-        .trim_end()
-        .to_owned()
+    HRESULT(code as i32).message().trim_end().to_owned()
 }
 
 /// The message of an error, with its code (the description of Task Scheduler if it gives one)
 pub fn error_message(e: &Error) -> String {
-    if let Some(info) = e.downcast_ref::<w::EXCEPINFO>()
-        && let Some(description) = info.bstrDescription().filter(|d| !d.trim().is_empty())
-    {
-        return match info.scode as u32 {
-            0 => description.trim().to_owned(),
-            code => format!("{} (0x{code:08X})", description.trim()),
-        };
-    }
-    match hresult_of(e) {
-        Some(code) => format!("{} (0x{code:08X})", system_message(code)),
+    match e.downcast_ref::<windows::core::Error>() {
+        Some(e) => format!("{} (0x{:08X})", e.message().trim(), e.code().0 as u32),
         None => e.to_string(),
     }
 }
 
-fn connect() -> Result<w::IDispatch> {
-    let service = w::CoCreateInstance::<w::IDispatch>(
-        &w::CLSIDFromProgID("Schedule.Service")?,
-        None::<&w::IUnknown>,
-        co::CLSCTX::INPROC_SERVER,
-    )?;
-    call(&service, "Connect", &[])?;
+fn connect() -> Result<ITaskService> {
+    let service: ITaskService = unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }?;
+    let none = VARIANT::default();
+    unsafe { service.Connect(&none, &none, &none, &none) }?;
     Ok(service)
 }
 
-fn folder(service: &w::IDispatch, path: &str) -> Result<w::IDispatch> {
-    call_obj(service, "GetFolder", &[&w::Variant::from_str(path)])
+fn folder(service: &ITaskService, path: &str) -> Result<ITaskFolder> {
+    Ok(unsafe { service.GetFolder(&BSTR::from(path)) }?)
+}
+
+/// The actions of a task (definition: of the task)
+fn actions(definition: &ITaskDefinition) -> Result<Vec<IAction>> {
+    let actions = unsafe { definition.Actions() }?;
+    (1..=out(|n| unsafe { actions.Count(n) })?)
+        .map(|i| Ok(unsafe { actions.get_Item(i) }?))
+        .collect()
+}
+
+/// The triggers of a task (definition: of the task)
+fn triggers(definition: &ITaskDefinition) -> Result<Vec<ITrigger>> {
+    let triggers = unsafe { definition.Triggers() }?;
+    (1..=out(|n| unsafe { triggers.Count(n) })?)
+        .map(|i| Ok(unsafe { triggers.get_Item(i) }?))
+        .collect()
 }
 
 /// The user who runs W10Wheel (who signs in): read once
@@ -184,22 +129,14 @@ struct Account {
 }
 
 fn read_account() -> Option<Account> {
-    // The SID of the token read here, not by winsafe's GetTokenInformation: it frees its buffer as
-    // another type (another alignment) than it allocated it
-    crate::win32::with_user_sid(|psid| {
-        // A SID as Windows lays it out (winsafe's SID is that layout)
-        account_of(unsafe { &*psid.cast::<w::SID>() })
-    })
-    .flatten()
+    win32::with_user_sid(account_of).flatten()
 }
 
-fn account_of(sid: &w::SID) -> Option<Account> {
-    let sid_text = w::ConvertSidToStringSid(sid).ok()?;
-    let (account, domain) = match w::LookupAccountSid(None, sid) {
-        Ok((account, domain, _)) => (account, domain),
+fn account_of(sid: *const std::ffi::c_void) -> Option<Account> {
+    let sid_text = win32::sid_text(sid)?;
+    let (account, domain) = win32::account_of_sid(sid)
         // Not resolved (e.g. an account of Microsoft Entra ID): by the name of the user
-        Err(_) => (w::GetUserName().unwrap_or_default(), String::new()),
-    };
+        .unwrap_or_else(|| (win32::user_name().unwrap_or_default(), String::new()));
     let name = if domain.is_empty() {
         account.clone()
     } else {
@@ -256,7 +193,7 @@ fn trim_quotes(s: &str) -> &str {
 }
 
 fn expand(s: &str) -> String {
-    w::ExpandEnvironmentStrings(s).unwrap_or_else(|_| s.to_owned())
+    win32::expand_environment(s).unwrap_or_else(|| s.to_owned())
 }
 
 fn has_extension(path: &str) -> bool {
@@ -285,13 +222,12 @@ fn find_file(part: &str) -> Option<String> {
         return names.into_iter().find(|p| Path::new(p).is_file());
     }
     let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    let ext: Vec<u16> = ".exe".encode_utf16().chain([0]).collect();
     let mut buf = vec![0u16; 1024];
     let len = unsafe {
         SearchPathW(
             std::ptr::null(),
             name.as_ptr(),
-            ext.as_ptr(),
+            w!(".exe"),
             buf.len() as u32,
             buf.as_mut_ptr(),
             std::ptr::null_mut(),
@@ -428,12 +364,16 @@ pub(crate) fn task_xml(user: &str, exe_path: &str) -> String {
 type ActionProgram = Option<(String, String)>;
 
 /// The actions of a task (definition: of the task)
-fn action_programs(definition: &w::IDispatch) -> Result<Vec<ActionProgram>> {
-    items(&obj(definition, "Actions")?)?
+fn action_programs(definition: &ITaskDefinition) -> Result<Vec<ActionProgram>> {
+    actions(definition)?
         .iter()
         .map(|a| {
-            Ok(if int(a, "Type")? == TASK_ACTION_EXEC {
-                Some((string(a, "Path")?, string(a, "Arguments")?))
+            Ok(if out(|t| unsafe { a.Type(t) })? == TASK_ACTION_EXEC {
+                let exec: IExecAction = a.cast()?;
+                Some((
+                    text(|p| unsafe { exec.Path(p) })?,
+                    text(|p| unsafe { exec.Arguments(p) })?,
+                ))
             } else {
                 None
             })
@@ -464,16 +404,6 @@ fn command_line(program: &str, args: &str) -> String {
     }
 }
 
-/// The SID of a user or a group of Task Scheduler (a name, with the domain or not, or a SID), given
-/// to f. None if it cannot be resolved.
-fn with_sid<T>(id: &str, f: impl FnOnce(&w::SID) -> Option<T>) -> Option<T> {
-    if id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("S-1-")) {
-        f(&*w::ConvertStringSidToSid(id).ok()?)
-    } else {
-        f(&w::LookupAccountName(None, id).ok()?.1)
-    }
-}
-
 /// Whether a user of Task Scheduler (a name, with the domain or not, or a SID) is the user who runs
 /// W10Wheel. Compared by SID: the same name can be of another account (e.g. a local and a domain
 /// account); by name if it cannot be resolved. None (e.g. a principal that is a group): not.
@@ -485,7 +415,7 @@ fn is_current_user(user_id: &str) -> bool {
     if user_id.is_empty() {
         return false;
     }
-    match with_sid(user_id, |sid| w::ConvertSidToStringSid(sid).ok()) {
+    match win32::with_sid_of(user_id, win32::sid_text) {
         Some(sid) => sid.eq_ignore_ascii_case(&account.sid),
         None => eq_ignore_case(user_id, &account.name),
     }
@@ -495,30 +425,36 @@ fn is_current_user(user_id: &str) -> bool {
 /// tells it (e.g. Users, or Administrators: W10Wheel is running as administrator then)
 fn is_in_group(group_id: &str) -> bool {
     let group_id = group_id.trim();
-    !group_id.is_empty()
-        && with_sid(group_id, |sid| {
-            w::HACCESSTOKEN::NULL.CheckTokenMembership(sid).ok()
-        })
-        .unwrap_or(false)
+    !group_id.is_empty() && win32::with_sid_of(group_id, win32::token_has_sid).unwrap_or(false)
+}
+
+/// The user of a logon trigger ("": any user)
+fn logon_user(trigger: &ITrigger) -> Result<String> {
+    let logon: ILogonTrigger = trigger.cast()?;
+    text(|p| unsafe { logon.UserId(p) })
 }
 
 /// A logon trigger for this user or any user (no user)
-fn is_sign_in_trigger(trigger: &w::IDispatch) -> Result<bool> {
-    if int(trigger, "Type")? != TASK_TRIGGER_LOGON {
+fn is_sign_in_trigger(trigger: &ITrigger) -> Result<bool> {
+    if out(|t| unsafe { trigger.Type(t) })? != TASK_TRIGGER_LOGON {
         return Ok(false);
     }
-    let user_id = string(trigger, "UserId")?;
+    let user_id = logon_user(trigger)?;
     Ok(user_id.trim().is_empty() || is_current_user(&user_id))
 }
 
 /// Run as this user, in the session where the user signs in (InteractiveToken: not as another user,
 /// nor whether the user is signed in or not, without a desktop), with the highest privileges (as
 /// administrator) (definition: of the task)
-fn runs_as_admin_of_this_user(definition: &w::IDispatch) -> Result<bool> {
-    let principal = obj(definition, "Principal")?;
-    Ok(is_current_user(&string(&principal, "UserId")?)
-        && int(&principal, "LogonType")? == TASK_LOGON_INTERACTIVE_TOKEN
-        && int(&principal, "RunLevel")? == TASK_RUNLEVEL_HIGHEST)
+fn runs_as_admin_of_this_user(definition: &ITaskDefinition) -> Result<bool> {
+    let principal = unsafe { definition.Principal() }?;
+    Ok(is_current_user(&principal_user(&principal)?)
+        && out(|t| unsafe { principal.LogonType(t) })? == TASK_LOGON_INTERACTIVE_TOKEN
+        && out(|l| unsafe { principal.RunLevel(l) })? == TASK_RUNLEVEL_HIGHEST)
+}
+
+fn principal_user(principal: &IPrincipal) -> Result<String> {
+    text(|p| unsafe { principal.UserId(p) })
 }
 
 /// A boundary of a trigger (StartBoundary, EndBoundary, as Task Scheduler writes it): with its
@@ -555,11 +491,11 @@ pub(crate) fn is_active_between(start: &str, end: &str, now: OffsetDateTime) -> 
         && boundary(end).is_none_or(|e| compare(&e, now) == Ordering::Greater)
 }
 
-fn is_active(trigger: &w::IDispatch) -> Result<bool> {
+fn is_active(trigger: &ITrigger) -> Result<bool> {
     let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     Ok(is_active_between(
-        &string(trigger, "StartBoundary")?,
-        &string(trigger, "EndBoundary")?,
+        &text(|b| unsafe { trigger.StartBoundary(b) })?,
+        &text(|b| unsafe { trigger.EndBoundary(b) })?,
         now,
     ))
 }
@@ -580,9 +516,9 @@ pub(crate) enum SignInScope {
 /// the sign-in of any user (AllUsers: e.g. a task made for all the users, as the Startup folder of
 /// all users); None if not (e.g. run as another user, or as a group this user is not in). Enabled
 /// or not, the task and its triggers: a disabled one would start W10Wheel twice once enabled again.
-pub(crate) fn sign_in_scope(definition: &w::IDispatch) -> Result<Option<SignInScope>> {
-    let triggers = items(&obj(definition, "Triggers")?)?;
-    let principal = obj(definition, "Principal")?;
+pub(crate) fn sign_in_scope(definition: &ITaskDefinition) -> Result<Option<SignInScope>> {
+    let triggers = triggers(definition)?;
+    let principal = unsafe { definition.Principal() }?;
     if triggers.is_empty() {
         return Ok(None);
     }
@@ -591,15 +527,15 @@ pub(crate) fn sign_in_scope(definition: &w::IDispatch) -> Result<Option<SignInSc
             return Ok(None);
         }
     }
-    if is_current_user(&string(&principal, "UserId")?) {
+    if is_current_user(&principal_user(&principal)?) {
         return Ok(Some(SignInScope::ThisUser));
     }
-    if !is_in_group(&string(&principal, "GroupId")?) {
+    if !is_in_group(&text(|p| unsafe { principal.GroupId(p) })?) {
         return Ok(None);
     }
     // As a group at the sign-in of this user alone: for this user only
     for t in &triggers {
-        if string(t, "UserId")?.trim().is_empty() {
+        if logon_user(t)?.trim().is_empty() {
             return Ok(Some(SignInScope::AllUsers));
         }
     }
@@ -630,7 +566,7 @@ pub enum Status {
 /// this program (exe_path)
 pub(crate) fn status_of(
     enabled: bool,
-    definition: &w::IDispatch,
+    definition: &ITaskDefinition,
     exe_path: &str,
 ) -> Result<Status> {
     let actions = action_programs(definition)?;
@@ -647,7 +583,7 @@ pub(crate) fn status_of(
     }
     // The logon triggers of this user or of any user
     let mut sign_in = Vec::new();
-    for t in items(&obj(definition, "Triggers")?)? {
+    for t in triggers(definition)? {
         if is_sign_in_trigger(&t)? {
             sign_in.push(t);
         }
@@ -658,7 +594,7 @@ pub(crate) fn status_of(
     }
     let mut on = Vec::new();
     for t in sign_in {
-        if boolean(&t, "Enabled")? {
+        if is_true(out(|e| unsafe { t.Enabled(e) })?) {
             on.push(t);
         }
     }
@@ -676,16 +612,16 @@ pub(crate) fn status_of(
 /// The state of the task of W10Wheel for this program (exe_path). An error if Task Scheduler cannot
 /// be read (e.g. access denied).
 pub fn get_status(exe_path: &str) -> Result<Status> {
-    let _com = com();
+    let _com = ComApartment::init();
     let root = folder(&connect()?, "\\")?;
-    let task = match call_obj(&root, "GetTask", &[&w::Variant::from_str(&task_name()?)]) {
+    let task = match unsafe { root.GetTask(&BSTR::from(task_name()?)) } {
         Ok(t) => t,
-        Err(e) if is_not_found(&e) => return Ok(Status::NotRegistered),
-        Err(e) => return Err(e),
+        Err(e) if is_not_found(&e.clone().into()) => return Ok(Status::NotRegistered),
+        Err(e) => return Err(e.into()),
     };
     status_of(
-        boolean(&task, "Enabled")?,
-        &obj(&task, "Definition")?,
+        is_true(unsafe { task.Enabled() }?),
+        &unsafe { task.Definition() }?,
         exe_path,
     )
 }
@@ -693,38 +629,32 @@ pub fn get_status(exe_path: &str) -> Result<Status> {
 /// Registered for this user, or updated (e.g. for another path). Needs W10Wheel running as
 /// administrator (the highest privileges).
 pub fn register(exe_path: &str) -> Result<()> {
-    let _com = com();
+    let _com = ComApartment::init();
     let xml = task_xml(user_sid()?, exe_path);
     let root = folder(&connect()?, "\\")?;
-    call(
-        &root,
-        "RegisterTask",
-        &[
-            &w::Variant::from_str(&task_name()?),
-            &w::Variant::from_str(&xml),
-            &w::Variant::I4(TASK_CREATE_OR_UPDATE),
-            &w::Variant::Empty,
-            &w::Variant::Empty,
-            &w::Variant::I4(TASK_LOGON_INTERACTIVE_TOKEN),
-            &w::Variant::Empty,
-        ],
-    )?;
+    let none = VARIANT::default();
+    unsafe {
+        root.RegisterTask(
+            &BSTR::from(task_name()?),
+            &BSTR::from(xml),
+            TASK_CREATE_OR_UPDATE.0,
+            &none,
+            &none,
+            TASK_LOGON_INTERACTIVE_TOKEN,
+            &none,
+        )
+    }?;
     Ok(())
 }
 
-fn delete_task(service: &w::IDispatch, path: &str) -> Result<()> {
+fn delete_task(service: &ITaskService, path: &str) -> Result<()> {
     let (dir, name) = match path.rfind('\\') {
         Some(i) if i > 0 => (&path[..i], &path[i + 1..]),
         Some(i) => ("\\", &path[i + 1..]),
         None => ("\\", path),
     };
-    let result = folder(service, dir).and_then(|f| {
-        call(
-            &f,
-            "DeleteTask",
-            &[&w::Variant::from_str(name), &w::Variant::I4(0)],
-        )
-    });
+    let result = folder(service, dir)
+        .and_then(|f| Ok(unsafe { f.DeleteTask(&BSTR::from(name), 0) }?));
     match result {
         Err(e) if !is_not_found(&e) => Err(e),
         _ => Ok(()),
@@ -733,7 +663,7 @@ fn delete_task(service: &w::IDispatch, path: &str) -> Result<()> {
 
 /// Nothing if it is not registered
 pub fn unregister() -> Result<()> {
-    let _com = com();
+    let _com = ComApartment::init();
     delete_task(&connect()?, &format!("\\{}", task_name()?))
 }
 
@@ -816,16 +746,16 @@ fn find_tasks() -> Result<Vec<Found>> {
     let mut found = Vec::new();
     let mut folders = vec![folder(&connect()?, "\\")?];
     while let Some(f) = folders.pop() {
-        let tasks = call_obj(&f, "GetTasks", &[&w::Variant::I4(TASK_ENUM_HIDDEN)])
-            .and_then(|c| items(&c))
-            .unwrap_or_default();
-        for t in tasks {
+        let tasks = unsafe { f.GetTasks(TASK_ENUM_HIDDEN.0) }.ok();
+        let count = tasks.as_ref().map_or(0, |c| unsafe { c.Count() }.unwrap_or(0));
+        for i in 1..=count {
             let one = || -> Result<Option<Found>> {
-                let path = string(&t, "Path")?;
+                let t = unsafe { tasks.as_ref().unwrap().get_Item(&VARIANT::from(i)) }?;
+                let path = String::from_utf16_lossy(&unsafe { t.Path() }?);
                 if eq_ignore_case(&path, &own) {
                     return Ok(None);
                 }
-                let definition = obj(&t, "Definition")?;
+                let definition = unsafe { t.Definition() }?;
                 let programs = action_programs(&definition)?;
                 if !starts_w10wheel_only(&programs) {
                     return Ok(None);
@@ -847,8 +777,14 @@ fn find_tasks() -> Result<Vec<Found>> {
                 found.push(f);
             }
         }
-        let subfolders = call_obj(&f, "GetFolders", &[&w::Variant::I4(0)])
-            .and_then(|c| items(&c))
+        // One that cannot be read is skipped, not the others
+        let subfolders: Vec<ITaskFolder> = unsafe { f.GetFolders(0) }
+            .and_then(|c| {
+                let count = unsafe { c.Count() }?;
+                Ok((1..=count)
+                    .filter_map(|i| unsafe { c.get_Item(&VARIANT::from(i)) }.ok())
+                    .collect())
+            })
             .unwrap_or_default();
         // In their order (a stack)
         folders.extend(subfolders.into_iter().rev());
@@ -857,28 +793,37 @@ fn find_tasks() -> Result<Vec<Found>> {
 }
 
 fn startup_folder(all_users: bool) -> Option<String> {
-    let id = if all_users {
-        &co::KNOWNFOLDERID::CommonStartup
-    } else {
-        &co::KNOWNFOLDERID::Startup
-    };
-    w::SHGetKnownFolderPath(id, co::KF::DEFAULT, None).ok()
+    let id = if all_users { &FOLDERID_CommonStartup } else { &FOLDERID_Startup };
+    let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+    let text = String::from_utf16_lossy(unsafe { path.as_wide() });
+    unsafe { CoTaskMemFree(Some(path.0.cast_const().cast())) };
+    Some(text)
 }
 
-/// The target of a shortcut and its arguments
-fn shortcut_target(file: &str) -> Option<(String, String)> {
-    let link = w::CoCreateInstance::<w::IShellLink>(
-        &co::CLSID::ShellLink,
-        None::<&w::IUnknown>,
-        co::CLSCTX::INPROC_SERVER,
-    )
-    .ok()?;
-    link.QueryInterface::<w::IPersistFile>()
-        .ok()?
-        .Load(file, co::STGM::READ)
-        .ok()?;
-    let target = link.GetPath(None, co::SLGP::default()).ok()?;
-    Some((target, link.GetArguments().unwrap_or_default()))
+/// The target of a shortcut (none: None) and its arguments, on a thread with COM
+pub fn shortcut_target(file: &Path) -> Option<(String, String)> {
+    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let file = windows::core::HSTRING::from(file);
+    unsafe { link.cast::<IPersistFile>().ok()?.Load(&file, STGM_READ) }.ok()?;
+    // Long paths too
+    let mut buf = vec![0u16; 32768];
+    unsafe { link.GetPath(&mut buf, std::ptr::null_mut(), 0) }.ok()?;
+    let target = from_wide_z(&buf);
+    if target.is_empty() {
+        return None;
+    }
+    // Not the target, if nothing is written
+    buf[0] = 0;
+    let args = match unsafe { link.GetArguments(&mut buf) } {
+        Ok(()) => from_wide_z(&buf),
+        Err(_) => String::new(),
+    };
+    Some((target, args))
+}
+
+fn from_wide_z(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
 }
 
 /// The shortcuts of the Startup folders (this user's and all users') that start W10Wheel (not a
@@ -902,7 +847,7 @@ fn find_shortcuts() -> Vec<Found> {
                 continue;
             }
             let file = path.to_string_lossy().into_owned();
-            if let Some((program, args)) = shortcut_target(&file)
+            if let Some((program, args)) = shortcut_target(&path)
                 && is_w10wheel_program(&program)
                 && !is_command_arguments(&args)
             {
@@ -917,23 +862,27 @@ fn find_shortcuts() -> Vec<Found> {
     found
 }
 
-/// The Run key of HKLM (all_users) or HKCU, of the 32-bit programs (wow32) or not
-fn open_run_key(
-    all_users: bool,
-    wow32: bool,
-    access: co::KEY,
-) -> w::SysResult<w::guard::RegCloseKeyGuard> {
-    let (hkey, view) = if all_users {
-        let view = if wow32 {
-            co::KEY::WOW64_32KEY
-        } else {
-            co::KEY::WOW64_64KEY
-        };
-        (&w::HKEY::LOCAL_MACHINE, view)
+/// The Run key of HKLM (all_users) or HKCU, of the 32-bit programs (wow32) or not, to read it or
+/// to delete its values (write)
+fn open_run_key(all_users: bool, wow32: bool, write: bool) -> windows::core::Result<Key> {
+    let mut options = if all_users {
+        LOCAL_MACHINE.options()
     } else {
-        (&w::HKEY::CURRENT_USER, co::KEY::default())
+        CURRENT_USER.options()
     };
-    hkey.RegOpenKeyEx(Some(RUN_KEY), co::REG_OPTION::default(), access | view)
+    if write {
+        options.access(KEY_SET_VALUE);
+    } else {
+        options.read();
+    }
+    if all_users {
+        if wow32 {
+            options.wow64_32();
+        } else {
+            options.wow64_64();
+        }
+    }
+    options.open(RUN_KEY)
 }
 
 /// The Run values of this user and of all users (also those of the 32-bit programs) that start
@@ -941,21 +890,19 @@ fn open_run_key(
 fn find_run_values() -> Vec<Found> {
     let mut found = Vec::new();
     for (all_users, wow32) in [(false, false), (true, false), (true, true)] {
-        let Ok(key) = open_run_key(all_users, wow32, co::KEY::READ) else {
+        let Ok(key) = open_run_key(all_users, wow32, false) else {
             continue;
         };
-        let Ok(names) = key.RegEnumValue() else {
+        let Ok(values) = key.values() else {
             continue;
         };
-        for (name, _) in names.flatten() {
-            // Only a text (REG_SZ, or REG_EXPAND_SZ expanded by Windows), checked as it is read:
-            // winsafe would parse a value changed in the meantime by its new type (a REG_MULTI_SZ
-            // not ended by nulls is read past its end)
-            let Ok(w::RegistryValue::Sz(command)) =
-                key.RegGetValue(None, Some(&name), co::RRF::RT_REG_SZ)
-            else {
+        for (name, value) in values {
+            // Only a text (REG_SZ, or REG_EXPAND_SZ expanded)
+            let ty = value.ty();
+            let Ok(command) = String::try_from(value) else {
                 continue;
             };
+            let command = if ty == Type::ExpandString { expand(&command) } else { command };
             // Only those that name W10Wheel: the program of the others is not searched (an
             // unquoted path is looked up part by part, maybe on a network share that does not
             // answer, keeping the dialog busy)
@@ -978,7 +925,7 @@ fn find_run_values() -> Vec<Found> {
 /// The other auto starts of a W10Wheel.exe (the task of W10Wheel left out: it is replaced). Each
 /// place that cannot be read is skipped. Reading all the tasks takes a second or so.
 pub fn find_others() -> Vec<Found> {
-    let _com = com();
+    let _com = ComApartment::init();
     let mut found = find_tasks().unwrap_or_default();
     found.extend(find_shortcuts());
     found.extend(find_run_values());
@@ -1010,8 +957,7 @@ pub(crate) fn shell_error_message(code: u32) -> String {
 fn recycle(file: &str) -> Result<()> {
     let full = std::path::absolute(file)
         .map_or_else(|_| file.to_owned(), |p| p.to_string_lossy().into_owned());
-    // Ended by two nulls, made here: winsafe's WString::from_str_vec counts the characters, not
-    // the UTF-16 units, and drops the last null of a path with a surrogate pair (e.g. an emoji)
+    // A list of paths: ended by two nulls
     let from: Vec<u16> = full.encode_utf16().chain([0, 0]).collect();
     let mut op = SHFILEOPSTRUCTW {
         hwnd: std::ptr::null_mut(),
@@ -1039,12 +985,12 @@ fn recycle(file: &str) -> Result<()> {
 pub fn delete(found: &Found) -> Result<()> {
     match found {
         Found::ScheduledTask { path, .. } => {
-            let _com = com();
+            let _com = ComApartment::init();
             delete_task(&connect()?, path)
         }
         Found::Shortcut { file, .. } if !Path::new(file).exists() => Ok(()),
         Found::Shortcut { file, .. } => {
-            let _com = com();
+            let _com = ComApartment::init();
             recycle(file)
         }
         Found::RunValue {
@@ -1053,14 +999,10 @@ pub fn delete(found: &Found) -> Result<()> {
             name,
             ..
         } => {
-            let key = match open_run_key(*all_users, *wow32, co::KEY::SET_VALUE) {
-                Ok(k) => k,
-                Err(co::ERROR::FILE_NOT_FOUND) => return Ok(()),
-                Err(e) => return Err(e.into()),
-            };
-            match key.RegDeleteValue(Some(name)) {
-                Ok(()) | Err(co::ERROR::FILE_NOT_FOUND) => Ok(()),
-                Err(e) => Err(e.into()),
+            let result = open_run_key(*all_users, *wow32, true).and_then(|key| key.remove_value(name));
+            match result.map_err(Error::from) {
+                Err(e) if !is_not_found(&e) => Err(e),
+                _ => Ok(()),
             }
         }
     }
@@ -1137,12 +1079,9 @@ mod tests {
     // An unquoted program is the file found as Windows finds it (a path with spaces may be unquoted)
     #[test]
     fn an_unquoted_command_line_is_read_up_to_its_file() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("W10Wheel Tests {nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        // A path with spaces
+        let temp = tempfile::Builder::new().prefix("W10Wheel Tests ").tempdir().unwrap();
+        let dir = temp.path();
         let exe = dir.join("W10Wheel.exe").to_string_lossy().into_owned();
         std::fs::write(&exe, b"").unwrap();
         let without_ext = dir.join("W10Wheel").to_string_lossy().into_owned();
@@ -1152,7 +1091,6 @@ mod tests {
             command_program(&format!("{without_ext} Left")),
         ];
         let args = command_parts(&format!("{exe}  Left")).map(|(_, a)| a);
-        std::fs::remove_dir_all(&dir).unwrap();
         for f in found {
             assert_eq!(f.as_deref(), Some(exe.as_str()));
         }
@@ -1313,6 +1251,26 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn a_shortcut_is_read_to_its_target_and_arguments() {
+        let _com = ComApartment::init();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("W10Wheel.lnk");
+        let target = system_dir() + r"\cmd.exe";
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&windows::core::HSTRING::from(&target)).unwrap();
+            link.SetArguments(&windows::core::HSTRING::from("--sendPause true")).unwrap();
+            link.cast::<IPersistFile>()
+                .unwrap()
+                .Save(&windows::core::HSTRING::from(file.as_path()), true)
+                .unwrap();
+        }
+        let (program, args) = shortcut_target(&file).unwrap();
+        assert!(eq_ignore_case(&program, &target), "{program}");
+        assert_eq!(args, "--sendPause true");
+    }
+
     // The own codes of SHFileOperation are not read as the Win32 errors of the same numbers
     #[test]
     fn an_error_of_the_shell_is_told_as_what_it_is_with_its_code() {
@@ -1361,7 +1319,7 @@ mod tests {
     // The definitions of tasks made in memory (not registered), from the definition of the task of
     // W10Wheel changed (its XML: change)
     struct Definitions {
-        service: w::IDispatch,
+        service: ITaskService,
         sid: &'static str,
     }
 
@@ -1373,12 +1331,10 @@ mod tests {
             }
         }
 
-        fn of(&self, change: impl FnOnce(String) -> String) -> w::IDispatch {
+        fn of(&self, change: impl FnOnce(String) -> String) -> ITaskDefinition {
             let xml = change(task_xml(self.sid, EXE));
-            let definition = call_obj(&self.service, "NewTask", &[&w::Variant::I4(0)]).unwrap();
-            definition
-                .invoke_put("XmlText", &w::Variant::from_str(&xml))
-                .unwrap();
+            let definition = unsafe { self.service.NewTask(0) }.unwrap();
+            unsafe { definition.SetXmlText(&BSTR::from(xml)) }.unwrap();
             definition
         }
 
@@ -1438,12 +1394,13 @@ mod tests {
         assert!(!xml.contains("<Arguments>"));
 
         // As Task Scheduler reads it
-        let _com = com();
+        let _com = ComApartment::init();
         let definitions = Definitions::new();
         let definition = definitions.of(|_| task_xml(definitions.sid, exe));
-        let action = &items(&obj(&definition, "Actions").unwrap()).unwrap()[0];
-        assert_eq!(string(action, "Path").unwrap(), format!("\"{exe}\""));
-        assert_eq!(string(action, "Arguments").unwrap(), "");
+        assert_eq!(
+            action_programs(&definition).unwrap(),
+            [Some((format!("\"{exe}\""), String::new()))]
+        );
         assert_eq!(
             status_of(true, &definition, exe).unwrap(),
             Status::Registered
@@ -1452,7 +1409,7 @@ mod tests {
 
     #[test]
     fn the_tasks_started_at_the_sign_in_of_this_user_are_offered() {
-        let _com = com();
+        let _com = ComApartment::init();
         let d = Definitions::new();
         assert_eq!(d.scope(unchanged), Some(SignInScope::ThisUser));
         // At the sign-in of any user, as this user
@@ -1476,7 +1433,7 @@ mod tests {
 
     #[test]
     fn the_tasks_started_at_other_times_or_of_another_user_are_not() {
-        let _com = com();
+        let _com = ComApartment::init();
         let d = Definitions::new();
         assert_eq!(
             d.scope(|x| x.replace(
@@ -1503,7 +1460,7 @@ mod tests {
 
     #[test]
     fn the_tasks_run_as_a_group_of_this_user_are_offered() {
-        let _com = com();
+        let _com = ComApartment::init();
         let d = Definitions::new();
         // Run as a group (as the user who signs in) instead of this user
         let as_group = |group: &str, any_user: bool| {
@@ -1544,7 +1501,7 @@ mod tests {
 
     #[test]
     fn the_task_of_w10wheel_is_registered_for_this_program() {
-        let _com = com();
+        let _com = ComApartment::init();
         let d = Definitions::new();
         assert_eq!(d.status(EXE, unchanged), Status::Registered);
         assert_eq!(d.status(EXE, with_arguments("Left")), Status::Registered);
@@ -1567,7 +1524,7 @@ mod tests {
     // not said to be of another W10Wheel.exe (who registered it cannot be told)
     #[test]
     fn only_a_task_running_another_w10wheel_exe_alone_is_for_another_w10wheel() {
-        let _com = com();
+        let _com = ComApartment::init();
         let d = Definitions::new();
         let other = r"C:\Other\W10Wheel.exe";
         assert_eq!(
@@ -1610,7 +1567,7 @@ mod tests {
     // Task Scheduler): Register repairs it
     #[test]
     fn the_task_of_w10wheel_changed_in_how_it_starts_w10wheel_is_not_registered() {
-        let _com = com();
+        let _com = ComApartment::init();
         let d = Definitions::new();
         let with_boundary = |name: &str, value: &str| {
             let b = format!("<LogonTrigger>\n      <{name}>{value}</{name}>\n      <Enabled>");

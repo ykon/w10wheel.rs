@@ -1,6 +1,14 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use strum::{EnumString, IntoStaticStr};
+
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_APPS, VK_CAPITAL, VK_CONVERT, VK_DELETE, VK_END, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_NEXT, VK_NONCONVERT, VK_NUMLOCK, VK_PAUSE, VK_PRIOR, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SNAPSHOT, VK_TAB,
+};
+
 /// Property keys shared with Java (Scala) and .NET (F#) W10Wheel v2.10.0.
 pub mod keys {
     // String settings
@@ -61,57 +69,43 @@ pub const NOTCH_SOUND_VOLUME_RANGE: RangeInclusive<i32> = 1..=100;
 /// Kensington MouseWorks default acceleration thresholds.
 pub const DEFAULT_ACCEL_THRESHOLD: [i32; 12] = [1, 2, 3, 5, 7, 10, 14, 20, 30, 43, 63, 91];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
+// Written with "Trigger" after it, read with or without it
 pub enum Trigger {
+    #[strum(to_string = "LRTrigger", serialize = "LR")]
     Lr,
+    #[strum(to_string = "LeftTrigger", serialize = "Left")]
     Left,
+    #[strum(to_string = "RightTrigger", serialize = "Right")]
     Right,
+    #[strum(to_string = "MiddleTrigger", serialize = "Middle")]
     Middle,
+    #[strum(to_string = "X1Trigger", serialize = "X1")]
     X1,
+    #[strum(to_string = "X2Trigger", serialize = "X2")]
     X2,
+    #[strum(to_string = "LeftDragTrigger", serialize = "LeftDrag")]
     LeftDrag,
     #[default]
+    #[strum(to_string = "RightDragTrigger", serialize = "RightDrag")]
     RightDrag,
+    #[strum(to_string = "MiddleDragTrigger", serialize = "MiddleDrag")]
     MiddleDrag,
+    #[strum(to_string = "X1DragTrigger", serialize = "X1Drag")]
     X1Drag,
+    #[strum(to_string = "X2DragTrigger", serialize = "X2Drag")]
     X2Drag,
+    #[strum(to_string = "NoneTrigger", serialize = "None")]
     None,
 }
 
 impl Trigger {
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::Lr => "LRTrigger",
-            Self::Left => "LeftTrigger",
-            Self::Right => "RightTrigger",
-            Self::Middle => "MiddleTrigger",
-            Self::X1 => "X1Trigger",
-            Self::X2 => "X2Trigger",
-            Self::LeftDrag => "LeftDragTrigger",
-            Self::RightDrag => "RightDragTrigger",
-            Self::MiddleDrag => "MiddleDragTrigger",
-            Self::X1Drag => "X1DragTrigger",
-            Self::X2Drag => "X2DragTrigger",
-            Self::None => "NoneTrigger",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "LR" | "LRTrigger" => Some(Self::Lr),
-            "Left" | "LeftTrigger" => Some(Self::Left),
-            "Right" | "RightTrigger" => Some(Self::Right),
-            "Middle" | "MiddleTrigger" => Some(Self::Middle),
-            "X1" | "X1Trigger" => Some(Self::X1),
-            "X2" | "X2Trigger" => Some(Self::X2),
-            "LeftDrag" | "LeftDragTrigger" => Some(Self::LeftDrag),
-            "RightDrag" | "RightDragTrigger" => Some(Self::RightDrag),
-            "MiddleDrag" | "MiddleDragTrigger" => Some(Self::MiddleDrag),
-            "X1Drag" | "X1DragTrigger" => Some(Self::X1Drag),
-            "X2Drag" | "X2DragTrigger" => Some(Self::X2Drag),
-            "None" | "NoneTrigger" => Some(Self::None),
-            _ => Option::None,
-        }
+        value.parse().ok()
     }
 
     pub fn is_single(self) -> bool {
@@ -134,34 +128,26 @@ impl Trigger {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
 pub enum ProcessPriority {
     High,
     #[default]
+    #[strum(to_string = "AboveNormal", serialize = "Above Normal")]
     AboveNormal,
     Normal,
 }
 
 impl ProcessPriority {
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::High => "High",
-            Self::AboveNormal => "AboveNormal",
-            Self::Normal => "Normal",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "High" => Some(Self::High),
-            "AboveNormal" | "Above Normal" => Some(Self::AboveNormal),
-            "Normal" => Some(Self::Normal),
-            _ => Option::None,
-        }
+        value.parse().ok()
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
 pub enum AccelPreset {
     #[default]
     M5,
@@ -179,24 +165,11 @@ impl AccelPreset {
     const M9_TABLE: [f64; 12] = [1.8, 2.4, 3.0, 3.6, 4.3, 4.9, 5.5, 6.2, 6.8, 7.4, 8.1, 8.7];
 
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::M5 => "M5",
-            Self::M6 => "M6",
-            Self::M7 => "M7",
-            Self::M8 => "M8",
-            Self::M9 => "M9",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "M5" => Some(Self::M5),
-            "M6" => Some(Self::M6),
-            "M7" => Some(Self::M7),
-            "M8" => Some(Self::M8),
-            "M9" => Some(Self::M9),
-            _ => Option::None,
-        }
+        value.parse().ok()
     }
 
     pub fn multipliers(self) -> &'static [f64; 12] {
@@ -210,126 +183,54 @@ impl AccelPreset {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// By its virtual-key code (vk_code)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[repr(u16)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TriggerKey {
-    None,
-    VkTab,
-    VkPause,
-    VkCapital,
-    VkConvert,
+    #[strum(serialize = "None")]
+    None = 0,
+    VkTab = VK_TAB,
+    VkPause = VK_PAUSE,
+    VkCapital = VK_CAPITAL,
+    VkConvert = VK_CONVERT,
     #[default]
-    VkNonconvert,
-    VkPrior,
-    VkNext,
-    VkEnd,
-    VkHome,
-    VkSnapshot,
-    VkInsert,
-    VkDelete,
-    VkLwin,
-    VkRwin,
-    VkApps,
-    VkNumlock,
-    VkScroll,
-    VkLshift,
-    VkRshift,
-    VkLcontrol,
-    VkRcontrol,
-    VkLmenu,
-    VkRmenu,
+    VkNonconvert = VK_NONCONVERT,
+    VkPrior = VK_PRIOR,
+    VkNext = VK_NEXT,
+    VkEnd = VK_END,
+    VkHome = VK_HOME,
+    VkSnapshot = VK_SNAPSHOT,
+    VkInsert = VK_INSERT,
+    VkDelete = VK_DELETE,
+    VkLwin = VK_LWIN,
+    VkRwin = VK_RWIN,
+    VkApps = VK_APPS,
+    VkNumlock = VK_NUMLOCK,
+    VkScroll = VK_SCROLL,
+    VkLshift = VK_LSHIFT,
+    VkRshift = VK_RSHIFT,
+    VkLcontrol = VK_LCONTROL,
+    VkRcontrol = VK_RCONTROL,
+    VkLmenu = VK_LMENU,
+    VkRmenu = VK_RMENU,
 }
 
 impl TriggerKey {
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::None => "None",
-            Self::VkTab => "VK_TAB",
-            Self::VkPause => "VK_PAUSE",
-            Self::VkCapital => "VK_CAPITAL",
-            Self::VkConvert => "VK_CONVERT",
-            Self::VkNonconvert => "VK_NONCONVERT",
-            Self::VkPrior => "VK_PRIOR",
-            Self::VkNext => "VK_NEXT",
-            Self::VkEnd => "VK_END",
-            Self::VkHome => "VK_HOME",
-            Self::VkSnapshot => "VK_SNAPSHOT",
-            Self::VkInsert => "VK_INSERT",
-            Self::VkDelete => "VK_DELETE",
-            Self::VkLwin => "VK_LWIN",
-            Self::VkRwin => "VK_RWIN",
-            Self::VkApps => "VK_APPS",
-            Self::VkNumlock => "VK_NUMLOCK",
-            Self::VkScroll => "VK_SCROLL",
-            Self::VkLshift => "VK_LSHIFT",
-            Self::VkRshift => "VK_RSHIFT",
-            Self::VkLcontrol => "VK_LCONTROL",
-            Self::VkRcontrol => "VK_RCONTROL",
-            Self::VkLmenu => "VK_LMENU",
-            Self::VkRmenu => "VK_RMENU",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "None" => Some(Self::None),
-            "VK_TAB" => Some(Self::VkTab),
-            "VK_PAUSE" => Some(Self::VkPause),
-            "VK_CAPITAL" => Some(Self::VkCapital),
-            "VK_CONVERT" => Some(Self::VkConvert),
-            "VK_NONCONVERT" => Some(Self::VkNonconvert),
-            "VK_PRIOR" => Some(Self::VkPrior),
-            "VK_NEXT" => Some(Self::VkNext),
-            "VK_END" => Some(Self::VkEnd),
-            "VK_HOME" => Some(Self::VkHome),
-            "VK_SNAPSHOT" => Some(Self::VkSnapshot),
-            "VK_INSERT" => Some(Self::VkInsert),
-            "VK_DELETE" => Some(Self::VkDelete),
-            "VK_LWIN" => Some(Self::VkLwin),
-            "VK_RWIN" => Some(Self::VkRwin),
-            "VK_APPS" => Some(Self::VkApps),
-            "VK_NUMLOCK" => Some(Self::VkNumlock),
-            "VK_SCROLL" => Some(Self::VkScroll),
-            "VK_LSHIFT" => Some(Self::VkLshift),
-            "VK_RSHIFT" => Some(Self::VkRshift),
-            "VK_LCONTROL" => Some(Self::VkLcontrol),
-            "VK_RCONTROL" => Some(Self::VkRcontrol),
-            "VK_LMENU" => Some(Self::VkLmenu),
-            "VK_RMENU" => Some(Self::VkRmenu),
-            _ => Option::None,
-        }
+        value.parse().ok()
     }
 
     pub fn vk_code(self) -> u32 {
-        match self {
-            Self::None => 0x00,
-            Self::VkTab => 0x09,
-            Self::VkPause => 0x13,
-            Self::VkCapital => 0x14,
-            Self::VkConvert => 0x1C,
-            Self::VkNonconvert => 0x1D,
-            Self::VkPrior => 0x21,
-            Self::VkNext => 0x22,
-            Self::VkEnd => 0x23,
-            Self::VkHome => 0x24,
-            Self::VkSnapshot => 0x2C,
-            Self::VkInsert => 0x2D,
-            Self::VkDelete => 0x2E,
-            Self::VkLwin => 0x5B,
-            Self::VkRwin => 0x5C,
-            Self::VkApps => 0x5D,
-            Self::VkNumlock => 0x90,
-            Self::VkScroll => 0x91,
-            Self::VkLshift => 0xA0,
-            Self::VkRshift => 0xA1,
-            Self::VkLcontrol => 0xA2,
-            Self::VkRcontrol => 0xA3,
-            Self::VkLmenu => 0xA4,
-            Self::VkRmenu => 0xA5,
-        }
+        self as u32
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
 pub enum VhAdjusterMethod {
     Fixed,
     #[default]
@@ -338,23 +239,16 @@ pub enum VhAdjusterMethod {
 
 impl VhAdjusterMethod {
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::Fixed => "Fixed",
-            Self::Switching => "Switching",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "Fixed" => Some(Self::Fixed),
-            "Switching" => Some(Self::Switching),
-            _ => Option::None,
-        }
+        value.parse().ok()
     }
 }
 
 /// The sound of the notch sound (notch_sound): its name in the properties as in Java and .NET
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
 pub enum NotchSoundKind {
     /// Two ticks: the detent left, then entered
     #[default]
@@ -369,21 +263,16 @@ impl NotchSoundKind {
     pub const ALL: [Self; 3] = [Self::Ratchet, Self::Click, Self::Plastic];
 
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::Ratchet => "Ratchet",
-            Self::Click => "Click",
-            Self::Plastic => "Plastic",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|k| k.as_property_value() == value)
+        value.parse().ok()
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
 pub enum UiLanguage {
     #[default]
     En,
@@ -392,18 +281,11 @@ pub enum UiLanguage {
 
 impl UiLanguage {
     pub fn as_property_value(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::Ja => "ja",
-        }
+        self.into()
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "en" => Some(Self::En),
-            "ja" => Some(Self::Ja),
-            _ => Option::None,
-        }
+        value.parse().ok()
     }
 }
 
@@ -772,8 +654,8 @@ fn parse_custom_table(map: &BTreeMap<String, String>) -> CustomTableState {
             if thresholds.len() != multipliers.len() {
                 return CustomTableState::Invalid(CustomTableError::LengthMismatch);
             }
-            let valid_thresholds = thresholds.iter().all(|&n| n >= 0)
-                && thresholds.windows(2).all(|pair| pair[0] < pair[1]);
+            let valid_thresholds =
+                thresholds.iter().all(|&n| n >= 0) && thresholds.is_sorted_by(|a, b| a < b);
             if !valid_thresholds {
                 return CustomTableState::Invalid(CustomTableError::InvalidThresholds);
             }
@@ -890,6 +772,19 @@ mod tests {
         assert_eq!(TriggerKey::VkNonconvert.vk_code(), 0x1D);
         assert_eq!(TriggerKey::parse("None"), Some(TriggerKey::None));
         assert_eq!(TriggerKey::parse("VK_RMENU"), Some(TriggerKey::VkRmenu));
+        // Each key by its name as written (VK_ and the name of the key, as in the other versions)
+        for name in [
+            "None", "VK_TAB", "VK_PAUSE", "VK_CAPITAL", "VK_CONVERT", "VK_NONCONVERT", "VK_PRIOR",
+            "VK_NEXT", "VK_END", "VK_HOME", "VK_SNAPSHOT", "VK_INSERT", "VK_DELETE", "VK_LWIN",
+            "VK_RWIN", "VK_APPS", "VK_NUMLOCK", "VK_SCROLL", "VK_LSHIFT", "VK_RSHIFT",
+            "VK_LCONTROL", "VK_RCONTROL", "VK_LMENU", "VK_RMENU",
+        ] {
+            let key = TriggerKey::parse(name).unwrap();
+            assert_eq!(key.as_property_value(), name);
+        }
+        assert_eq!(ProcessPriority::AboveNormal.as_property_value(), "AboveNormal");
+        assert_eq!(UiLanguage::Ja.as_property_value(), "ja");
+        assert_eq!(UiLanguage::parse("en"), Some(UiLanguage::En));
 
         assert_eq!(DEFAULT_ACCEL_THRESHOLD.len(), 12);
         assert_eq!(AccelPreset::M5.multipliers()[0], 1.0);

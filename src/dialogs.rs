@@ -537,120 +537,122 @@ pub(crate) fn show_about(owner: Handle, lang: UiLanguage, dark: bool) {
         return;
     }
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut state = Box::new(ModalState::new(DialogKind::About, dark, lang));
-        let Some((hwnd, dpi)) = spawn_modal_shell(owner, tr(lang, "About"), 300, 140, &mut state)
-        else {
-            return;
-        };
-        ABOUT_HWND.store(hwnd as usize, Ordering::Release);
-
-        let normal = create_ui_font(dpi, UiFontKind::Normal);
-        let bold = create_ui_font(dpi, UiFontKind::Bold);
-        let link_font = create_ui_font(dpi, UiFontKind::Link);
-        let nf = normal.as_ref().map_or(null_mut(), |f| f.raw());
-        let bf = bold.as_ref().map_or(nf, |f| f.raw());
-        let lf = link_font.as_ref().map_or(nf, |f| f.raw());
-
-        let margin = scale(14, dpi);
-        let ico_sz = scale(48, dpi);
-        let content_x = margin + ico_sz + scale(14, dpi);
-
-        let admin_str = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
-        let body = format!(
-            "{}: {}\n{}: {}\n{}: x64",
-            tr(lang, "Version"),
-            PROGRAM_VERSION,
-            tr(lang, "Running as administrator"),
-            admin_str,
-            tr(lang, "Architecture"),
-        );
-        let ok_txt = tr(lang, "OK");
-
-        let head_w = measure_text_width(hwnd, bf, "W10Wheel");
-        let head_h = measure_text_height(hwnd, bf, "W10Wheel", scale(260, dpi)).max(scale(18, dpi));
-        let body_max_w = body
-            .lines()
-            .map(|line| measure_text_width(hwnd, nf, line))
-            .max()
-            .unwrap_or(0);
-        let ok_w = (measure_text_width(hwnd, nf, ok_txt) + scale(24, dpi)).max(scale(74, dpi));
-        let ok_h = scale(26, dpi);
-        // The repository only (no Wiki: that of the .NET version describes the .NET version)
-        let gh_w = measure_text_width(hwnd, lf, "GitHub") + scale(4, dpi);
-        let link_h = measure_text_height(hwnd, lf, "GitHub", gh_w.max(scale(40, dpi)))
-            .max(scale(16, dpi));
-        let footer_min_w = gh_w + scale(20, dpi) + ok_w;
-
-        let col_w = body_max_w
-            .max(head_w)
-            .max(footer_min_w)
-            .max(scale(210, dpi));
-        let body_y = margin + head_h + scale(6, dpi);
-        let body_h = measure_text_height(hwnd, nf, &body, col_w).max(scale(42, dpi));
-        let footer_y = body_y + body_h + scale(12, dpi);
-        let link_y = footer_y + (ok_h - link_h) / 2;
-        let client_w = content_x + col_w + margin;
-        let client_h = (footer_y + ok_h).max(margin + ico_sz) + margin;
-        resize_modal_client(hwnd, owner, dpi, client_w, client_h);
-
-        if let Some(big_ico) = create_app_icon(ico_sz) {
-            let icon_hwnd = create_window(
-                0,
-                "STATIC",
-                "",
-                WS_CHILD | WS_VISIBLE | SS_ICON | SS_REALSIZECONTROL,
-                margin,
-                margin,
-                ico_sz,
-                ico_sz,
-                hwnd,
-                0,
-                null_mut(),
-            );
-            send_msg(icon_hwnd, STM_SETICON, big_ico.raw() as usize, 0);
-            state._icons.push(big_ico);
+    // Closed (also by a panic): another may be opened
+    struct AboutClosed;
+    impl Drop for AboutClosed {
+        fn drop(&mut self) {
+            ABOUT_HWND.store(0, Ordering::Release);
+            ABOUT_OPEN.store(false, Ordering::Release);
         }
-
-        add_label_px(hwnd, "W10Wheel", content_x, margin, col_w, head_h, bf, 0, 0);
-        add_label_px(hwnd, &body, content_x, body_y, col_w, body_h, nf, 0, 0);
-
-        let gh = add_label_px(hwnd, "GitHub", content_x, link_y, gh_w, link_h, lf, 101, SS_NOTIFY);
-        state.link_controls.push(gh);
-
-        let (idok, _) = dialog_ids();
-        let ok_btn = add_button_px(
-            hwnd,
-            ok_txt,
-            content_x + col_w - ok_w,
-            footer_y,
-            ok_w,
-            ok_h,
-            nf,
-            idok as usize,
-            true,
-            dark,
-        );
-
-        if let Some(f) = normal {
-            state._fonts.push(f);
-        }
-        if let Some(f) = bold {
-            state._fonts.push(f);
-        }
-        if let Some(f) = link_font {
-            state._fonts.push(f);
-        }
-
-        set_focus(ok_btn);
-        run_modal_loop(hwnd, owner, &state.done);
-    }));
-
-    ABOUT_HWND.store(0, Ordering::Release);
-    ABOUT_OPEN.store(false, Ordering::Release);
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
     }
+    let _closed = AboutClosed;
+
+    let mut state = Box::new(ModalState::new(DialogKind::About, dark, lang));
+    let Some((hwnd, dpi)) = spawn_modal_shell(owner, tr(lang, "About"), 300, 140, &mut state)
+    else {
+        return;
+    };
+    ABOUT_HWND.store(hwnd as usize, Ordering::Release);
+
+    let normal = create_ui_font(dpi, UiFontKind::Normal);
+    let bold = create_ui_font(dpi, UiFontKind::Bold);
+    let link_font = create_ui_font(dpi, UiFontKind::Link);
+    let nf = normal.as_ref().map_or(null_mut(), |f| f.raw());
+    let bf = bold.as_ref().map_or(nf, |f| f.raw());
+    let lf = link_font.as_ref().map_or(nf, |f| f.raw());
+
+    let margin = scale(14, dpi);
+    let ico_sz = scale(48, dpi);
+    let content_x = margin + ico_sz + scale(14, dpi);
+
+    let admin_str = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
+    let body = format!(
+        "{}: {}\n{}: {}\n{}: x64",
+        tr(lang, "Version"),
+        PROGRAM_VERSION,
+        tr(lang, "Running as administrator"),
+        admin_str,
+        tr(lang, "Architecture"),
+    );
+    let ok_txt = tr(lang, "OK");
+
+    let head_w = measure_text_width(hwnd, bf, "W10Wheel");
+    let head_h = measure_text_height(hwnd, bf, "W10Wheel", scale(260, dpi)).max(scale(18, dpi));
+    let body_max_w = body
+        .lines()
+        .map(|line| measure_text_width(hwnd, nf, line))
+        .max()
+        .unwrap_or(0);
+    let ok_w = (measure_text_width(hwnd, nf, ok_txt) + scale(24, dpi)).max(scale(74, dpi));
+    let ok_h = scale(26, dpi);
+    // The repository only (no Wiki: that of the .NET version describes the .NET version)
+    let gh_w = measure_text_width(hwnd, lf, "GitHub") + scale(4, dpi);
+    let link_h = measure_text_height(hwnd, lf, "GitHub", gh_w.max(scale(40, dpi)))
+        .max(scale(16, dpi));
+    let footer_min_w = gh_w + scale(20, dpi) + ok_w;
+
+    let col_w = body_max_w
+        .max(head_w)
+        .max(footer_min_w)
+        .max(scale(210, dpi));
+    let body_y = margin + head_h + scale(6, dpi);
+    let body_h = measure_text_height(hwnd, nf, &body, col_w).max(scale(42, dpi));
+    let footer_y = body_y + body_h + scale(12, dpi);
+    let link_y = footer_y + (ok_h - link_h) / 2;
+    let client_w = content_x + col_w + margin;
+    let client_h = (footer_y + ok_h).max(margin + ico_sz) + margin;
+    resize_modal_client(hwnd, owner, dpi, client_w, client_h);
+
+    if let Some(big_ico) = create_app_icon(ico_sz) {
+        let icon_hwnd = create_window(
+            0,
+            "STATIC",
+            "",
+            WS_CHILD | WS_VISIBLE | SS_ICON | SS_REALSIZECONTROL,
+            margin,
+            margin,
+            ico_sz,
+            ico_sz,
+            hwnd,
+            0,
+            null_mut(),
+        );
+        send_msg(icon_hwnd, STM_SETICON, big_ico.raw() as usize, 0);
+        state._icons.push(big_ico);
+    }
+
+    add_label_px(hwnd, "W10Wheel", content_x, margin, col_w, head_h, bf, 0, 0);
+    add_label_px(hwnd, &body, content_x, body_y, col_w, body_h, nf, 0, 0);
+
+    let gh = add_label_px(hwnd, "GitHub", content_x, link_y, gh_w, link_h, lf, 101, SS_NOTIFY);
+    state.link_controls.push(gh);
+
+    let (idok, _) = dialog_ids();
+    let ok_btn = add_button_px(
+        hwnd,
+        ok_txt,
+        content_x + col_w - ok_w,
+        footer_y,
+        ok_w,
+        ok_h,
+        nf,
+        idok as usize,
+        true,
+        dark,
+    );
+
+    if let Some(f) = normal {
+        state._fonts.push(f);
+    }
+    if let Some(f) = bold {
+        state._fonts.push(f);
+    }
+    if let Some(f) = link_font {
+        state._fonts.push(f);
+    }
+
+    set_focus(ok_btn);
+    run_modal_loop(hwnd, owner, &state.done);
 }
 
 pub(crate) fn ask_profile_name(

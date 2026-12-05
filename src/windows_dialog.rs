@@ -12,7 +12,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ptr::null_mut;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 
 use w10wheel::config::UiLanguage;
 use w10wheel::locale::tr;
@@ -109,7 +109,8 @@ struct WindowsDialog {
     program_left: i32,
     /// The last listing started (an earlier one is dropped), and the listings done (taken here)
     listing: u32,
-    results: Arc<Mutex<Vec<Listed>>>,
+    results_tx: mpsc::Sender<Listed>,
+    results: mpsc::Receiver<Listed>,
     done: Cell<bool>,
     chosen: Vec<String>,
 }
@@ -161,6 +162,7 @@ pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool, title: &s
     });
     apply_window_dark_mode(hwnd, dark);
 
+    let (results_tx, results) = mpsc::channel();
     let mut dialog = Box::new(WindowsDialog {
         hwnd,
         dpi,
@@ -180,7 +182,8 @@ pub(crate) fn ask_windows(owner: Handle, lang: UiLanguage, dark: bool, title: &s
         program_width: 0,
         program_left: 0,
         listing: 0,
-        results: Arc::new(Mutex::new(Vec::new())),
+        results_tx,
+        results,
         done: Cell::new(false),
         chosen: Vec::new(),
     });
@@ -452,7 +455,7 @@ impl WindowsDialog {
         let id = self.listing;
         enable_window(self.refresh_btn, false);
         let known: HashSet<String> = self.icons.keys().cloned().collect();
-        let results = Arc::clone(&self.results);
+        let results = self.results_tx.clone();
         let hwnd = self.hwnd as usize;
         let started = std::thread::Builder::new()
             .name("List windows".into())
@@ -468,10 +471,7 @@ impl WindowsDialog {
                         Some((w.entry.clone(), icon))
                     })
                     .collect();
-                results
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(Listed { id, windows, icons });
+                let _ = results.send(Listed { id, windows, icons });
                 unsafe { PostMessageW(hwnd as Handle, WINDOWS_LISTED_MESSAGE, 0, 0) };
             });
         if started.is_err() {
@@ -481,7 +481,7 @@ impl WindowsDialog {
 
     /// A listing done: shown if it is the last one started (its icons kept anyway), none selected
     fn on_listed(&mut self) {
-        let listed = std::mem::take(&mut *self.results.lock().unwrap_or_else(|e| e.into_inner()));
+        let listed: Vec<Listed> = self.results.try_iter().collect();
         for done in listed {
             for (entry, icon) in done.icons {
                 self.icons.entry(entry).or_insert(icon);
