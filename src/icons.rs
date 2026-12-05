@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use crate::ui_win32::{FarProc, user32_proc};
 use windows_sys::Win32::UI::Shell::{
     SHDefExtractIconW, SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO, SIID_ERROR,
     SIID_INFO, SIID_SHIELD, SIID_WARNING,
@@ -14,8 +14,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 type Handle = *mut c_void;
-/// What GetProcAddress gives (FARPROC), cast to the type of the function it is
-type FarProc = unsafe extern "system" fn() -> isize;
 type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
 
 const ICON_VERSION_3: u32 = 0x0003_0000;
@@ -52,14 +50,9 @@ impl Drop for IconHandle {
 
 pub(crate) fn system_icon_size(dpi: u32, small: bool) -> i32 {
     static METRICS_FOR_DPI: OnceLock<Option<GetSystemMetricsForDpiFn>> = OnceLock::new();
-    let f = *METRICS_FOR_DPI.get_or_init(|| unsafe {
-        let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
-        let module = GetModuleHandleW(user32.as_ptr());
-        if module.is_null() {
-            return None;
-        }
-        let proc = GetProcAddress(module, c"GetSystemMetricsForDpi".as_ptr().cast());
-        proc.map(|proc| std::mem::transmute::<FarProc, GetSystemMetricsForDpiFn>(proc))
+    let f = *METRICS_FOR_DPI.get_or_init(|| {
+        user32_proc(c"GetSystemMetricsForDpi")
+            .map(|proc| unsafe { std::mem::transmute::<FarProc, GetSystemMetricsForDpiFn>(proc) })
     });
     let index = if small { SM_CXSMICON } else { SM_CXICON };
     if let Some(get_for_dpi) = f {

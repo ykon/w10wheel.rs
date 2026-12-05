@@ -217,7 +217,7 @@ enum SenderMsg {
     Wheel { event: WheelEvent, generation: u64 },
     Button(ButtonAction),
     BeginClose,
-    Close(mpsc::Sender<()>),
+    Close,
 }
 
 /// Pause and the generation of the wheel events that may be sent, set by the hook thread and read
@@ -359,10 +359,7 @@ impl InputSender {
     pub fn close(&mut self) {
         self.handle.begin_close();
         if let Some(join) = self.join.take() {
-            let (ack_tx, ack_rx) = mpsc::channel();
-            if self.handle.tx.send(SenderMsg::Close(ack_tx)).is_ok() {
-                let _ = ack_rx.recv();
-            }
+            let _ = self.handle.tx.send(SenderMsg::Close);
             let _ = join.join();
         }
     }
@@ -382,7 +379,7 @@ struct SenderWorker<S: SendSink> {
     closing: bool,
     pending_up: Option<PendingUp>,
     button_queue: VecDeque<ButtonAction>,
-    unsent_ups: Vec<UnsentUp>,
+    unsent_ups: VecDeque<UnsentUp>,
     last_down_sent: [Option<Instant>; MouseButton::COUNT],
     // The press of the last down sent alone (ResendKind::Down) that was sent, by its source button
     // (0: none), whatever button it was sent as (remapped): at exit the up sent for such a down
@@ -425,7 +422,7 @@ impl<S: SendSink> SenderWorker<S> {
             closing: false,
             pending_up: None,
             button_queue: VecDeque::new(),
-            unsent_ups: Vec::new(),
+            unsent_ups: VecDeque::new(),
             last_down_sent: [None; MouseButton::COUNT],
             sent_down_id: [0; MouseButton::COUNT],
         }
@@ -469,7 +466,8 @@ impl<S: SendSink> SenderWorker<S> {
         }
     }
 
-    fn handle_message(&mut self, msg: SenderMsg) -> Option<mpsc::Sender<()>> {
+    /// true for Close
+    fn handle_message(&mut self, msg: SenderMsg) -> bool {
         match msg {
             SenderMsg::Wheel { event, generation } => {
                 // Pause and the generation as they are now, not when the event was queued
@@ -480,20 +478,18 @@ impl<S: SendSink> SenderWorker<S> {
                     };
                     let _ = self.sink.send(SendPacket::Wheel { axis, delta });
                 }
-                None
             }
             SenderMsg::Button(action) => {
                 self.button_queue.push_back(action);
                 self.drain_buttons();
-                None
             }
             SenderMsg::BeginClose => {
                 self.closing = true;
                 self.flush_pending_and_queue();
-                None
             }
-            SenderMsg::Close(ack) => Some(ack),
+            SenderMsg::Close => return true,
         }
+        false
     }
 
     fn flush_pending_and_queue(&mut self) {
@@ -628,7 +624,7 @@ impl<S: SendSink> SenderWorker<S> {
             }
         }
         {
-            self.unsent_ups.push(UnsentUp {
+            self.unsent_ups.push_back(UnsentUp {
                 button,
                 point,
                 extra_info,
@@ -640,7 +636,7 @@ impl<S: SendSink> SenderWorker<S> {
     /// Sends the unsent ups in order, stopping at the first that fails again
     fn retry_unsent_now(&mut self) {
         let now = Instant::now();
-        while let Some(entry) = self.unsent_ups.first() {
+        while let Some(entry) = self.unsent_ups.front() {
             let ok = self.sink.send(SendPacket::ButtonUp {
                 button: entry.button,
                 point: entry.point,
@@ -657,7 +653,7 @@ impl<S: SendSink> SenderWorker<S> {
                 }
                 return;
             }
-            self.unsent_ups.remove(0);
+            self.unsent_ups.pop_front();
         }
     }
 
@@ -670,7 +666,7 @@ impl<S: SendSink> SenderWorker<S> {
             self.drain_buttons();
         }
 
-        if let Some(first) = self.unsent_ups.first()
+        if let Some(first) = self.unsent_ups.front()
             && (self.closing || now >= first.next_retry)
         {
             self.retry_unsent_now();
@@ -678,14 +674,8 @@ impl<S: SendSink> SenderWorker<S> {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let mut earliest = self.pending_up.as_ref().map(|p| p.due);
-        for entry in &self.unsent_ups {
-            earliest = Some(match earliest {
-                Some(cur) => cur.min(entry.next_retry),
-                None => entry.next_retry,
-            });
-        }
-        earliest
+        let pending = self.pending_up.as_ref().map(|p| p.due);
+        pending.into_iter().chain(self.unsent_ups.iter().map(|e| e.next_retry)).min()
     }
 }
 
@@ -709,25 +699,19 @@ fn run_sender_loop(
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
 
-        match recv_result {
-            Ok(msg) => {
-                if let Some(ack) = worker.handle_message(msg) {
-                    worker.closing = true;
-                    worker.flush_pending_and_queue();
-                    worker.process_deadlines(Instant::now());
-                    let _ = ack.send(());
-                    break;
-                }
-            }
+        let close = match recv_result {
+            Ok(msg) => worker.handle_message(msg),
             Err(RecvTimeoutError::Timeout) => {
                 worker.process_deadlines(Instant::now());
+                false
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                worker.closing = true;
-                worker.flush_pending_and_queue();
-                worker.process_deadlines(Instant::now());
-                break;
-            }
+            Err(RecvTimeoutError::Disconnected) => true,
+        };
+        if close {
+            worker.closing = true;
+            worker.flush_pending_and_queue();
+            worker.process_deadlines(Instant::now());
+            break;
         }
     }
 }

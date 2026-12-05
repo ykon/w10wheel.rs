@@ -107,14 +107,11 @@ pub struct RemapConfig {
 impl RemapConfig {
     /// By button index (MouseButton::index)
     pub fn new(enabled: bool, targets: [RemapTarget; MouseButton::COUNT]) -> Self {
-        let mut config = Self {
+        Self {
             enabled,
-            targets: [RemapTarget::NoChange; MouseButton::COUNT],
-        };
-        for button in MouseButton::ALL {
-            config.set_target(button, targets[button.index()]);
+            // ALL is in the order of the indices
+            targets: std::array::from_fn(|i| targets[i].normalized_for(MouseButton::ALL[i])),
         }
-        config
     }
 
     pub fn target(&self, button: MouseButton) -> RemapTarget {

@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{OffsetDateTime, PrimitiveDateTime};
+use windows_sys::core::w;
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use windows_sys::Win32::UI::Shell::{
@@ -285,13 +286,12 @@ fn find_file(part: &str) -> Option<String> {
         return names.into_iter().find(|p| Path::new(p).is_file());
     }
     let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    let ext: Vec<u16> = ".exe".encode_utf16().chain([0]).collect();
     let mut buf = vec![0u16; 1024];
     let len = unsafe {
         SearchPathW(
             std::ptr::null(),
             name.as_ptr(),
-            ext.as_ptr(),
+            w!(".exe"),
             buf.len() as u32,
             buf.as_mut_ptr(),
             std::ptr::null_mut(),

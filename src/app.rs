@@ -51,8 +51,8 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICON_VERSION_4, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, CheckMenuItem, DEVICE_NOTIFY_WINDOW_HANDLE, IDC_ARROW, IDI_APPLICATION, LoadIconW,
-    MF_BYCOMMAND, MF_CHECKED, SetMenuDefaultItem, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+    self, DEVICE_NOTIFY_WINDOW_HANDLE, IDC_ARROW, IDI_APPLICATION, LoadIconW, WM_POWERBROADCAST,
+    WM_WTSSESSION_CHANGE,
 };
 
 // Retries an exit received while a nested message loop ran (see shutdown_host)
@@ -962,11 +962,9 @@ fn tray_menu(hwnd: Handle, lang: UiLanguage, paused: bool) -> w::AnyResult<Optio
         },
     ])?;
 
-    unsafe {
-        SetMenuDefaultItem(menu.ptr(), OPEN_SETTINGS as u32, 0);
-        if paused {
-            CheckMenuItem(menu.ptr(), TOGGLE_PAUSE as u32, MF_BYCOMMAND | MF_CHECKED);
-        }
+    let _ = menu.SetMenuDefaultItem(w::IdPos::Id(OPEN_SETTINGS));
+    if paused {
+        let _ = menu.CheckMenuItem(w::IdPos::Id(TOGGLE_PAUSE), true);
     }
 
     let anchor = tray_anchor(&hw)?;

@@ -22,18 +22,11 @@ fn ntfs_upcase_unit(unit: u16) -> u16 {
 
 pub fn ntfs_upcase_utf16_slice(units: &[u16], out: &mut Vec<u16>) {
     out.clear();
-    out.reserve(units.len());
-    for &unit in units {
-        out.push(ntfs_upcase_unit(unit));
-    }
+    out.extend(units.iter().map(|&unit| ntfs_upcase_unit(unit)));
 }
 
 pub fn ntfs_upcase_utf16(path: &str) -> Box<[u16]> {
-    let mut out = Vec::new();
-    for unit in path.encode_utf16() {
-        out.push(ntfs_upcase_unit(unit));
-    }
-    out.into_boxed_slice()
+    path.encode_utf16().map(ntfs_upcase_unit).collect()
 }
 
 /// As .NET Path.IsPathFullyQualified: a UNC or device path (`\\`), or a drive with its root
@@ -78,11 +71,11 @@ pub fn entry_of_app(app_id: &str) -> String {
 /// The AUMID of an app's entry: its prefix in any case, the spaces after it dropped. None for a
 /// path, or for the prefix alone (kept as a path, never matched, as an older version keeps it).
 pub fn app_id_of_entry(entry: &str) -> Option<&str> {
-    let prefix = entry.get(..APP_PREFIX.len())?;
+    let (prefix, id) = entry.split_at_checked(APP_PREFIX.len())?;
     if !prefix.eq_ignore_ascii_case(APP_PREFIX) {
         return None;
     }
-    let id = entry[APP_PREFIX.len()..].trim();
+    let id = id.trim();
     (!id.is_empty()).then_some(id)
 }
 

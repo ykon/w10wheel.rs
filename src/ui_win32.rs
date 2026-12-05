@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::mem::{MaybeUninit, size_of};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows_sys::Win32::Graphics::Gdi::{
     self, BeginPaint, CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject,
@@ -22,7 +23,7 @@ use windows_sys::Win32::UI::Controls::{
     self, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, TTF_ABSOLUTE, TTF_IDISHWND, TTF_SUBCLASS, TTF_TRACK, TTM_ACTIVATE,
     TTM_ADDTOOLW, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION,
-    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, TOOLTIPS_CLASSW,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NODEREFERENCELINKS,
@@ -70,7 +71,7 @@ pub(crate) use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub(crate) type Handle = *mut c_void;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
 /// What GetProcAddress gives (FARPROC), cast to the type of the function it is
-type FarProc = unsafe extern "system" fn() -> isize;
+pub(crate) type FarProc = unsafe extern "system" fn() -> isize;
 type SetProcessDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> i32;
 type GetDpiForWindowFn = unsafe extern "system" fn(Handle) -> u32;
 type AdjustWindowRectExForDpiFn =
@@ -149,17 +150,22 @@ pub(crate) fn module_handle() -> Handle {
     unsafe { GetModuleHandleW(null()) }
 }
 
+/// A function of user32.dll by its name (cast to its type by the caller): None if this Windows has
+/// none (the functions of the DPI are of Windows 10 1607 and 1703)
+pub(crate) fn user32_proc(name: &CStr) -> Option<FarProc> {
+    let module = unsafe { GetModuleHandleW(w!("user32.dll")) };
+    if module.is_null() {
+        return None;
+    }
+    unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+}
+
 pub(crate) fn init_ui_process() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| unsafe {
-        let user32 = to_wide("user32.dll");
-        let h_user32 = GetModuleHandleW(user32.as_ptr());
-        if !h_user32.is_null() {
-            let proc = GetProcAddress(h_user32, c"SetProcessDpiAwarenessContext".as_ptr().cast());
-            if let Some(proc) = proc {
-                let set_dpi = std::mem::transmute::<FarProc, SetProcessDpiAwarenessContextFn>(proc);
-                let _ = set_dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            }
+        if let Some(proc) = user32_proc(c"SetProcessDpiAwarenessContext") {
+            let set_dpi = std::mem::transmute::<FarProc, SetProcessDpiAwarenessContextFn>(proc);
+            let _ = set_dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -174,14 +180,9 @@ pub(crate) fn dpi_for_window(hwnd: Handle) -> u32 {
     if hwnd.is_null() {
         return 96;
     }
-    let f = *GET_DPI.get_or_init(|| unsafe {
-        let user32 = to_wide("user32.dll");
-        let h_user32 = GetModuleHandleW(user32.as_ptr());
-        if h_user32.is_null() {
-            return None;
-        }
-        let proc = GetProcAddress(h_user32, c"GetDpiForWindow".as_ptr().cast());
-        proc.map(|proc| std::mem::transmute::<FarProc, GetDpiForWindowFn>(proc))
+    let f = *GET_DPI.get_or_init(|| {
+        user32_proc(c"GetDpiForWindow")
+            .map(|proc| unsafe { std::mem::transmute::<FarProc, GetDpiForWindowFn>(proc) })
     });
     if let Some(get_dpi) = f {
         let dpi = unsafe { get_dpi(hwnd) };
@@ -204,14 +205,9 @@ pub(crate) fn adjust_window_size(
     client_h: i32,
 ) -> (i32, i32) {
     static ADJUST_FOR_DPI: OnceLock<Option<AdjustWindowRectExForDpiFn>> = OnceLock::new();
-    let f = *ADJUST_FOR_DPI.get_or_init(|| unsafe {
-        let user32 = to_wide("user32.dll");
-        let h_user32 = GetModuleHandleW(user32.as_ptr());
-        if h_user32.is_null() {
-            return None;
-        }
-        let proc = GetProcAddress(h_user32, c"AdjustWindowRectExForDpi".as_ptr().cast());
-        proc.map(|proc| std::mem::transmute::<FarProc, AdjustWindowRectExForDpiFn>(proc))
+    let f = *ADJUST_FOR_DPI.get_or_init(|| {
+        user32_proc(c"AdjustWindowRectExForDpi")
+            .map(|proc| unsafe { std::mem::transmute::<FarProc, AdjustWindowRectExForDpiFn>(proc) })
     });
     let mut rc = RECT {
         left: 0,
@@ -791,12 +787,11 @@ pub(crate) fn set_button_shield(hwnd: Handle, show: bool) {
 pub(crate) fn open_shell_target(target: &str) -> bool {
     // ShellExecute can pump messages (COM) while it runs: an exit meanwhile waits for it
     let _guard = ModalGuard::enter();
-    let verb = to_wide("open");
     let file = to_wide(target);
     let res = unsafe {
         ShellExecuteW(
             null_mut(),
-            verb.as_ptr(),
+            w!("open"),
             file.as_ptr(),
             null(),
             null(),
@@ -810,11 +805,10 @@ pub(crate) fn open_shell_target(target: &str) -> bool {
 const DISABLED_TIP_TOOL_ID: usize = 1;
 
 fn create_tooltip_window(owner: Handle, dpi: u32) -> Handle {
-    let class = to_wide("tooltips_class32");
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST,
-            class.as_ptr(),
+            TOOLTIPS_CLASSW,
             null(),
             WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
             CW_USEDEFAULT,

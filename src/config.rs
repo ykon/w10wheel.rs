@@ -1,6 +1,12 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_APPS, VK_CAPITAL, VK_CONVERT, VK_DELETE, VK_END, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_NEXT, VK_NONCONVERT, VK_NUMLOCK, VK_PAUSE, VK_PRIOR, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SNAPSHOT, VK_TAB,
+};
+
 /// Property keys shared with Java (Scala) and .NET (F#) W10Wheel v2.10.0.
 pub mod keys {
     // String settings
@@ -210,33 +216,35 @@ impl AccelPreset {
     }
 }
 
+/// By its virtual-key code (vk_code)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u16)]
 pub enum TriggerKey {
-    None,
-    VkTab,
-    VkPause,
-    VkCapital,
-    VkConvert,
+    None = 0,
+    VkTab = VK_TAB,
+    VkPause = VK_PAUSE,
+    VkCapital = VK_CAPITAL,
+    VkConvert = VK_CONVERT,
     #[default]
-    VkNonconvert,
-    VkPrior,
-    VkNext,
-    VkEnd,
-    VkHome,
-    VkSnapshot,
-    VkInsert,
-    VkDelete,
-    VkLwin,
-    VkRwin,
-    VkApps,
-    VkNumlock,
-    VkScroll,
-    VkLshift,
-    VkRshift,
-    VkLcontrol,
-    VkRcontrol,
-    VkLmenu,
-    VkRmenu,
+    VkNonconvert = VK_NONCONVERT,
+    VkPrior = VK_PRIOR,
+    VkNext = VK_NEXT,
+    VkEnd = VK_END,
+    VkHome = VK_HOME,
+    VkSnapshot = VK_SNAPSHOT,
+    VkInsert = VK_INSERT,
+    VkDelete = VK_DELETE,
+    VkLwin = VK_LWIN,
+    VkRwin = VK_RWIN,
+    VkApps = VK_APPS,
+    VkNumlock = VK_NUMLOCK,
+    VkScroll = VK_SCROLL,
+    VkLshift = VK_LSHIFT,
+    VkRshift = VK_RSHIFT,
+    VkLcontrol = VK_LCONTROL,
+    VkRcontrol = VK_RCONTROL,
+    VkLmenu = VK_LMENU,
+    VkRmenu = VK_RMENU,
 }
 
 impl TriggerKey {
@@ -300,32 +308,7 @@ impl TriggerKey {
     }
 
     pub fn vk_code(self) -> u32 {
-        match self {
-            Self::None => 0x00,
-            Self::VkTab => 0x09,
-            Self::VkPause => 0x13,
-            Self::VkCapital => 0x14,
-            Self::VkConvert => 0x1C,
-            Self::VkNonconvert => 0x1D,
-            Self::VkPrior => 0x21,
-            Self::VkNext => 0x22,
-            Self::VkEnd => 0x23,
-            Self::VkHome => 0x24,
-            Self::VkSnapshot => 0x2C,
-            Self::VkInsert => 0x2D,
-            Self::VkDelete => 0x2E,
-            Self::VkLwin => 0x5B,
-            Self::VkRwin => 0x5C,
-            Self::VkApps => 0x5D,
-            Self::VkNumlock => 0x90,
-            Self::VkScroll => 0x91,
-            Self::VkLshift => 0xA0,
-            Self::VkRshift => 0xA1,
-            Self::VkLcontrol => 0xA2,
-            Self::VkRcontrol => 0xA3,
-            Self::VkLmenu => 0xA4,
-            Self::VkRmenu => 0xA5,
-        }
+        self as u32
     }
 }
 
@@ -772,8 +755,8 @@ fn parse_custom_table(map: &BTreeMap<String, String>) -> CustomTableState {
             if thresholds.len() != multipliers.len() {
                 return CustomTableState::Invalid(CustomTableError::LengthMismatch);
             }
-            let valid_thresholds = thresholds.iter().all(|&n| n >= 0)
-                && thresholds.windows(2).all(|pair| pair[0] < pair[1]);
+            let valid_thresholds =
+                thresholds.iter().all(|&n| n >= 0) && thresholds.is_sorted_by(|a, b| a < b);
             if !valid_thresholds {
                 return CustomTableState::Invalid(CustomTableError::InvalidThresholds);
             }

@@ -2,10 +2,10 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use crate::ui_win32::{begin_paint, dpi_for_window, end_paint};
+use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, POINT, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Dwm::{self, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -154,10 +154,6 @@ type AllowDarkModeForWindowFn = unsafe extern "system" fn(Handle, i32) -> i32;
 type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
 type FlushMenuThemesFn = unsafe extern "system" fn();
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 struct UxThemeProcs {
     refresh_immersive: Option<RefreshImmersiveColorPolicyStateFn>,
     allow_dark_window: Option<AllowDarkModeForWindowFn>,
@@ -169,10 +165,10 @@ static UXTHEME_PROCS: OnceLock<UxThemeProcs> = OnceLock::new();
 
 fn uxtheme_procs() -> &'static UxThemeProcs {
     UXTHEME_PROCS.get_or_init(|| unsafe {
-        let name = to_wide_null("uxtheme.dll");
-        let mut module = GetModuleHandleW(name.as_ptr());
+        let name = w!("uxtheme.dll");
+        let mut module = GetModuleHandleW(name);
         if module.is_null() {
-            module = LoadLibraryW(name.as_ptr());
+            module = LoadLibraryW(name);
         }
         if module.is_null() {
             return UxThemeProcs {
@@ -235,16 +231,17 @@ pub(crate) fn allow_dark_mode_for_window(hwnd: Handle, dark: bool) {
     }
 }
 
+const PERSONALIZE_KEY: *const u16 =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+
 pub(crate) fn is_windows_dark() -> bool {
-    let sub_key = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let value = to_wide_null("AppsUseLightTheme");
     let mut data: u32 = 1;
     let mut size: u32 = size_of::<u32>() as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            sub_key.as_ptr(),
-            value.as_ptr(),
+            PERSONALIZE_KEY,
+            w!("AppsUseLightTheme"),
             RRF_RT_REG_DWORD,
             null_mut(),
             (&raw mut data).cast::<c_void>(),
@@ -284,14 +281,10 @@ pub(crate) fn apply_control_theme(hwnd: Handle, dark: bool, kind: ControlTheme) 
     }
     allow_dark_mode_for_window(hwnd, dark);
 
-    let explorer = to_wide_null("DarkMode_Explorer");
-    let cfd = to_wide_null("DarkMode_CFD");
-    let combobox_cls = to_wide_null("Combobox");
+    let explorer = w!("DarkMode_Explorer");
     let (app_name, sub_id): (*const u16, *const u16) = match (dark, kind) {
-        (true, ControlTheme::Explorer | ControlTheme::ButtonCheckRadio) => {
-            (explorer.as_ptr(), null())
-        }
-        (true, ControlTheme::ComboBox) => (cfd.as_ptr(), combobox_cls.as_ptr()),
+        (true, ControlTheme::Explorer | ControlTheme::ButtonCheckRadio) => (explorer, null()),
+        (true, ControlTheme::ComboBox) => (w!("DarkMode_CFD"), w!("Combobox")),
         (false, _) => (null(), null()),
         (_, ControlTheme::Plain) => return,
     };
@@ -315,7 +308,7 @@ pub(crate) fn apply_control_theme(hwnd: Handle, dark: bool, kind: ControlTheme) 
                 unsafe {
                     let _ = SetWindowTheme(
                         cbi.hwndList,
-                        if dark { explorer.as_ptr() } else { null() },
+                        if dark { explorer } else { null() },
                         null(),
                     );
                 }
@@ -325,7 +318,7 @@ pub(crate) fn apply_control_theme(hwnd: Handle, dark: bool, kind: ControlTheme) 
                 unsafe {
                     let _ = SetWindowTheme(
                         cbi.hwndItem,
-                        if dark { explorer.as_ptr() } else { null() },
+                        if dark { explorer } else { null() },
                         null(),
                     );
                 }
@@ -779,15 +772,13 @@ fn round_rect(hdc: Handle, rc: &RECT, radius: i32, fill: u32, border: u32) {
 
 /// The accent color of Windows (as `SystemVisualSettings.AccentColor` of the .NET version)
 pub(crate) fn system_accent_color() -> u32 {
-    let sub_key = to_wide_null("Software\\Microsoft\\Windows\\DWM");
-    let value = to_wide_null("AccentColor");
     let mut data: u32 = 0;
     let mut size: u32 = size_of::<u32>() as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            sub_key.as_ptr(),
-            value.as_ptr(),
+            w!("Software\\Microsoft\\Windows\\DWM"),
+            w!("AccentColor"),
             RRF_RT_REG_DWORD,
             null_mut(),
             (&raw mut data).cast::<c_void>(),
@@ -815,24 +806,22 @@ fn shade(color: u32, amount: i32) -> u32 {
     ch(0) | (ch(8) << 8) | (ch(16) << 16)
 }
 
-const SHIELD_PROP: &str = "W10WheelShield";
+const SHIELD_PROP: *const u16 = w!("W10WheelShield");
 
 /// Marks a push button whose shield (UAC) is drawn by `handle_dark_button_custom_draw` (the custom
 /// draw skips the drawing of the button, its shield too)
 pub(crate) fn set_button_shield_prop(hwnd: Handle, show: bool) {
-    let name = to_wide_null(SHIELD_PROP);
     unsafe {
         if show {
-            SetPropW(hwnd, name.as_ptr(), 1usize as Handle);
+            SetPropW(hwnd, SHIELD_PROP, 1usize as Handle);
         } else {
-            RemovePropW(hwnd, name.as_ptr());
+            RemovePropW(hwnd, SHIELD_PROP);
         }
     }
 }
 
 fn has_button_shield(hwnd: Handle) -> bool {
-    let name = to_wide_null(SHIELD_PROP);
-    unsafe { !GetPropW(hwnd, name.as_ptr()).is_null() }
+    unsafe { !GetPropW(hwnd, SHIELD_PROP).is_null() }
 }
 
 /// Draws `icon` (`size` pixels) at x, y
@@ -1796,21 +1785,17 @@ impl ThemeWatcher {
         }
         let target = SendHandle(target_hwnd);
         let stop_for_thread = SendHandle(stop_event);
-        let stopping = std::sync::Arc::new(AtomicBool::new(false));
-        let stop_flag = std::sync::Arc::clone(&stopping);
 
         let join = thread::Builder::new()
             .name("w10wheel-theme".to_owned())
             .spawn(move || {
                 let target_ref = target;
                 let stop_ref = stop_for_thread;
-                let sub_key =
-                    to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
                 let mut hkey = null_mut();
                 let opened = unsafe {
                     RegOpenKeyExW(
                         HKEY_CURRENT_USER,
-                        sub_key.as_ptr(),
+                        PERSONALIZE_KEY,
                         0,
                         KEY_NOTIFY | KEY_READ,
                         &mut hkey,
@@ -1826,7 +1811,7 @@ impl ThemeWatcher {
                 }
 
                 let mut last_dark = is_windows_dark();
-                while !stop_flag.load(Ordering::Relaxed) {
+                loop {
                     let res = unsafe {
                         RegNotifyChangeKeyValue(
                             hkey,

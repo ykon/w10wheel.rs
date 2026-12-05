@@ -525,14 +525,7 @@ fn format_multiplier(val: f64) -> String {
     if (rounded - rounded.round()).abs() < 1e-9 {
         format!("{}", rounded.round() as i64)
     } else {
-        let mut s = format!("{rounded:.6}");
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-        s
+        format!("{rounded:.6}").trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
 
@@ -561,25 +554,19 @@ pub fn format_custom_table_status(lang: UiLanguage, state: &CustomTableState) ->
             thresholds,
             multipliers,
         } => {
-            let count = thresholds.len().to_string();
-            let t_first = thresholds.first().copied().unwrap_or(0).to_string();
-            let t_last = thresholds.last().copied().unwrap_or(0).to_string();
+            let count = thresholds.len();
+            let t_first = thresholds.first().copied().unwrap_or(0);
+            let t_last = thresholds.last().copied().unwrap_or(0);
             let m_first = format_multiplier(multipliers.first().copied().unwrap_or(0.0));
             let m_last = format_multiplier(multipliers.last().copied().unwrap_or(0.0));
-            let template = match lang {
-                UiLanguage::En => {
-                    "Loaded: {0} steps (thresholds {1} ... {2}, multipliers {3} ... {4})"
-                }
-                UiLanguage::Ja => {
-                    "読み込み済み: {0} 段階 (閾値 {1} ... {2}、倍率 {3} ... {4})"
-                }
+            let text = match lang {
+                UiLanguage::En => format!(
+                    "Loaded: {count} steps (thresholds {t_first} ... {t_last}, multipliers {m_first} ... {m_last})"
+                ),
+                UiLanguage::Ja => format!(
+                    "読み込み済み: {count} 段階 (閾値 {t_first} ... {t_last}、倍率 {m_first} ... {m_last})"
+                ),
             };
-            let text = template
-                .replace("{0}", &count)
-                .replace("{1}", &t_first)
-                .replace("{2}", &t_last)
-                .replace("{3}", &m_first)
-                .replace("{4}", &m_last);
             (false, text)
         }
     }
@@ -590,12 +577,11 @@ pub fn format_non_exe_warning(lang: UiLanguage, rejected: &[String]) -> String {
     let shown = 10usize;
     let mut lines: Vec<String> = rejected.iter().take(shown).cloned().collect();
     if rejected.len() > shown {
-        let more = (rejected.len() - shown).to_string();
-        let tmpl = match lang {
-            UiLanguage::En => "... and {0} more",
-            UiLanguage::Ja => "... 他 {0} 件",
-        };
-        lines.push(tmpl.replace("{0}", &more));
+        let more = rejected.len() - shown;
+        lines.push(match lang {
+            UiLanguage::En => format!("... and {more} more"),
+            UiLanguage::Ja => format!("... 他 {more} 件"),
+        });
     }
     format!("{header}\n\n{}", lines.join("\n"))
 }

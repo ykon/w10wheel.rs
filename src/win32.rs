@@ -19,6 +19,7 @@ use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
 use crate::{EngineConfig, SCROLL_ACTIVITY_MESSAGE, ScrollAxis};
+use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_CLASS_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER,
     GetLastError, POINT, PROPERTYKEY, WAIT_OBJECT_0,
@@ -175,20 +176,7 @@ pub fn system_ui_language() -> UiLanguage {
     }
 }
 
-const INPUT_WINDOW_CLASS: [u16; 12] = [
-    b'W' as u16,
-    b'1' as u16,
-    b'0' as u16,
-    b'W' as u16,
-    b'h' as u16,
-    b'e' as u16,
-    b'e' as u16,
-    b'l' as u16,
-    b'_' as u16,
-    b'W' as u16,
-    b'M' as u16,
-    0,
-];
+const INPUT_WINDOW_CLASS: *const u16 = w!("W10Wheel_WM");
 
 static INPUT_WINDOW_CLASS_REG: OnceLock<Result<(), i32>> = OnceLock::new();
 
@@ -213,7 +201,7 @@ fn ensure_input_window_class(module: Handle) -> io::Result<()> {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(input_window_proc),
             hInstance: module,
-            lpszClassName: INPUT_WINDOW_CLASS.as_ptr(),
+            lpszClassName: INPUT_WINDOW_CLASS,
             ..Default::default()
         };
         let atom = unsafe { RegisterClassExW(&wx) };
@@ -244,7 +232,7 @@ impl InputWindow {
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
-                INPUT_WINDOW_CLASS.as_ptr(),
+                INPUT_WINDOW_CLASS,
                 null(),
                 0,
                 0,
@@ -671,24 +659,7 @@ pub(crate) fn post_scroll(window: usize, axis: Option<ScrollAxis>) -> bool {
 }
 
 pub fn allow_taskbar_created_message() -> bool {
-    let name: [u16; 15] = [
-        b'T' as u16,
-        b'a' as u16,
-        b's' as u16,
-        b'k' as u16,
-        b'b' as u16,
-        b'a' as u16,
-        b'r' as u16,
-        b'C' as u16,
-        b'r' as u16,
-        b'e' as u16,
-        b'a' as u16,
-        b't' as u16,
-        b'e' as u16,
-        b'd' as u16,
-        0,
-    ];
-    let msg = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+    let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     msg != 0 && unsafe { ChangeWindowMessageFilter(msg, MSGFLT_ADD) } != 0
 }
 
@@ -1128,11 +1099,7 @@ fn frame_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> Option<&[u16]> {
     if len > 0 {
         return Some(&buf[..len]);
     }
-    let class: Vec<u16> = "Windows.UI.Core.CoreWindow"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let core = unsafe { FindWindowExW(hwnd, null_mut(), class.as_ptr(), null()) };
+    let core = unsafe { FindWindowExW(hwnd, null_mut(), w!("Windows.UI.Core.CoreWindow"), null()) };
     if core.is_null() {
         return None;
     }

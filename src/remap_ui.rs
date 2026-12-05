@@ -38,7 +38,8 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, GetClientRect, GetWindowRect, IDC_ARROW, IsWindowVisible, SW_HIDE, SW_SHOW,
+    self, GetClientRect, GetWindowRect, IDC_ARROW, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
 };
 
 const REMAP_CLASS: &str = "W10WheelRemapWindow";
@@ -587,12 +588,10 @@ impl RemapDialog {
         y += s(BTN_H) + m;
 
         // Where it is: only the size changes
-        let mut rc = RECT::default();
-        unsafe {
-            GetWindowRect(self.hwnd, &mut rc);
-        }
         let (w, h) = adjust_window_size(STYLE, EX_STYLE, self.dpi, m + content_w + m, y);
-        move_window(self.hwnd, rc.left, rc.top, w, h);
+        unsafe {
+            SetWindowPos(self.hwnd, null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         redraw_window_all(self.hwnd, false);
     }
 

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ptr::null_mut;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use w10wheel::autostart::{self, Found, Status};
 use w10wheel::cli::OpenDialog;
@@ -4068,17 +4068,14 @@ impl SettingsState {
                 lookups.looking_up.remove(&entry);
                 continue;
             }
-            let results = Arc::clone(&lookups.results);
+            let results = lookups.results_tx.clone();
             let looked_up = entry.clone();
             let started = std::thread::Builder::new()
                 .name("Describe item".into())
                 .spawn(move || {
                     let _com = ComApartment::init();
                     let text = std::panic::catch_unwind(|| describe_entry(&looked_up)).ok();
-                    results
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push((looked_up, text));
+                    let _ = results.send((looked_up, text));
                     unsafe {
                         PostMessageW(hwnd as Handle, EXCLUSION_DESCRIBED_MESSAGE, kind.index(), 0)
                     };
@@ -4097,8 +4094,7 @@ impl SettingsState {
     /// and its scroll kept)
     fn on_list_described(&mut self, kind: ListKind) {
         let page = &mut self.lists[kind.index()];
-        let results =
-            std::mem::take(&mut *page.lookups.results.lock().unwrap_or_else(|e| e.into_inner()));
+        let results: Vec<DescribedEntry> = page.lookups.results.try_iter().collect();
         let mut changed = false;
         let mut retexted = Vec::new();
         for (entry, text) in results {
@@ -4175,12 +4171,25 @@ type DescribedEntry = (String, Option<(String, bool)>);
 /// MAX_LIST_LOOKUPS at a time, the others waiting), as the .NET version: those being looked up
 /// or waiting (one is not looked up again meanwhile), those waiting, how many threads run, and
 /// their results (the text, None if it failed), taken on the UI thread
-#[derive(Default)]
 struct ListLookups {
     looking_up: HashSet<String>,
     waiting: VecDeque<String>,
     running: usize,
-    results: Arc<Mutex<Vec<DescribedEntry>>>,
+    results_tx: mpsc::Sender<DescribedEntry>,
+    results: mpsc::Receiver<DescribedEntry>,
+}
+
+impl Default for ListLookups {
+    fn default() -> Self {
+        let (results_tx, results) = mpsc::channel();
+        Self {
+            looking_up: HashSet::new(),
+            waiting: VecDeque::new(),
+            running: 0,
+            results_tx,
+            results,
+        }
+    }
 }
 
 const MAX_LIST_LOOKUPS: usize = 4;
