@@ -1,3 +1,7 @@
+/// The argument of the instance started again as administrator: it starts W10Wheel, unlike the
+/// other arguments starting with -- (autostart::is_command_arguments)
+pub const RESTART_ADMIN_ARG: &str = "--restartAdmin";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcCommand {
     SendExit,
@@ -69,7 +73,7 @@ where
         },
         "--sendReloadProp" => CliAction::Command(IpcCommand::SendReloadProp),
         "--sendInitState" => CliAction::Command(IpcCommand::SendInitState),
-        "--restartAdmin" => {
+        RESTART_ADMIN_ARG => {
             let rest = &args[1..];
             let (open, remaining) = match rest.first().map(String::as_str) {
                 Some("--openSettings") => (OpenDialog::Settings, &rest[1..]),
@@ -92,7 +96,7 @@ where
 }
 
 pub fn build_restart_admin_args(profile: Option<&str>, open: OpenDialog) -> String {
-    let mut args = String::from("--restartAdmin");
+    let mut args = String::from(RESTART_ADMIN_ARG);
     if let Some(arg) = open.arg() {
         args.push(' ');
         args.push_str(arg);

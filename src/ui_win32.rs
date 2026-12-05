@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows_sys::Win32::Graphics::Gdi::{
     self, BeginPaint, CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject,
-    DrawTextW, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, EndPaint, GetDC,
+    DrawTextW, DT_CALCRECT, DT_EDITCONTROL, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, EndPaint, GetDC,
     GetMonitorInfoW, InvalidateRect, LOGFONTW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
     PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
     ReleaseDC, SelectObject,
@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     self, AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EndMenu, EnumThreadWindows, GetClassNameW, GetCursorPos, GetMessageW, GetScrollPos,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOP, IDC_HAND,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOP, IDC_HAND, IDC_WAIT,
     IDCANCEL, IDOK, IsDialogMessageW, IsWindow, IsWindowVisible, KillTimer, LB_DELETESTRING,
     LB_GETANCHORINDEX, LB_GETTOPINDEX, LB_INSERTSTRING, LB_SETTOPINDEX, LoadCursorW, MSG,
     NONCLIENTMETRICSW, PostMessageW, PostThreadMessageW, RegisterClassExW, SB_HORZ, SendMessageW,
@@ -47,7 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::{GUID, PCWSTR};
 pub(crate) use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
 pub(crate) use windows_sys::Win32::System::SystemServices::{
-    SS_ICON, SS_LEFT, SS_NOTIFY, SS_REALSIZECONTROL,
+    SS_EDITCONTROL, SS_ICON, SS_LEFT, SS_NOPREFIX, SS_NOTIFY, SS_REALSIZECONTROL,
 };
 pub(crate) use windows_sys::Win32::UI::Controls::{
     BCM_SETSHIELD, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
@@ -371,6 +371,24 @@ pub(crate) fn set_hand_cursor_now() {
     }
 }
 
+/// The wait cursor while it is kept: for a call that keeps the UI thread busy (e.g. reading all the
+/// tasks of Task Scheduler, a second or so)
+pub(crate) struct WaitCursor(Handle);
+
+impl WaitCursor {
+    pub(crate) fn show() -> Self {
+        unsafe { Self(SetCursor(LoadCursorW(null_mut(), IDC_WAIT))) }
+    }
+}
+
+impl Drop for WaitCursor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetCursor(self.0);
+        }
+    }
+}
+
 pub(crate) fn set_foreground(hwnd: Handle) {
     if !hwnd.is_null() {
         unsafe { SetForegroundWindow(hwnd) };
@@ -441,6 +459,27 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
 
+    let work = work_area(owner);
+    let mut target_x = work.left + (work.right - work.left - w) / 2;
+    let mut target_y = work.top + (work.bottom - work.top - h) / 2;
+
+    if !owner.is_null() && is_window(owner) {
+        let mut orc = RECT::default();
+        if unsafe { GetWindowRect(owner, &mut orc) } != 0 {
+            target_x = orc.left + (orc.right - orc.left - w) / 2;
+            target_y = orc.top + (orc.bottom - orc.top - h) / 2;
+        }
+    }
+
+    let x = target_x.clamp(work.left, (work.right - w).max(work.left));
+    let y = target_y.clamp(work.top, (work.bottom - h).max(work.top));
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// The work area of the monitor of `owner` (else of the cursor), where a window is centered
+pub(crate) fn work_area(owner: Handle) -> RECT {
     let monitor = if !owner.is_null() && is_window(owner) {
         unsafe { MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) }
     } else {
@@ -464,23 +503,7 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     if !monitor.is_null() {
         unsafe { GetMonitorInfoW(monitor, &mut mi) };
     }
-    let work = mi.rcWork;
-    let mut target_x = work.left + (work.right - work.left - w) / 2;
-    let mut target_y = work.top + (work.bottom - work.top - h) / 2;
-
-    if !owner.is_null() && is_window(owner) {
-        let mut orc = RECT::default();
-        if unsafe { GetWindowRect(owner, &mut orc) } != 0 {
-            target_x = orc.left + (orc.right - orc.left - w) / 2;
-            target_y = orc.top + (orc.bottom - orc.top - h) / 2;
-        }
-    }
-
-    let x = target_x.clamp(work.left, (work.right - w).max(work.left));
-    let y = target_y.clamp(work.top, (work.bottom - h).max(work.top));
-    unsafe {
-        SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
+    mi.rcWork
 }
 
 thread_local! {
@@ -686,7 +709,9 @@ fn measure_text_rect(
         null_mut()
     };
     let (flags, right) = match max_width {
-        Some(w) => (DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX, w.max(1)),
+        // As a STATIC of SS_EDITCONTROL wraps it: a word wider than the width (e.g. a long path)
+        // is broken, not cut
+        Some(w) => (DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX, w.max(1)),
         None => (DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX, 0),
     };
     let mut rc = RECT {

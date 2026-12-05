@@ -26,7 +26,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
@@ -919,6 +919,26 @@ pub fn is_process_elevated() -> bool {
         )
     };
     ok != 0 && elevation.TokenIsElevated != 0
+}
+
+/// The SID of the user of this process (a PSID), given to f while it is read (from a buffer
+/// aligned for TOKEN_USER)
+pub(crate) fn with_user_sid<T>(f: impl FnOnce(*const c_void) -> T) -> Option<T> {
+    let token = KernelHandle::open_current_process_token()?;
+    let mut len = 0u32;
+    unsafe { GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut len) };
+    if (len as usize) < size_of::<TOKEN_USER>() {
+        return None;
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(size_of::<u64>())];
+    let ok = unsafe {
+        GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast::<c_void>(), len, &mut len)
+    };
+    if ok == 0 {
+        return None;
+    }
+    let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    (!user.User.Sid.is_null()).then(|| f(user.User.Sid.cast_const()))
 }
 
 pub enum AdminStartResult {
