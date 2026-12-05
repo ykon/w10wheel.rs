@@ -789,9 +789,9 @@ fn find_tasks() -> Result<Vec<Found>> {
 fn startup_folder(all_users: bool) -> Option<String> {
     let id = if all_users { &FOLDERID_CommonStartup } else { &FOLDERID_Startup };
     let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
-    let text = unsafe { path.to_string() }.ok();
+    let text = String::from_utf16_lossy(unsafe { path.as_wide() });
     unsafe { CoTaskMemFree(Some(path.0.cast_const().cast())) };
-    text
+    Some(text)
 }
 
 /// The target of a shortcut (none: None) and its arguments, on a thread with COM
@@ -806,6 +806,8 @@ pub fn shortcut_target(file: &Path) -> Option<(String, String)> {
     if target.is_empty() {
         return None;
     }
+    // Not the target, if nothing is written
+    buf[0] = 0;
     let args = match unsafe { link.GetArguments(&mut buf) } {
         Ok(()) => from_wide_z(&buf),
         Err(_) => String::new(),

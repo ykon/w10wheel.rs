@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use crate::ui_win32::{begin_paint, dpi_for_window, end_paint};
 use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, POINT, RECT};
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{self, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     self, BS_SOLID, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, CreatePen,
@@ -16,7 +16,6 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::Controls::{
     self, CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDIS_GRAYED, CDIS_HOT, CDIS_SELECTED,
     COMBOBOXINFO, DRAWITEMSTRUCT, DrawThemeParentBackground, GetComboBoxInfo, NMCUSTOMDRAW,
@@ -223,20 +222,13 @@ pub(crate) fn allow_dark_mode_for_window(hwnd: Handle, dark: bool) {
 }
 
 pub(crate) fn is_windows_dark() -> bool {
-    let mut data: u32 = 1;
-    let mut size: u32 = size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&raw mut data).cast::<c_void>(),
-            &mut size,
-        )
-    };
-    status == ERROR_SUCCESS && data == 0
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    read_user_u32(key, "AppsUseLightTheme") == Some(0)
+}
+
+/// A DWORD of HKEY_CURRENT_USER, None if it cannot be read
+fn read_user_u32(key: &str, name: &str) -> Option<u32> {
+    windows_registry::CURRENT_USER.open(key).and_then(|key| key.get_u32(name)).ok()
 }
 
 pub(crate) fn apply_window_dark_mode(hwnd: Handle, dark: bool) {
@@ -760,21 +752,9 @@ fn round_rect(hdc: Handle, rc: &RECT, radius: i32, fill: u32, border: u32) {
 
 /// The accent color of Windows (as `SystemVisualSettings.AccentColor` of the .NET version)
 pub(crate) fn system_accent_color() -> u32 {
-    let mut data: u32 = 0;
-    let mut size: u32 = size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\DWM"),
-            w!("AccentColor"),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&raw mut data).cast::<c_void>(),
-            &mut size,
-        )
-    };
     // ABGR: the low 24 bits are a COLORREF
-    if status == ERROR_SUCCESS { data & 0x00FF_FFFF } else { DEFAULT_ACCENT }
+    read_user_u32(r"Software\Microsoft\Windows\DWM", "AccentColor")
+        .map_or(DEFAULT_ACCENT, |color| color & 0x00FF_FFFF)
 }
 
 fn is_dark_color(color: u32) -> bool {

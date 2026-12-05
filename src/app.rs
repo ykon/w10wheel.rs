@@ -50,13 +50,13 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, AppendMenuW, CheckMenuItem, CreatePopupMenu, DEVICE_NOTIFY_WINDOW_HANDLE, DestroyMenu,
-    HMENU, IDC_ARROW, IDI_APPLICATION, LoadIconW, MF_BYCOMMAND, MF_CHECKED, MF_SEPARATOR,
+    self, AppendMenuW, ChangeWindowMessageFilterEx, CheckMenuItem, CreatePopupMenu, DEVICE_NOTIFY_WINDOW_HANDLE, DestroyMenu,
+    HMENU, IDC_ARROW, IDI_APPLICATION, LoadIconW, MF_BYCOMMAND, MF_CHECKED, MSGFLT_ALLOW, MF_SEPARATOR,
     MF_STRING, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetMenuDefaultItem,
     TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TrackPopupMenu,
     WM_NULL, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
 };
-use windows_sys::w;
+use windows_sys::core::w;
 
 // Retries an exit received while a nested message loop ran (see shutdown_host)
 const EXIT_RETRY_TIMER: usize = 3;
@@ -304,6 +304,9 @@ fn run(options: LaunchOptions) -> ExitCode {
         drop(instance_lock);
         return ExitCode::FAILURE;
     }
+    // Run as admin, the change of the colors sent by a program not elevated too (e.g. a tool that
+    // switches dark and light)
+    unsafe { ChangeWindowMessageFilterEx(tray_host, WM_SETTINGCHANGE, MSGFLT_ALLOW, null_mut()) };
 
     shared.borrow_mut().tray_host = tray_host;
 
@@ -416,9 +419,10 @@ fn is_immersive_color_set(lparam: isize) -> bool {
         return false;
     }
     let name = lparam as *const u16;
-    // Up to the first unit that differs: never past the end of a shorter name
-    let expected = "ImmersiveColorSet".encode_utf16().chain([0]);
-    expected.enumerate().all(|(i, unit)| unsafe { *name.add(i) } == unit)
+    // Without case. Up to the first unit that differs: never past the end of a shorter name
+    let lower = |unit: u16| u8::try_from(unit).map_or(unit, |b| u16::from(b.to_ascii_lowercase()));
+    let expected = "immersivecolorset".encode_utf16().chain([0]);
+    expected.enumerate().all(|(i, unit)| lower(unsafe { *name.add(i) }) == unit)
 }
 
 unsafe extern "system" fn tray_wnd_proc(

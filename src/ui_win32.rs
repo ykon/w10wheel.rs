@@ -1061,15 +1061,18 @@ pub(crate) fn pick_excluded_programs(
             | FOS_NODEREFERENCELINKS
             | FOS_FORCEFILESYSTEM;
         dialog.SetOptions(options).ok()?;
-        // Canceled: None
+        // Canceled: None; nor taken when exiting (chosen as the exit closed it)
         dialog.Show(Some(HWND(owner))).ok()?;
+        if modals_ending() {
+            return None;
+        }
         let items = dialog.GetResults().ok()?;
         (0..items.GetCount().ok()?)
             .filter_map(|i| {
                 let name = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-                let path = name.to_string().ok();
+                let path = String::from_utf16_lossy(name.as_wide());
                 CoTaskMemFree(Some(name.0.cast_const().cast()));
-                path.map(PathBuf::from)
+                Some(PathBuf::from(path))
             })
             .collect::<Vec<_>>()
     };
