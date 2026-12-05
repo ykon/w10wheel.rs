@@ -1,7 +1,6 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn main() {
     let assets = [
@@ -26,14 +25,6 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let assets_dir = manifest_dir.join("assets");
-    let res_path = out_dir.join("W10Wheel.res");
-
-    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default().as_str() {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        "x86" => "x86",
-        other => panic!("unsupported Windows target arch for rc.exe: {other}"),
-    };
 
     // The version of Cargo.toml, the one source of the version: the version information of the
     // exe, its manifest, and About (env!("CARGO_PKG_VERSION"))
@@ -55,6 +46,8 @@ fn main() {
     let rc_path = out_dir.join("W10Wheel.rc");
     let rc = read_template(&assets_dir.join("W10Wheel.rc"))
         .replace("@APP_ICON@", &rc_path_literal(&assets_dir.join("AppIcon.ico")))
+        .replace("@TRAY_RUN_ICON@", &rc_path_literal(&assets_dir.join("TrayIcon-Run.ico")))
+        .replace("@TRAY_STOP_ICON@", &rc_path_literal(&assets_dir.join("TrayIcon-Stop.ico")))
         .replace("@MANIFEST@", &rc_path_literal(&manifest_path))
         .replace("@VERSION_COMMAS@", &version_commas)
         .replace("@VERSION4@", &version4)
@@ -67,18 +60,9 @@ fn main() {
     }
     fs::write(&rc_path, rc_bytes).expect("failed to write the resource script");
 
-    let rc_exe = find_rc_exe(arch).expect("could not locate Windows SDK rc.exe");
-    let status = Command::new(&rc_exe)
-        .current_dir(&out_dir)
-        .arg("/nologo")
-        .arg("/fo")
-        .arg(&res_path)
-        .arg(&rc_path)
-        .status()
-        .expect("failed to launch rc.exe");
-    assert!(status.success(), "rc.exe failed with status {status}");
-
-    println!("cargo:rustc-link-arg-bin=W10Wheel={}", res_path.display());
+    embed_resource::compile_for(&rc_path, ["W10Wheel"], embed_resource::NONE)
+        .manifest_required()
+        .expect("failed to compile the resources with rc.exe");
 }
 
 /// major.minor.patch of a Cargo version, then 0: the four numbers of a Windows version (a
@@ -101,71 +85,4 @@ fn read_template(path: &Path) -> String {
 /// A path as a string of an .rc file (its backslashes escaped)
 fn rc_path_literal(path: &Path) -> String {
     path.display().to_string().replace('\\', "\\\\")
-}
-
-fn find_rc_exe(arch: &str) -> Option<PathBuf> {
-    if let Ok(status) = Command::new("rc.exe").arg("/?").output()
-        && status.status.success()
-    {
-        return Some(PathBuf::from("rc.exe"));
-    }
-
-    let mut kit_roots = Vec::new();
-    if let Some(sdk) = env::var_os("WindowsSdkDir") {
-        let bin = PathBuf::from(sdk).join("bin");
-        kit_roots.push(bin);
-    }
-    if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
-        kit_roots.push(
-            PathBuf::from(pf86)
-                .join("Windows Kits")
-                .join("10")
-                .join("bin"),
-        );
-    }
-    if let Some(pf) = env::var_os("ProgramFiles") {
-        kit_roots.push(
-            PathBuf::from(pf)
-                .join("Windows Kits")
-                .join("10")
-                .join("bin"),
-        );
-    }
-
-    for bin_root in kit_roots {
-        if let Some(found) = scan_windows_kit_bin(&bin_root, arch) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn scan_windows_kit_bin(bin_root: &Path, arch: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(bin_root).ok()?;
-    let mut versioned: Vec<(Vec<u32>, PathBuf)> = Vec::new();
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let candidate = path.join(arch).join("rc.exe");
-        if !candidate.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let parts: Option<Vec<u32>> = name_str.split('.').map(|p| p.parse::<u32>().ok()).collect();
-        if let Some(ver) = parts {
-            versioned.push((ver, candidate));
-        }
-    }
-
-    versioned.sort_by(|a, b| b.0.cmp(&a.0));
-    if let Some((_, best)) = versioned.into_iter().next() {
-        return Some(best);
-    }
-
-    let unversioned = bin_root.join(arch).join("rc.exe");
-    unversioned.is_file().then_some(unversioned)
 }
