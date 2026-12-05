@@ -148,7 +148,10 @@ pub fn error_message(e: &Error) -> String {
     if let Some(info) = e.downcast_ref::<w::EXCEPINFO>()
         && let Some(description) = info.bstrDescription().filter(|d| !d.trim().is_empty())
     {
-        return format!("{} (0x{:08X})", description.trim(), info.scode as u32);
+        return match info.scode as u32 {
+            0 => description.trim().to_owned(),
+            code => format!("{} (0x{code:08X})", description.trim()),
+        };
     }
     match hresult_of(e) {
         Some(code) => format!("{} (0x{code:08X})", system_message(code)),
@@ -944,14 +947,14 @@ fn find_run_values() -> Vec<Found> {
         let Ok(names) = key.RegEnumValue() else {
             continue;
         };
-        for (name, kind) in names.flatten() {
-            if kind != co::REG::SZ && kind != co::REG::EXPAND_SZ {
+        for (name, _) in names.flatten() {
+            // Only a text (REG_SZ, or REG_EXPAND_SZ expanded by Windows), checked as it is read:
+            // winsafe would parse a value changed in the meantime by its new type (a REG_MULTI_SZ
+            // not ended by nulls is read past its end)
+            let Ok(w::RegistryValue::Sz(command)) =
+                key.RegGetValue(None, Some(&name), co::RRF::RT_REG_SZ)
+            else {
                 continue;
-            }
-            let command = match key.RegQueryValueEx(Some(&name)) {
-                Ok(w::RegistryValue::Sz(c)) => c,
-                Ok(w::RegistryValue::ExpandSz(c)) => expand(&c),
-                _ => continue,
             };
             // Only those that name W10Wheel: the program of the others is not searched (an
             // unquoted path is looked up part by part, maybe on a network share that does not
