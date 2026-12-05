@@ -19,19 +19,28 @@ use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
 use crate::wm_app::COMMAND_WAKE_MESSAGE;
 use crate::{EngineConfig, SCROLL_ACTIVITY_MESSAGE, ScrollAxis};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_CLASS_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER,
-    GetLastError, POINT, PROPERTYKEY, WAIT_OBJECT_0,
+    GetLastError, LocalFree, POINT, RPC_E_CHANGED_MODE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    CheckTokenMembership, GetTokenInformation, LookupAccountNameW, LookupAccountSidW,
+    SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows_sys::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
+use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::LANG_JAPANESE;
 use windows_sys::Win32::System::Threading::{
@@ -39,7 +48,7 @@ use windows_sys::Win32::System::Threading::{
     NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW, SetPriorityClass, WaitForSingleObject,
 };
-use windows_sys::Win32::System::Variant::VT_LPWSTR;
+use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
     RegisterRawInputDevices, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE,
@@ -51,7 +60,6 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
-use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GetAncestor,
@@ -65,7 +73,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
     WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, XBUTTON1, XBUTTON2,
 };
-use windows_sys::core::GUID;
 
 pub(crate) type Handle = *mut c_void;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -912,6 +919,144 @@ pub(crate) fn with_user_sid<T>(f: impl FnOnce(*const c_void) -> T) -> Option<T> 
     (!user.User.Sid.is_null()).then(|| f(user.User.Sid.cast_const()))
 }
 
+/// A text that Windows wrote, ended by a null
+unsafe fn read_wide(text: *const u16) -> String {
+    let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) })
+}
+
+/// A SID (a PSID) as a text, e.g. "S-1-5-21-..."
+pub(crate) fn sid_text(sid: *const c_void) -> Option<String> {
+    let mut text = null_mut();
+    if unsafe { ConvertSidToStringSidW(sid.cast_mut(), &mut text) } == 0 {
+        return None;
+    }
+    let s = unsafe { read_wide(text) };
+    unsafe { LocalFree(text.cast()) };
+    Some(s)
+}
+
+/// The account of a SID and its domain (or computer)
+pub(crate) fn account_of_sid(sid: *const c_void) -> Option<(String, String)> {
+    let mut name = [0u16; 512];
+    let mut domain = [0u16; 512];
+    let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+    let mut kind = 0;
+    let ok = unsafe {
+        LookupAccountSidW(
+            null(),
+            sid.cast_mut(),
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    (ok != 0).then(|| {
+        (
+            String::from_utf16_lossy(&name[..name_len as usize]),
+            String::from_utf16_lossy(&domain[..domain_len as usize]),
+        )
+    })
+}
+
+/// The name of the user of this thread
+pub(crate) fn user_name() -> Option<String> {
+    let mut buf = [0u16; 257];
+    let mut len = buf.len() as u32;
+    (unsafe { GetUserNameW(buf.as_mut_ptr(), &mut len) } != 0)
+        .then(|| String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]))
+}
+
+/// The SID of a user or a group (a name, with its domain or not, or a SID as a text: "S-1-..."),
+/// given to f while it is read. None if it cannot be resolved.
+pub(crate) fn with_sid_of<T>(id: &str, f: impl FnOnce(*const c_void) -> Option<T>) -> Option<T> {
+    let wide = to_wide_null(id.as_ref());
+    if id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("S-1-")) {
+        let mut sid = null_mut();
+        if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } == 0 {
+            return None;
+        }
+        let result = f(sid);
+        unsafe { LocalFree(sid) };
+        return result;
+    }
+    // Aligned as a SID is
+    let mut sid = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+    let mut domain = [0u16; 512];
+    let (mut sid_len, mut domain_len) = (size_of_val(&sid) as u32, domain.len() as u32);
+    let mut kind = 0;
+    let ok = unsafe {
+        LookupAccountNameW(
+            null(),
+            wide.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    if ok == 0 { None } else { f(sid.as_ptr().cast()) }
+}
+
+/// Whether the token of this thread (or process) has a SID: e.g. the user is in a group
+pub(crate) fn token_has_sid(sid: *const c_void) -> Option<bool> {
+    let mut member = 0;
+    (unsafe { CheckTokenMembership(null_mut(), sid.cast_mut(), &mut member) } != 0)
+        .then_some(member != 0)
+}
+
+/// The environment variables of a text replaced by their values (e.g. %ProgramFiles%)
+pub(crate) fn expand_environment(text: &str) -> Option<String> {
+    let source = to_wide_null(text.as_ref());
+    let mut buf = vec![0u16; 1024];
+    loop {
+        let len =
+            unsafe { ExpandEnvironmentStringsW(source.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+                as usize;
+        if len == 0 {
+            return None;
+        }
+        // With the null: too small, len is the size needed
+        if len <= buf.len() {
+            return Some(String::from_utf16_lossy(&buf[..len - 1]));
+        }
+        buf.resize(len, 0);
+    }
+}
+
+/// COM on this thread (an STA, as the UI thread) while it is kept: for the shell and Task
+/// Scheduler. On a thread already in another apartment (an MTA: RPC_E_CHANGED_MODE), COM is used as
+/// it is and not uninitialized.
+pub struct ComApartment {
+    uninit: bool,
+}
+
+impl ComApartment {
+    pub fn init() -> Option<Self> {
+        let hr = unsafe {
+            CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32)
+        };
+        if hr >= 0 {
+            Some(Self { uninit: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Some(Self { uninit: false })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 pub enum AdminStartResult {
     Started,
     Canceled,
@@ -1027,66 +1172,32 @@ fn is_app_frame(hwnd: Handle) -> bool {
             .eq(CLASS.encode_utf16())
 }
 
-/// The table of IPropertyStore up to GetValue (after the 3 of IUnknown, GetCount and GetAt)
-#[repr(C)]
-struct PropertyStoreVtbl {
-    query_interface: usize,
-    add_ref: usize,
-    release: unsafe extern "system" fn(this: *mut c_void) -> u32,
-    get_count: usize,
-    get_at: usize,
-    get_value: unsafe extern "system" fn(
-        this: *mut c_void,
-        key: *const PROPERTYKEY,
-        value: *mut PROPVARIANT,
-    ) -> i32,
-}
-
-const IID_IPROPERTY_STORE: GUID = GUID::from_u128(0x886D_8EEB_8CF2_4446_8D02_CDBA_1DBD_CF99);
-
-/// PKEY_AppUserModel_ID
-const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0x9F4C_2855_9F79_4B39_A8D0_E1D4_2DE1_D5F3),
-    pid: 5,
-};
-
 /// The AUMID set on a window (PKEY_AppUserModel_ID of SHGetPropertyStoreForWindow):
 /// ApplicationFrameHost sets the one of its app on a frame. Any success is one: GetValue gives it
 /// with S_FALSE on a thread without COM (the hook thread), as the Java version found. The store
 /// released and the value cleared however GetValue ends.
 fn window_property_app_id(hwnd: Handle, buf: &mut AppIdBuf) -> usize {
-    let mut store: *mut c_void = null_mut();
-    if unsafe { SHGetPropertyStoreForWindow(hwnd, &IID_IPROPERTY_STORE, &mut store) } < 0
-        || store.is_null()
-    {
+    let Ok(store) = (unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(HWND(hwnd)) }) else {
         return 0;
-    }
-    let vtbl = unsafe { &**(store as *const *const PropertyStoreVtbl) };
-    let mut value = PROPVARIANT::default();
-    let hr = unsafe { (vtbl.get_value)(store, &PKEY_APP_USER_MODEL_ID, &mut value) };
-    let mut len = 0usize;
+    };
+    let Ok(value) = (unsafe { store.GetValue(&PKEY_AppUserModel_ID) }) else {
+        return 0;
+    };
     let fields = unsafe { &value.Anonymous.Anonymous };
     // The value read only as the type GetValue wrote: none (VT_EMPTY) if the property is not set
-    let text = if hr >= 0 && fields.vt == VT_LPWSTR {
-        unsafe { fields.Anonymous.pwszVal }.cast_const()
-    } else {
-        null()
-    };
+    if fields.vt != VT_LPWSTR {
+        return 0;
+    }
+    let text = unsafe { fields.Anonymous.pwszVal };
+    let mut len = 0usize;
     if !text.is_null() {
-        while len < buf.len() && unsafe { *text.add(len) } != 0 {
-            buf[len] = unsafe { *text.add(len) };
+        while len < buf.len() && unsafe { *text.0.add(len) } != 0 {
+            buf[len] = unsafe { *text.0.add(len) };
             len += 1;
         }
-        // Longer than an AUMID can be: none (it would match no app)
-        if len == buf.len() {
-            len = 0;
-        }
     }
-    unsafe {
-        PropVariantClear(&mut value);
-        (vtbl.release)(store);
-    }
-    len
+    // Longer than an AUMID can be: none (it would match no app)
+    if len == buf.len() { 0 } else { len }
 }
 
 /// The AUMID of the app in a frame (is_app_frame): set on the frame, else of the process of its
