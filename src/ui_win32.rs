@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     self, AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EndMenu, EnumThreadWindows, GetClassNameW, GetCursorPos, GetMessageW, GetScrollPos,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOP, IDC_HAND,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOP, IDC_HAND, IDC_WAIT,
     IDCANCEL, IDOK, IsDialogMessageW, IsWindow, IsWindowVisible, KillTimer, LB_DELETESTRING,
     LB_GETANCHORINDEX, LB_GETTOPINDEX, LB_INSERTSTRING, LB_SETTOPINDEX, LoadCursorW, MSG,
     NONCLIENTMETRICSW, PostMessageW, PostThreadMessageW, RegisterClassExW, SB_HORZ, SendMessageW,
@@ -367,6 +367,24 @@ pub(crate) fn set_hand_cursor_now() {
         let hand = LoadCursorW(null_mut(), IDC_HAND);
         if !hand.is_null() {
             let _ = SetCursor(hand);
+        }
+    }
+}
+
+/// The wait cursor while it is kept: for a call that keeps the UI thread busy (e.g. reading all the
+/// tasks of Task Scheduler, a second or so)
+pub(crate) struct WaitCursor(Handle);
+
+impl WaitCursor {
+    pub(crate) fn show() -> Self {
+        unsafe { Self(SetCursor(LoadCursorW(null_mut(), IDC_WAIT))) }
+    }
+}
+
+impl Drop for WaitCursor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetCursor(self.0);
         }
     }
 }

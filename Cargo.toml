@@ -11,6 +11,7 @@ name = "W10Wheel"
 path = "src/main.rs"
 
 [dependencies]
+time = { version = "0.3.55", default-features = false, features = ["std", "parsing", "local-offset"] }
 windows-sys = { version = "0.101.0", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
@@ -41,4 +42,4 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
-winsafe = { version = "0.0.29", features = ["gui", "shell"] }
+winsafe = { version = "0.0.29", features = ["advapi", "gui", "shell"] }

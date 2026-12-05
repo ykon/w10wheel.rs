@@ -4,6 +4,7 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use w10wheel::autostart::{self, Found, Status};
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::{
     AccelPreset, NotchSoundKind, ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod,
@@ -21,7 +22,9 @@ use w10wheel::{
 };
 
 use crate::apps::describe_entry;
-use crate::dialogs::{ask_profile_name, confirm_warning, show_error_dialog, show_warning_dialog};
+use crate::dialogs::{
+    ask_choice, ask_profile_name, confirm_warning, show_error_dialog, show_warning_dialog,
+};
 use crate::icons::{IconHandle, StockIcon, cached_stock_icon, create_app_icon, system_icon_size};
 use crate::theme::{
     ControlTheme, ThemePalette, apply_control_theme, apply_updown_theme,
@@ -40,7 +43,7 @@ use crate::ui_win32::{
     LB_RESETCONTENT, LB_SETANCHORINDEX, LB_SETCARETINDEX, LB_SETCURSEL,
     LB_SETHORIZONTALEXTENT, LB_SETITEMHEIGHT, LB_SETSEL, LBN_SELCHANGE, LBS_EXTENDEDSEL,
     LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_OWNERDRAWFIXED, SS_LEFT, SS_NOTIFY,
-    TooltipManager, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
+    TooltipManager, WaitCursor, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
     UDS_SETBUDDYINT, UiFontKind, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
     WS_GROUP, WS_HSCROLL, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
@@ -159,6 +162,8 @@ const ID_LANG_COMBO: u16 = 200;
 const ID_PRIORITY_COMBO: u16 = 201;
 const ID_ADMIN_RESTART_BTN: u16 = 202;
 const ID_ADMIN_CHECK: u16 = 203;
+const ID_AUTOSTART_REGISTER: u16 = 204;
+const ID_AUTOSTART_UNREGISTER: u16 = 205;
 
 // Page 1: Trigger
 const ID_MOUSE_CHK: u16 = 210;
@@ -477,6 +482,21 @@ struct SettingsState {
     admin_note_lbl: Handle,
     admin_restart_btn: Handle,
     admin_check: Handle,
+    autostart_lbl: Handle,
+    autostart_register_btn: Handle,
+    autostart_unregister_btn: Handle,
+    autostart_note_lbl: Handle,
+    /// The auto start (autostart) as shown in the General page: read when the dialog is shown or
+    /// activated and after a change, not at each refresh (Task Scheduler is asked, some
+    /// milliseconds). None when W10Wheel is not running as administrator: nothing can be changed
+    /// then, and the task may not be readable (access denied). An error: its message.
+    autostart_status: Option<Result<Status, String>>,
+    /// The state as the dialog last showed it (refresh_with): compared to what is read, not to what
+    /// was read last, which may not have been shown
+    autostart_shown: Option<Result<Status, ()>>,
+    /// Registering or unregistering: the state is not read again on an activation meanwhile (back
+    /// from a confirmation), the action reads it at its end
+    autostart_busy: bool,
 
     // Page 1
     mouse_chk: Handle,
@@ -648,6 +668,13 @@ impl SettingsWindow {
             admin_note_lbl: null_mut(),
             admin_restart_btn: null_mut(),
             admin_check: null_mut(),
+            autostart_lbl: null_mut(),
+            autostart_register_btn: null_mut(),
+            autostart_unregister_btn: null_mut(),
+            autostart_note_lbl: null_mut(),
+            autostart_status: None,
+            autostart_shown: None,
+            autostart_busy: false,
             mouse_chk: null_mut(),
             mouse_combo: null_mut(),
             send_middle_chk: null_mut(),
@@ -709,6 +736,8 @@ impl SettingsWindow {
     }
 
     pub fn show(&mut self) {
+        // Maybe changed outside W10Wheel since it was shown (e.g. in Task Scheduler)
+        self.state.read_autostart_status();
         self.state.refresh_all();
         if !self.is_visible() {
             center_window(self.hwnd, null_mut());
@@ -934,6 +963,12 @@ unsafe extern "system" fn settings_wnd_proc(
         // hidden (Esc, Close)
         WM_ACTIVATE if (wparam & 0xFFFF) == WA_INACTIVE => {
             state.hide_disabled_tip();
+        }
+        // The task of the auto start read again (some milliseconds): it may have been changed in
+        // Task Scheduler while the dialog was open (e.g. disabled). Refreshed only if it does not
+        // show it.
+        WM_ACTIVATE => {
+            state.sync_autostart_status();
         }
         WM_SHOWWINDOW if wparam == 0 => {
             state.hide_disabled_tip();
@@ -1593,6 +1628,20 @@ impl SettingsState {
             "Asked when W10Wheel is not running as administrator",
             "adminCheck",
         );
+
+        // The auto start: registered and unregistered as administrator only (the task runs with
+        // the highest privileges). The buttons in the column of the values (layout_value_columns).
+        let auto_y = next_y + 40;
+        let auto_tip = Some((
+            "A task of Task Scheduler: W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control",
+            None,
+        ));
+        self.autostart_lbl = self.add_label(0, "Auto start", 192, auto_y + 4, 82, 20, 0, auto_tip);
+        self.autostart_register_btn =
+            self.add_button(0, "Register", 282, auto_y, 96, 28, ID_AUTOSTART_REGISTER, auto_tip);
+        self.autostart_unregister_btn =
+            self.add_button(0, "Unregister", 384, auto_y, 96, 28, ID_AUTOSTART_UNREGISTER, auto_tip);
+        self.autostart_note_lbl = self.add_note(0, None, NoteKind::Plain, 192, auto_y + 38, 400, 22);
 
         // Page 1: Trigger
         self.mouse_chk = self.add_checkbox(
@@ -2287,6 +2336,7 @@ impl SettingsState {
         self.disabled_labels.clear();
         let keep_pending = !read_lists;
         let mut lists_read = Vec::new();
+        let autostart_kind;
         {
             let shared = self.shared.borrow();
             let cfg = shared.store.config();
@@ -2341,6 +2391,27 @@ impl SettingsState {
                 enable_window(self.admin_restart_btn, !shared.restarting_admin);
             }
             set_check(self.admin_check, cfg.admin_check);
+            // The state is told by the buttons (Register grayed once registered, Unregister while
+            // not)
+            let can_change = is_process_elevated() && !shared.restarting_admin;
+            enable_window(
+                self.autostart_register_btn,
+                can_change && !matches!(self.autostart_status, Some(Ok(Status::Registered))),
+            );
+            enable_window(
+                self.autostart_unregister_btn,
+                can_change
+                    && matches!(
+                        self.autostart_status,
+                        Some(Ok(Status::Registered
+                            | Status::OtherW10Wheel(_)
+                            | Status::Disabled
+                            | Status::Changed))
+                    ),
+            );
+            let (kind, text) = self.autostart_note();
+            autostart_kind = kind;
+            set_window_text(self.autostart_note_lbl, tr(lang, text));
 
             // Page 1: Trigger
             let is_none_trigger = cfg.first_trigger.is_none();
@@ -2570,6 +2641,8 @@ impl SettingsState {
             NoteKind::Plain
         };
         self.set_note_kind(self.custom_status_lbl, custom_kind);
+        self.set_note_kind(self.autostart_note_lbl, autostart_kind);
+        self.autostart_shown = autostart_key(&self.autostart_status);
         for (kind, entries) in lists_read {
             self.show_list(kind, entries);
         }
@@ -2874,6 +2947,7 @@ impl SettingsState {
         };
         widen(0, logical(self.lang_lbl));
         widen(0, logical(self.priority_lbl));
+        widen(0, logical(self.autostart_lbl));
         widen(1, logical(self.mouse_chk) + CHECK_EXTRA);
         widen(1, logical(self.kb_chk) + CHECK_EXTRA);
         widen(4, logical(self.notch_sound_chk) + CHECK_EXTRA);
@@ -2893,10 +2967,21 @@ impl SettingsState {
                 move_window(chk, x, r.top, scale(cols[page] - VALUE_GAP / 2, dpi) - x, r.bottom - r.top);
             }
         }
-        for lbl in [self.lang_lbl, self.priority_lbl] {
+        for lbl in [self.lang_lbl, self.priority_lbl, self.autostart_lbl] {
             if let Some(r) = client_rect_of(self.hwnd, lbl) {
                 let x = scale(VALUE_LEFT, dpi);
                 move_window(lbl, x, r.top, scale(cols[0] - VALUE_GAP / 2, dpi) - x, r.bottom - r.top);
+            }
+        }
+        // The buttons of the auto start side by side, as wide as their texts
+        let nf = self.normal_font.as_ref().map_or(null_mut(), |f| f.raw());
+        let mut x = scale(cols[0], dpi);
+        for btn in [self.autostart_register_btn, self.autostart_unregister_btn] {
+            if let Some(r) = client_rect_of(self.hwnd, btn) {
+                let w = (measure_text_width(self.hwnd, nf, &get_window_text(btn)) + scale(28, dpi))
+                    .max(scale(80, dpi));
+                move_window(btn, x, r.top, w, r.bottom - r.top);
+                x += w + scale(6, dpi);
             }
         }
 
@@ -3005,6 +3090,8 @@ impl SettingsState {
                 );
             }
             ID_ADMIN_RESTART_BTN if code == BN_CLICKED => self.on_restart_as_admin(),
+            ID_AUTOSTART_REGISTER if code == BN_CLICKED => self.on_register_autostart(),
+            ID_AUTOSTART_UNREGISTER if code == BN_CLICKED => self.on_unregister_autostart(),
             ID_ADMIN_CHECK if code == BN_CLICKED => {
                 let v = get_check(self.admin_check);
                 self.mutate_config(|cfg| cfg.admin_check = v, false);
@@ -3485,6 +3572,244 @@ impl SettingsState {
         }
     }
 
+    /// The state of the auto start read (not when W10Wheel is not running as administrator)
+    fn read_autostart_status(&mut self) {
+        self.autostart_status = is_process_elevated()
+            .then(|| autostart::get_status(&exe_path()).map_err(|e| autostart::error_message(&e)));
+    }
+
+    /// Read again, and the dialog refreshed only if it does not show it
+    fn sync_autostart_status(&mut self) {
+        if self.autostart_busy {
+            return;
+        }
+        self.read_autostart_status();
+        if autostart_key(&self.autostart_status) != self.autostart_shown {
+            self.refresh_values();
+        }
+    }
+
+    /// The note under the buttons, only when needed: why the buttons are grayed (not
+    /// administrator: the state is not read), else a warning
+    fn autostart_note(&self) -> (NoteKind, &'static str) {
+        if !is_process_elevated() {
+            return (NoteKind::Info, "Available when W10Wheel is running as administrator");
+        }
+        match &self.autostart_status {
+            Some(Ok(Status::OtherW10Wheel(_))) => (NoteKind::Warning, "Registered for another W10Wheel.exe"),
+            Some(Ok(Status::Disabled)) => {
+                (NoteKind::Warning, "Disabled in Task Scheduler (Register enables it)")
+            }
+            Some(Ok(Status::Changed)) => {
+                (NoteKind::Warning, "Changed in Task Scheduler (Register repairs it)")
+            }
+            Some(Err(_)) => (NoteKind::Warning, "The task could not be read"),
+            _ => (NoteKind::Plain, " "),
+        }
+    }
+
+    fn ui_lang_dark(&self) -> (UiLanguage, bool) {
+        let s = self.shared.borrow();
+        (s.store.config().ui_language, s.dark)
+    }
+
+    /// Registered for this program (a task of Task Scheduler) after a confirmation. The state is
+    /// read again first: the confirmation says what it does as it is now (e.g. a replacement, after
+    /// a read that failed). If it cannot be read, neither what Register would do nor the other
+    /// auto starts can be told: the error is shown before anything is deleted or confirmed. If it
+    /// is registered here now (e.g. by another W10Wheel meanwhile), there is nothing to do. Else
+    /// the other auto starts of W10Wheel are searched (a second or so): if any, they are deleted
+    /// before (delete_existing_autostarts).
+    fn on_register_autostart(&mut self) {
+        self.commit_all_numbers();
+        self.autostart_busy = true;
+        let others = {
+            let _wait = WaitCursor::show();
+            self.read_autostart_status();
+            match &self.autostart_status {
+                Some(Ok(Status::Registered) | Err(_)) | None => Vec::new(),
+                Some(Ok(_)) => autostart::find_others(),
+            }
+        };
+        self.refresh_values();
+        let (lang, dark) = self.ui_lang_dark();
+        match self.autostart_status.clone() {
+            Some(Err(e)) => show_error_dialog(
+                self.hwnd,
+                lang,
+                dark,
+                "W10Wheel",
+                tr(lang, "The auto start could not be registered"),
+                &e,
+            ),
+            Some(Ok(Status::Registered)) | None => {}
+            Some(Ok(status)) => self.confirm_register_autostart(&status, &others),
+        }
+        self.autostart_busy = false;
+    }
+
+    /// The confirmation of on_register_autostart, once the other auto starts are found (others)
+    fn confirm_register_autostart(&mut self, status: &Status, others: &[Found]) {
+        let (lang, dark) = self.ui_lang_dark();
+        let exe = exe_path();
+        // Registered for another W10Wheel.exe (e.g. the .NET version, or a copy in another
+        // folder): the task is the same, replaced by the registration. Said as a replacement, with
+        // what it runs now before this program (not among the existing ones to be deleted: nothing
+        // is left to start W10Wheel twice). A task changed to run another program is Changed:
+        // repaired, as a registration.
+        let replaced = match status {
+            Status::OtherW10Wheel(program) => Some(program.as_str()),
+            _ => None,
+        };
+        let (intro, current) = match replaced {
+            Some(program) => (
+                format!(
+                    "{}\n",
+                    tr(lang, "The auto start registered for another W10Wheel.exe is replaced with this program.")
+                ),
+                format!("{}: {program}\n", tr(lang, "Registered now")),
+            ),
+            None => (String::new(), String::new()),
+        };
+        let text = format!(
+            "{intro}{}\n\n{current}{}: {exe}\n{}: {}\n\n{}",
+            tr(lang, "W10Wheel starts as administrator when this user signs in (a task of Task Scheduler)."),
+            tr(lang, "Program"),
+            tr(lang, "User"),
+            autostart::short_user_name(),
+            tr(
+                lang,
+                "It starts without the confirmation of User Account Control: a folder that only administrators can change, such as Program Files, is recommended."
+            ),
+        );
+        let (heading, action) = if replaced.is_some() {
+            ("Replace the auto start?", "Replace")
+        } else {
+            ("Register the auto start?", "Register")
+        };
+        if !others.is_empty() && !self.delete_existing_autostarts(others) {
+            return;
+        }
+        let buttons = [tr(lang, action), tr(lang, "Cancel")];
+        let choice = ask_choice(
+            self.hwnd,
+            lang,
+            dark,
+            "W10Wheel",
+            tr(lang, heading),
+            &text,
+            StockIcon::Shield,
+            &buttons,
+            1,
+        );
+        if choice != Some(0) {
+            return;
+        }
+        if let Err(e) = autostart::register(&exe) {
+            show_error_dialog(
+                self.hwnd,
+                lang,
+                dark,
+                "W10Wheel",
+                tr(lang, "The auto start could not be registered"),
+                &autostart::error_message(&e),
+            );
+        }
+        self.read_autostart_status();
+        self.refresh_values();
+    }
+
+    /// The other auto starts of W10Wheel found, before the confirmation of the registration (a
+    /// dialog of its own: a warning, apart from what is registered), deleted as soon as Delete is
+    /// pressed (the user has confirmed it). True if they are all deleted. Not registered without
+    /// deleting them: W10Wheel would be started twice at sign-in (the second one only fails, as a
+    /// double launch). If some cannot be deleted, it is told and nothing is registered (Register
+    /// again lists those left).
+    fn delete_existing_autostarts(&mut self, others: &[Found]) -> bool {
+        let (lang, dark) = self.ui_lang_dark();
+        let kind = |found: &Found| match (found, found.is_for_all_users()) {
+            (Found::ScheduledTask { .. }, true) => "Task Scheduler (all users)",
+            (Found::ScheduledTask { .. }, false) => "Task Scheduler",
+            (Found::Shortcut { .. }, true) => "Startup folder (all users)",
+            (Found::Shortcut { .. }, false) => "Startup folder",
+            (Found::RunValue { .. }, true) => "Registry (Run, all users)",
+            (Found::RunValue { .. }, false) => "Registry (Run)",
+        };
+        let lines: Vec<String> = others
+            .iter()
+            .map(|f| format!("{}: {}\n    {}", tr(lang, kind(f)), f.location(), f.command()))
+            .collect();
+        let detail = format!(
+            "{}\n\n{}",
+            tr(lang, "W10Wheel cannot run twice: the existing ones are deleted."),
+            lines.join("\n")
+        );
+        if !confirm_warning(
+            self.hwnd,
+            lang,
+            dark,
+            "W10Wheel",
+            tr(lang, "Existing auto starts were found"),
+            &detail,
+            tr(lang, "Delete"),
+        ) {
+            return false;
+        }
+        let failed: Vec<String> = others
+            .iter()
+            .filter_map(|f| {
+                autostart::delete(f)
+                    .err()
+                    .map(|e| format!("{}: {}", f.location(), autostart::error_message(&e)))
+            })
+            .collect();
+        if !failed.is_empty() {
+            show_error_dialog(
+                self.hwnd,
+                lang,
+                dark,
+                "W10Wheel",
+                tr(lang, "Some auto starts could not be deleted"),
+                &failed.join("\n"),
+            );
+        }
+        failed.is_empty()
+    }
+
+    /// The task of W10Wheel deleted after a confirmation (the other auto starts are left as they
+    /// are)
+    fn on_unregister_autostart(&mut self) {
+        self.commit_all_numbers();
+        let (lang, dark) = self.ui_lang_dark();
+        self.autostart_busy = true;
+        if confirm_warning(
+            self.hwnd,
+            lang,
+            dark,
+            "W10Wheel",
+            tr(lang, "Unregister the auto start?"),
+            tr(
+                lang,
+                "The task of W10Wheel is deleted from Task Scheduler: W10Wheel is no longer started at sign-in."
+            ),
+            tr(lang, "Unregister"),
+        ) {
+            if let Err(e) = autostart::unregister() {
+                show_error_dialog(
+                    self.hwnd,
+                    lang,
+                    dark,
+                    "W10Wheel",
+                    tr(lang, "The auto start could not be unregistered"),
+                    &autostart::error_message(&e),
+                );
+            }
+            self.read_autostart_status();
+            self.refresh_values();
+        }
+        self.autostart_busy = false;
+    }
+
     /// A page of a list of programs (LIST_PAGES): a heading (what the list is for), the list in a
     /// box drawn by paint_background (as the numbers) with Add from Window, Browse and Remove,
     /// its tip on the heading and the list
@@ -3859,6 +4184,16 @@ struct ListLookups {
 }
 
 const MAX_LIST_LOOKUPS: usize = 4;
+
+/// This program, as the auto start runs it
+fn exe_path() -> String {
+    std::env::current_exe().map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned())
+}
+
+/// The state of the auto start compared: an error as any error
+fn autostart_key(status: &Option<Result<Status, String>>) -> Option<Result<Status, ()>> {
+    status.as_ref().map(|r| r.clone().map_err(|_| ()))
+}
 
 fn set_check(hwnd: Handle, checked: bool) {
     send_msg(

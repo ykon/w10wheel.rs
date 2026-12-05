@@ -1,6 +1,7 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("This crate targets 64-bit x86 Windows.");
 
+pub mod autostart;
 pub mod cli;
 pub mod config;
 mod hscroll;
