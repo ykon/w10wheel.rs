@@ -1,7 +1,8 @@
 use std::cell::RefCell;
+use std::io;
 use std::mem::size_of;
 use std::process::ExitCode;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +20,6 @@ use w10wheel::{
     InstanceLock, SCROLL_ACTIVITY_MESSAGE, ScrollAxis, allow_taskbar_created_message,
     is_process_elevated, restart_as_admin, set_process_priority, system_ui_language,
 };
-use winsafe::{self as w, co, msg};
 
 use crate::cursor::{RESTORE_TIMER, ScrollCursor};
 use crate::dialogs::{ask_restart_as_admin, show_about, show_error_dialog};
@@ -32,11 +32,11 @@ use crate::settings_ui::{
 use crate::theme::{flush_menu_themes, init_uxtheme_dark_mode, is_windows_dark};
 use crate::ui_win32::{
     Handle, WS_OVERLAPPED, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCDESTROY, WM_TIMER,
-    ModalGuard, create_window, def_window_proc, destroy_window, dpi_for_window, end_modals,
+    ModalGuard, create_window, cursor_pos, def_window_proc, destroy_window, dpi_for_window, end_modals,
     init_ui_process, is_modal_active, is_window, kill_timer, modals_ending, register_window_class,
-    run_main_message_loop, set_timer, set_user_data, user_data,
+    run_main_message_loop, set_foreground, set_timer, set_user_data, to_wide, user_data,
 };
-use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::System::Power::{
     HPOWERNOTIFY, RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
 };
@@ -45,13 +45,18 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows_sys::Win32::UI::Shell::{
-    NOTIFYICON_VERSION_4, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
+    NIM_SETVERSION, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, DEVICE_NOTIFY_WINDOW_HANDLE, IDC_ARROW, IDI_APPLICATION, LoadIconW, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE,
-    WM_WTSSESSION_CHANGE,
+    self, AppendMenuW, CheckMenuItem, CreatePopupMenu, DEVICE_NOTIFY_WINDOW_HANDLE, DestroyMenu,
+    HMENU, IDC_ARROW, IDI_APPLICATION, LoadIconW, MF_BYCOMMAND, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetMenuDefaultItem,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TrackPopupMenu,
+    WM_NULL, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
 };
+use windows_sys::w;
 
 // Retries an exit received while a nested message loop ran (see shutdown_host)
 const EXIT_RETRY_TIMER: usize = 3;
@@ -280,7 +285,7 @@ fn run(options: LaunchOptions) -> ExitCode {
         .map_or(null_mut(), |icon| icon.raw());
     let _ = register_window_class(TRAY_CLASS, tray_wnd_proc, IDC_ARROW, raw_class_icon);
 
-    let taskbar_created_msg = w::RegisterWindowMessage("TaskbarCreated").unwrap_or(0);
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let tray_host = create_window(
         0,
         TRAY_CLASS,
@@ -447,8 +452,7 @@ unsafe extern "system" fn tray_wnd_proc(
             } else {
                 ScrollAxis::from_wparam(wparam)
             };
-            let hw = unsafe { w::HWND::from_ptr(hwnd) };
-            state.cursor.set_axis(&hw, axis);
+            state.cursor.set_axis(hwnd, axis);
             return 0;
         }
         WM_TIMER => {
@@ -460,8 +464,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 return 0;
             }
             if wparam == RESTORE_TIMER {
-                let hw = unsafe { w::HWND::from_ptr(hwnd) };
-                state.cursor.retry_restore(&hw);
+                state.cursor.retry_restore(hwnd);
                 return 0;
             }
             if wparam == REINSTALL_HOOKS_TIMER {
@@ -560,7 +563,7 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_DESTROY => {
             cleanup_tray_resources(hwnd, state);
-            w::PostQuitMessage(0);
+            unsafe { PostQuitMessage(0) };
             return 0;
         }
         WM_NCDESTROY => {
@@ -596,20 +599,20 @@ fn handle_tray_callback(hwnd: Handle, state: &mut TrayHostState, lparam: isize) 
                 (s.store.config().ui_language, s.dark)
             };
             match tray_menu(hwnd, lang, state.paused) {
-                Ok(Some(OPEN_SETTINGS)) => {
+                Some(OPEN_SETTINGS) => {
                     if let Some(ref mut settings) = state.settings {
                         settings.show();
                     }
                 }
-                Ok(Some(OPEN_REMAP_SETTINGS)) => {
+                Some(OPEN_REMAP_SETTINGS) => {
                     if let Some(ref mut remap) = state.remap {
                         remap.show();
                     }
                 }
-                Ok(Some(TOGGLE_PAUSE)) => {
+                Some(TOGGLE_PAUSE) => {
                     set_paused(hwnd, state, !state.paused);
                 }
-                Ok(Some(ABOUT)) => {
+                Some(ABOUT) => {
                     let owner = state
                         .settings
                         .as_ref()
@@ -617,12 +620,11 @@ fn handle_tray_callback(hwnd: Handle, state: &mut TrayHostState, lparam: isize) 
                         .map_or(null_mut(), |s| s.hwnd());
                     show_about(owner, lang, dark);
                 }
-                Ok(Some(EXIT)) => {
+                Some(EXIT) => {
                     shutdown_host(hwnd, state);
                 }
                 _ => {
-                    let hw = unsafe { w::HWND::from_ptr(hwnd) };
-                    let _ = w::Shell_NotifyIcon(co::NIM::SETFOCUS, &tray_data(&hw));
+                    let _ = notify_icon(NIM_SETFOCUS, &tray_data(hwnd));
                 }
             }
         }
@@ -655,8 +657,7 @@ fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
 /// --sendInitState: ends a scroll and resets the triggers' records
 fn init_state(hwnd: Handle, state: &mut TrayHostState) {
     let _ = state.control.init_state();
-    let hw = unsafe { w::HWND::from_ptr(hwnd) };
-    state.cursor.set_axis(&hw, None);
+    state.cursor.set_axis(hwnd, None);
 }
 
 /// The session was locked or unlocked, or the system suspended or resumed: the hooks see nothing
@@ -667,8 +668,7 @@ fn init_state(hwnd: Handle, state: &mut TrayHostState) {
 /// goes on).
 fn on_input_lost(hwnd: Handle, state: &mut TrayHostState) {
     let _ = state.control.input_lost();
-    let hw = unsafe { w::HWND::from_ptr(hwnd) };
-    state.cursor.set_axis(&hw, None);
+    state.cursor.set_axis(hwnd, None);
 }
 
 /// A resume is notified once or twice: PBT_APMRESUMEAUTOMATIC first, always, and
@@ -759,8 +759,7 @@ fn handle_mouse_hook_failed(hwnd: Handle, state: &mut TrayHostState, wparam: usi
 fn set_paused(hwnd: Handle, state: &mut TrayHostState, paused: bool) {
     let _ = state.control.set_paused(paused);
     state.paused = paused;
-    let hw = unsafe { w::HWND::from_ptr(hwnd) };
-    state.cursor.set_axis(&hw, None);
+    state.cursor.set_axis(hwnd, None);
     let _ = sync_tray(hwnd, state);
     if let Some(ref mut settings) = state.settings {
         settings.refresh_values();
@@ -829,9 +828,8 @@ fn cleanup_tray_resources(hwnd: Handle, state: &mut TrayHostState) {
     kill_timer(hwnd, REINSTALL_HOOKS_TIMER);
     unregister_resume_notifications(hwnd, state);
     let _ = state.control.watch_scroll(0);
-    let hw = unsafe { w::HWND::from_ptr(hwnd) };
     let _ = state.cursor.restore();
-    delete_tray_icon(&hw);
+    delete_tray_icon(hwnd);
     state.tray_icon = None;
 }
 
@@ -869,15 +867,25 @@ fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
     destroy_window(hwnd);
 }
 
-fn tray_data(hwnd: &w::HWND) -> w::NOTIFYICONDATA {
-    let mut data = w::NOTIFYICONDATA::default();
-    data.hWnd = unsafe { hwnd.raw_copy() };
-    data.uID = ICON_ID;
-    data
+fn tray_data(hwnd: Handle) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: ICON_ID,
+        ..Default::default()
+    }
 }
 
-fn delete_tray_icon(hwnd: &w::HWND) {
-    let _ = w::Shell_NotifyIcon(co::NIM::DELETE, &tray_data(hwnd));
+fn notify_icon(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> io::Result<()> {
+    if unsafe { Shell_NotifyIconW(message, data) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn delete_tray_icon(hwnd: Handle) {
+    let _ = notify_icon(NIM_DELETE, &tray_data(hwnd));
 }
 
 /// A setting changed (in the settings dialog, or by --sendReloadProp): the tray, and the remap
@@ -889,7 +897,7 @@ fn on_settings_changed(hwnd: Handle, state: &mut TrayHostState) {
     }
 }
 
-fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> w::AnyResult<()> {
+fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> io::Result<()> {
     let (lang, profile) = {
         let s = state.shared.borrow();
         (s.store.config().ui_language, s.store.selected_profile().to_owned())
@@ -901,29 +909,26 @@ fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> w::AnyResult<()> {
     let next_icon = create_tray_icon(size, state.paused);
     let fallback_raw = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
 
-    let hw = unsafe { w::HWND::from_ptr(hwnd) };
-    let mut data = tray_data(&hw);
-    data.uFlags = co::NIF::MESSAGE | co::NIF::ICON | co::NIF::TIP | co::NIF::SHOWTIP;
-    data.uCallbackMessage = unsafe { co::WM::from_raw(TRAY_CALLBACK_MESSAGE) };
-    data.uVersion = NOTIFYICON_VERSION_4;
-    data.hIcon = unsafe {
-        w::HICON::from_ptr(
-            next_icon
-                .as_ref()
-                .map_or(fallback_raw, |icon| icon.raw()),
-        )
-    };
-    data.set_szTip(&tip);
+    let mut data = tray_data(hwnd);
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    data.uCallbackMessage = TRAY_CALLBACK_MESSAGE;
+    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    data.hIcon = next_icon.as_ref().map_or(fallback_raw, |icon| icon.raw());
+    // Cut to the room, with its null
+    let room = data.szTip.len() - 1;
+    for (unit, text) in data.szTip.iter_mut().zip(tip.encode_utf16().take(room)) {
+        *unit = text;
+    }
 
     let prev_icon = state.tray_icon.take();
     state.tray_icon = next_icon;
 
-    if w::Shell_NotifyIcon(co::NIM::MODIFY, &data).is_err() {
-        w::Shell_NotifyIcon(co::NIM::ADD, &data)?;
-        if let Err(error) = w::Shell_NotifyIcon(co::NIM::SETVERSION, &data) {
-            delete_tray_icon(&hw);
+    if notify_icon(NIM_MODIFY, &data).is_err() {
+        notify_icon(NIM_ADD, &data)?;
+        if let Err(error) = notify_icon(NIM_SETVERSION, &data) {
+            delete_tray_icon(hwnd);
             drop(prev_icon);
-            return Err(error.into());
+            return Err(error);
         }
     }
 
@@ -931,72 +936,89 @@ fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> w::AnyResult<()> {
     Ok(())
 }
 
-fn tray_anchor(hwnd: &w::HWND) -> w::SysResult<w::POINT> {
+fn tray_anchor(hwnd: Handle) -> POINT {
     let identifier = NOTIFYICONIDENTIFIER {
         cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
-        hWnd: hwnd.ptr(),
+        hWnd: hwnd,
         uID: ICON_ID,
         ..Default::default()
     };
     let mut bounds = RECT::default();
     if unsafe { Shell_NotifyIconGetRect(&identifier, &mut bounds) } == 0 {
-        Ok(w::POINT::with(bounds.right, bounds.top))
+        POINT {
+            x: bounds.right,
+            y: bounds.top,
+        }
     } else {
-        w::GetCursorPos()
+        cursor_pos()
     }
 }
 
-fn tray_menu(hwnd: Handle, lang: UiLanguage, paused: bool) -> w::AnyResult<Option<u16>> {
-    let hw = unsafe { w::HWND::from_ptr(hwnd) };
-    let menu = unsafe { w::guard::DestroyMenuGuard::new(w::HMENU::CreatePopupMenu()?) };
-    menu.append_item(&[
-        w::MenuItem::Entry {
-            cmd_id: OPEN_SETTINGS,
-            text: tr(lang, "Settings..."),
-        },
-        w::MenuItem::Entry {
-            cmd_id: OPEN_REMAP_SETTINGS,
-            text: tr(lang, "Remap Settings..."),
-        },
-        w::MenuItem::Entry {
-            cmd_id: TOGGLE_PAUSE,
-            text: tr(lang, "Pause"),
-        },
-        w::MenuItem::Separator,
-        w::MenuItem::Entry {
-            cmd_id: ABOUT,
-            text: tr(lang, "About"),
-        },
-        w::MenuItem::Entry {
-            cmd_id: EXIT,
-            text: tr(lang, "Exit"),
-        },
-    ])?;
+struct PopupMenu(HMENU);
 
-    let _ = menu.SetMenuDefaultItem(w::IdPos::Id(OPEN_SETTINGS));
-    if paused {
-        let _ = menu.CheckMenuItem(w::IdPos::Id(TOGGLE_PAUSE), true);
+impl Drop for PopupMenu {
+    fn drop(&mut self) {
+        unsafe { DestroyMenu(self.0) };
+    }
+}
+
+/// The command chosen, None if none (or the menu could not be shown)
+fn tray_menu(hwnd: Handle, lang: UiLanguage, paused: bool) -> Option<u16> {
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return None;
+    }
+    let menu = PopupMenu(menu);
+    let items = [
+        Some((OPEN_SETTINGS, "Settings...")),
+        Some((OPEN_REMAP_SETTINGS, "Remap Settings...")),
+        Some((TOGGLE_PAUSE, "Pause")),
+        None,
+        Some((ABOUT, "About")),
+        Some((EXIT, "Exit")),
+    ];
+    for item in items {
+        let appended = match item {
+            Some((id, text)) => {
+                let text = to_wide(tr(lang, text));
+                unsafe { AppendMenuW(menu.0, MF_STRING, id as usize, text.as_ptr()) }
+            }
+            None => unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) },
+        };
+        if appended == 0 {
+            return None;
+        }
     }
 
-    let anchor = tray_anchor(&hw)?;
+    unsafe { SetMenuDefaultItem(menu.0, OPEN_SETTINGS as u32, 0) };
+    if paused {
+        unsafe { CheckMenuItem(menu.0, TOGGLE_PAUSE as u32, MF_BYCOMMAND | MF_CHECKED) };
+    }
+
+    let anchor = tray_anchor(hwnd);
     // The menu runs its own message loop (see is_modal_active): an exit meanwhile closes it, and
     // nothing chosen is done then
     let _guard = ModalGuard::enter();
     if modals_ending() {
-        return Ok(None);
+        return None;
     }
-    hw.SetForegroundWindow();
-    w::SetLastError(co::ERROR::SUCCESS);
-    let choice = menu.TrackPopupMenu(
-        co::TPM::RIGHTALIGN | co::TPM::BOTTOMALIGN | co::TPM::RETURNCMD | co::TPM::NONOTIFY,
-        anchor,
-        &hw,
-    );
-    unsafe { hw.PostMessage(msg::WmNull {})? };
-    if modals_ending() {
-        return Ok(None);
+    set_foreground(hwnd);
+    let choice = unsafe {
+        TrackPopupMenu(
+            menu.0,
+            TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            anchor.x,
+            anchor.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
+    if modals_ending() || choice == 0 {
+        return None;
     }
-    Ok(choice?.map(|command| command as u16))
+    Some(choice as u16)
 }
 
 #[cfg(test)]

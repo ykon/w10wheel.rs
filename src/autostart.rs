@@ -949,8 +949,7 @@ pub(crate) fn shell_error_message(code: u32) -> String {
 fn recycle(file: &str) -> Result<()> {
     let full = std::path::absolute(file)
         .map_or_else(|_| file.to_owned(), |p| p.to_string_lossy().into_owned());
-    // Ended by two nulls, made here: winsafe's WString::from_str_vec counts the characters, not
-    // the UTF-16 units, and drops the last null of a path with a surrogate pair (e.g. an emoji)
+    // A list of paths: ended by two nulls
     let from: Vec<u16> = full.encode_utf16().chain([0, 0]).collect();
     let mut op = SHFILEOPSTRUCTW {
         hwnd: std::ptr::null_mut(),
