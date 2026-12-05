@@ -24,10 +24,10 @@ use windows::Win32::System::TaskScheduler::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonStartup, FOLDERID_Startup, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-    ShellLink,
+    FOLDERID_CommonStartup, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Startup,
+    IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
 };
-use windows::core::{BSTR, HRESULT, Interface};
+use windows::core::{BSTR, GUID, HRESULT, Interface};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type};
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
@@ -182,6 +182,10 @@ fn task_name() -> Result<String> {
 fn eq_ignore_case(a: &str, b: &str) -> bool {
     let a: Vec<u16> = a.encode_utf16().collect();
     let b: Vec<u16> = b.encode_utf16().collect();
+    eq_ignore_case_wide(&a, &b)
+}
+
+fn eq_ignore_case_wide(a: &[u16], b: &[u16]) -> bool {
     let (Ok(a_len), Ok(b_len)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
         return false;
     };
@@ -793,7 +797,30 @@ fn find_tasks() -> Result<Vec<Found>> {
 }
 
 fn startup_folder(all_users: bool) -> Option<String> {
-    let id = if all_users { &FOLDERID_CommonStartup } else { &FOLDERID_Startup };
+    known_folder(if all_users { &FOLDERID_CommonStartup } else { &FOLDERID_Startup })
+}
+
+/// Whether this program (exe) is in Program Files (or in that of the 32-bit programs), where only
+/// the administrators can change it as Windows sets it: the note that recommends such a folder is
+/// not needed then. Told by its path only, not by the permissions (the note is only a
+/// recommendation).
+pub fn is_in_program_files(exe: &str) -> bool {
+    let Ok(path) = std::path::absolute(exe) else {
+        return false;
+    };
+    let path: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
+        .into_iter()
+        .filter_map(known_folder)
+        .any(|folder| {
+            let prefix: Vec<u16> = format!(r"{}\", folder.trim_end_matches('\\'))
+                .encode_utf16()
+                .collect();
+            path.len() > prefix.len() && eq_ignore_case_wide(&path[..prefix.len()], &prefix)
+        })
+}
+
+fn known_folder(id: &GUID) -> Option<String> {
     let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
     let text = String::from_utf16_lossy(unsafe { path.as_wide() });
     unsafe { CoTaskMemFree(Some(path.0.cast_const().cast())) };
@@ -1648,5 +1675,24 @@ mod tests {
             assert!(!error_message(&e).is_empty());
         }
         find_others();
+    }
+
+    // By the path only (the program need not exist): in Program Files or in that of the 32-bit
+    // programs, also in a folder of theirs, whatever the case; not in a folder whose name only
+    // starts the same, nor out of it with ".."
+    #[test]
+    fn a_program_in_program_files_is_told() {
+        let program_files = known_folder(&FOLDERID_ProgramFiles).unwrap();
+        let x86 = known_folder(&FOLDERID_ProgramFilesX86).unwrap();
+        assert!(is_in_program_files(&format!(r"{program_files}\W10Wheel\W10Wheel.exe")));
+        assert!(is_in_program_files(&format!(r"{program_files}\W10Wheel.exe")));
+        assert!(is_in_program_files(&format!(r"{x86}\W10Wheel\W10Wheel.exe")));
+        assert!(is_in_program_files(
+            &format!(r"{program_files}\W10Wheel\W10Wheel.exe").to_uppercase()
+        ));
+        assert!(!is_in_program_files(&format!(r"{program_files}X\W10Wheel\W10Wheel.exe")));
+        assert!(!is_in_program_files(&format!(r"{program_files}\..\Tools\W10Wheel.exe")));
+        assert!(!is_in_program_files(EXE));
+        assert!(!is_in_program_files(&std::env::temp_dir().join("W10Wheel.exe").to_string_lossy()));
     }
 }
