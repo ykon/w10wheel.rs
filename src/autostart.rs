@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{OffsetDateTime, PrimitiveDateTime};
+use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use winsafe::{self as w, co, prelude::*};
 
@@ -219,9 +220,15 @@ fn task_name() -> Result<String> {
     Ok(format!("{PROGRAM_NAME}-{}", user_sid()?))
 }
 
-/// Compared as Windows compares paths and names, in any case (not only ASCII)
+/// Compared as Windows compares paths and names, in any case (CompareStringOrdinal: as NTFS, not as
+/// Unicode lowercase, e.g. the Kelvin sign is not K)
 fn eq_ignore_case(a: &str, b: &str) -> bool {
-    a == b || a.to_lowercase() == b.to_lowercase()
+    let a: Vec<u16> = a.encode_utf16().collect();
+    let b: Vec<u16> = b.encode_utf16().collect();
+    let (Ok(a_len), Ok(b_len)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+        return false;
+    };
+    unsafe { CompareStringOrdinal(a.as_ptr(), a_len, b.as_ptr(), b_len, 1) == CSTR_EQUAL }
 }
 
 fn trim_quotes(s: &str) -> &str {
@@ -926,8 +933,12 @@ fn find_run_values() -> Vec<Found> {
                 Ok(w::RegistryValue::ExpandSz(c)) => expand(&c),
                 _ => continue,
             };
-            if command_parts(&command)
-                .is_some_and(|(p, a)| is_w10wheel_program(&p) && !is_command_arguments(&a))
+            // Only those that name W10Wheel: the program of the others is not searched (an
+            // unquoted path is looked up part by part, maybe on a network share that does not
+            // answer, keeping the dialog busy)
+            if command.to_ascii_lowercase().contains("w10wheel")
+                && command_parts(&command)
+                    .is_some_and(|(p, a)| is_w10wheel_program(&p) && !is_command_arguments(&a))
             {
                 found.push(Found::RunValue {
                     all_users,
@@ -1206,6 +1217,24 @@ mod tests {
         assert!(is_same_program(
             r"%LOCALAPPDATA%\W10Wheel\W10Wheel.exe",
             &local
+        ));
+    }
+
+    // As Windows compares the names of files (two folders on NTFS), not as Unicode lowercase
+    #[test]
+    fn names_are_compared_as_windows_compares_them() {
+        assert!(eq_ignore_case(
+            r"C:\Tools\W10Wheel.exe",
+            r"c:\tools\w10wheel.EXE"
+        ));
+        assert!(eq_ignore_case("\u{e9}t\u{e9}", "\u{c9}T\u{c9}"));
+        // The Kelvin sign
+        assert!("\u{212a}elvin".to_lowercase() == "kelvin");
+        assert!(!eq_ignore_case("\u{212a}elvin", "Kelvin"));
+        assert!(!eq_ignore_case("W10Wheel.exe", "W10Wheel.ex"));
+        assert!(!is_same_program(
+            "C:\\\u{212a}elvin\\W10Wheel.exe",
+            r"C:\Kelvin\W10Wheel.exe"
         ));
     }
 

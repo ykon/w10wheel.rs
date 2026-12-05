@@ -459,6 +459,27 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
 
+    let work = work_area(owner);
+    let mut target_x = work.left + (work.right - work.left - w) / 2;
+    let mut target_y = work.top + (work.bottom - work.top - h) / 2;
+
+    if !owner.is_null() && is_window(owner) {
+        let mut orc = RECT::default();
+        if unsafe { GetWindowRect(owner, &mut orc) } != 0 {
+            target_x = orc.left + (orc.right - orc.left - w) / 2;
+            target_y = orc.top + (orc.bottom - orc.top - h) / 2;
+        }
+    }
+
+    let x = target_x.clamp(work.left, (work.right - w).max(work.left));
+    let y = target_y.clamp(work.top, (work.bottom - h).max(work.top));
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// The work area of the monitor of `owner` (else of the cursor), where a window is centered
+pub(crate) fn work_area(owner: Handle) -> RECT {
     let monitor = if !owner.is_null() && is_window(owner) {
         unsafe { MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) }
     } else {
@@ -482,23 +503,7 @@ pub(crate) fn center_window(hwnd: Handle, owner: Handle) {
     if !monitor.is_null() {
         unsafe { GetMonitorInfoW(monitor, &mut mi) };
     }
-    let work = mi.rcWork;
-    let mut target_x = work.left + (work.right - work.left - w) / 2;
-    let mut target_y = work.top + (work.bottom - work.top - h) / 2;
-
-    if !owner.is_null() && is_window(owner) {
-        let mut orc = RECT::default();
-        if unsafe { GetWindowRect(owner, &mut orc) } != 0 {
-            target_x = orc.left + (orc.right - orc.left - w) / 2;
-            target_y = orc.top + (orc.bottom - orc.top - h) / 2;
-        }
-    }
-
-    let x = target_x.clamp(work.left, (work.right - w).max(work.left));
-    let y = target_y.clamp(work.top, (work.bottom - h).max(work.top));
-    unsafe {
-        SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
+    mi.rcWork
 }
 
 thread_local! {

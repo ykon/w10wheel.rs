@@ -25,7 +25,7 @@ use crate::ui_win32::{
     run_modal_loop, scale, send_msg, set_button_shield, set_focus, set_font, set_foreground,
     set_hand_cursor_now, set_user_data, set_window_icon, set_window_text, user_data,
 };
-use crate::ui_win32::{measure_text_height, measure_text_width, move_window};
+use crate::ui_win32::{measure_text_height, measure_text_width, move_window, work_area};
 use windows_sys::Win32::Graphics::Gdi::SetTextColor;
 use windows_sys::Win32::UI::WindowsAndMessaging::IDC_ARROW;
 
@@ -844,11 +844,13 @@ pub(crate) fn ask_choice(
         .clamp(scale(260, dpi), scale(380, dpi))
         .max(min_btn_col);
     let head_h = measure_text_height(hwnd, bf, heading, col_w).max(scale(18, dpi));
+    // As high as the screen allows: a list (e.g. of the auto starts to be deleted) shown whole
+    let work = work_area(owner);
+    let max_detail_h = (work.bottom - work.top - scale(160, dpi)).max(scale(240, dpi));
     let detail_h = if detail.is_empty() {
         0
     } else {
-        measure_text_height(hwnd, nf, detail, col_w)
-            .clamp(scale(18, dpi), scale(240, dpi))
+        measure_text_height(hwnd, nf, detail, col_w).clamp(scale(18, dpi), max_detail_h)
     };
 
     let mut next_y = margin + head_h;
