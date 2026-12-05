@@ -1029,9 +1029,10 @@ pub(crate) fn expand_environment(text: &str) -> Option<String> {
 
 /// COM on this thread (an STA, as the UI thread) while it is kept: for the shell and Task
 /// Scheduler. On a thread already in another apartment (an MTA: RPC_E_CHANGED_MODE), COM is used as
-/// it is and not uninitialized.
+/// it is and not uninitialized. Not Send: uninitialized on the thread that initialized it.
 pub struct ComApartment {
     uninit: bool,
+    _thread: std::marker::PhantomData<*const ()>,
 }
 
 impl ComApartment {
@@ -1040,9 +1041,9 @@ impl ComApartment {
             CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32)
         };
         if hr >= 0 {
-            Some(Self { uninit: true })
+            Some(Self { uninit: true, _thread: std::marker::PhantomData })
         } else if hr == RPC_E_CHANGED_MODE {
-            Some(Self { uninit: false })
+            Some(Self { uninit: false, _thread: std::marker::PhantomData })
         } else {
             None
         }
