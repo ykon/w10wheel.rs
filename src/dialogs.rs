@@ -15,7 +15,7 @@ use crate::theme::{
 };
 use crate::ui_win32::{
     BM_GETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BST_CHECKED,
-    CW_USEDEFAULT, EN_CHANGE, ES_AUTOHSCROLL, Handle, SS_ICON, SS_LEFT, SS_NOTIFY,
+    CW_USEDEFAULT, EN_CHANGE, ES_AUTOHSCROLL, Handle, SS_EDITCONTROL, SS_ICON, SS_LEFT, SS_NOPREFIX, SS_NOTIFY,
     SS_REALSIZECONTROL, STM_SETICON, TooltipManager, UiFontKind, WS_BORDER, WS_CAPTION, WS_CHILD,
     WS_CLIPCHILDREN, WS_DISABLED, WS_EX_CONTROLPARENT, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
     WS_VISIBLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
@@ -361,7 +361,8 @@ fn add_label_px(
         0,
         "STATIC",
         text,
-        WS_CHILD | WS_VISIBLE | SS_LEFT | extra_style,
+        // The text as is ("&" of a path or a name is not a mnemonic), wrapped as measured
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_EDITCONTROL | extra_style,
         x,
         y,
         w,

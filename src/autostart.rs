@@ -15,6 +15,10 @@ use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::SearchPathW;
+use windows_sys::Win32::UI::Shell::{
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+    SHFileOperationW,
+};
 use winsafe::{self as w, co, prelude::*};
 
 use crate::cli::RESTART_ADMIN_ARG;
@@ -37,9 +41,18 @@ const TASK_ACTION_EXEC: i32 = 0;
 const TASK_TRIGGER_LOGON: i32 = 9;
 const TASK_RUNLEVEL_HIGHEST: i32 = 1;
 
-/// COM on this thread while it is kept (an STA, as the UI thread; nothing if it already has COM)
+/// COM on this thread while it is kept (an STA, as the UI thread). On a thread already in another
+/// apartment (an MTA: RPC_E_CHANGED_MODE), COM is used as it is and not uninitialized: winsafe's
+/// guard would call CoUninitialize for it too.
 fn com() -> Option<w::guard::CoUninitializeGuard> {
-    w::CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE).ok()
+    match w::CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE) {
+        Ok(guard) if guard.hr() == co::HRESULT::RPC_E_CHANGED_MODE => {
+            std::mem::forget(guard);
+            None
+        }
+        Ok(guard) => Some(guard),
+        Err(_) => None,
+    }
 }
 
 fn unexpected(name: &str) -> Error {
@@ -105,13 +118,15 @@ fn items(collection: &w::IDispatch) -> Result<Vec<w::IDispatch>> {
         .collect()
 }
 
-/// The code of an error of COM: of the call, or of the exception the object raised
+/// The code of an error of COM: of the call, or of the exception the object raised (if it gives
+/// one: else its text is told)
 fn hresult_of(e: &Error) -> Option<u32> {
     if let Some(hr) = e.downcast_ref::<co::HRESULT>() {
         Some(hr.raw())
     } else {
         e.downcast_ref::<w::EXCEPINFO>()
             .map(|info| info.scode as u32)
+            .filter(|&code| code != 0)
     }
 }
 
@@ -166,14 +181,16 @@ struct Account {
 }
 
 fn read_account() -> Option<Account> {
-    let token = w::HACCESSTOKEN::GetCurrentProcessToken();
-    let w::TokenInfo::User(user) = token
-        .GetTokenInformation(co::TOKEN_INFORMATION_CLASS::User)
-        .ok()?
-    else {
-        return None;
-    };
-    let sid = user.User.Sid()?;
+    // The SID of the token read here, not by winsafe's GetTokenInformation: it frees its buffer as
+    // another type (another alignment) than it allocated it
+    crate::win32::with_user_sid(|psid| {
+        // A SID as Windows lays it out (winsafe's SID is that layout)
+        account_of(unsafe { &*psid.cast::<w::SID>() })
+    })
+    .flatten()
+}
+
+fn account_of(sid: &w::SID) -> Option<Account> {
     let sid_text = w::ConvertSidToStringSid(sid).ok()?;
     let (account, domain) = match w::LookupAccountSid(None, sid) {
         Ok((account, domain, _)) => (account, domain),
@@ -927,7 +944,10 @@ fn find_run_values() -> Vec<Found> {
         let Ok(names) = key.RegEnumValue() else {
             continue;
         };
-        for (name, _) in names.flatten() {
+        for (name, kind) in names.flatten() {
+            if kind != co::REG::SZ && kind != co::REG::EXPAND_SZ {
+                continue;
+            }
             let command = match key.RegQueryValueEx(Some(&name)) {
                 Ok(w::RegistryValue::Sz(c)) => c,
                 Ok(w::RegistryValue::ExpandSz(c)) => expand(&c),
@@ -987,16 +1007,25 @@ pub(crate) fn shell_error_message(code: u32) -> String {
 fn recycle(file: &str) -> Result<()> {
     let full = std::path::absolute(file)
         .map_or_else(|_| file.to_owned(), |p| p.to_string_lossy().into_owned());
-    let mut from = w::WString::from_str_vec(&[full]);
-    let mut op = w::SHFILEOPSTRUCT::default();
-    op.wFunc = co::FO::DELETE;
-    op.set_pFrom(Some(&mut from));
-    op.fFlags = co::FOF::ALLOWUNDO | co::FOF::NOCONFIRMATION | co::FOF::NOERRORUI | co::FOF::SILENT;
-    if let Err(hr) = w::SHFileOperation(&mut op) {
-        return Err(io::Error::other(shell_error_message(hr.raw())).into());
+    // Ended by two nulls, made here: winsafe's WString::from_str_vec counts the characters, not
+    // the UTF-16 units, and drops the last null of a path with a surrogate pair (e.g. an emoji)
+    let from: Vec<u16> = full.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        return Err(io::Error::other(shell_error_message(code as u32)).into());
     }
     // Aborted, it may return 0: the shortcut left, W10Wheel would be started twice
-    if op.fAnyOperationsAborted() || Path::new(file).exists() {
+    if op.fAnyOperationsAborted != 0 || Path::new(file).exists() {
         return Err(io::Error::other(format!("{} (SHFileOperation)", system_message(1223))).into());
     }
     Ok(())

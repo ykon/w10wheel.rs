@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows_sys::Win32::Graphics::Gdi::{
     self, BeginPaint, CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, DeleteObject,
-    DrawTextW, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, EndPaint, GetDC,
+    DrawTextW, DT_CALCRECT, DT_EDITCONTROL, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, EndPaint, GetDC,
     GetMonitorInfoW, InvalidateRect, LOGFONTW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
     PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
     ReleaseDC, SelectObject,
@@ -47,7 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::{GUID, PCWSTR};
 pub(crate) use windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
 pub(crate) use windows_sys::Win32::System::SystemServices::{
-    SS_ICON, SS_LEFT, SS_NOTIFY, SS_REALSIZECONTROL,
+    SS_EDITCONTROL, SS_ICON, SS_LEFT, SS_NOPREFIX, SS_NOTIFY, SS_REALSIZECONTROL,
 };
 pub(crate) use windows_sys::Win32::UI::Controls::{
     BCM_SETSHIELD, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ARROWKEYS, UDS_NOTHOUSANDS,
@@ -709,7 +709,9 @@ fn measure_text_rect(
         null_mut()
     };
     let (flags, right) = match max_width {
-        Some(w) => (DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX, w.max(1)),
+        // As a STATIC of SS_EDITCONTROL wraps it: a word wider than the width (e.g. a long path)
+        // is broken, not cut
+        Some(w) => (DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX, w.max(1)),
         None => (DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX, 0),
     };
     let mut rc = RECT {
