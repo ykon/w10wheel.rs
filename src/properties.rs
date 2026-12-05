@@ -1331,34 +1331,9 @@ fn changed_keys(
 #[cfg(test)]
 mod tests {
     use std::os::windows::fs::{OpenOptionsExt, symlink_file};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::config::{Trigger, keys};
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> io::Result<Self> {
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!(
-                "w10wheel-prop-test-{}-{timestamp}-{sequence}",
-                std::process::id()
-            ));
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn parse_line_handles_comments_equals_spaces_and_blanks() {
@@ -1383,7 +1358,7 @@ mod tests {
 
     #[test]
     fn text_file_round_trips_all_boms_and_line_endings() -> io::Result<()> {
-        let dir = TestDir::new()?;
+        let dir = tempfile::tempdir()?;
         let encodings = [
             TextEncoding::Utf8 { bom: false },
             TextEncoding::Utf8 { bom: true },
@@ -1398,7 +1373,7 @@ mod tests {
             .zip(["\r\n", "\n", "\r", "\r\n", "\n", "\r"])
             .enumerate()
         {
-            let path = dir.0.join(format!("enc-{idx}.properties"));
+            let path = dir.path().join(format!("enc-{idx}.properties"));
             let file = TextFile {
                 lines: vec![
                     "# 日本語コメント".into(),
@@ -1423,8 +1398,8 @@ mod tests {
 
     #[test]
     fn partial_update_preserves_comments_order_unknown_keys_and_encoding() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = profile_path(&dir.0, DEFAULT_PROFILE);
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
 
         let initial = TextFile {
             lines: vec![
@@ -1472,8 +1447,8 @@ mod tests {
 
     #[test]
     fn write_rejects_readonly_and_cleans_up_temp_when_locked() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let ro_path = dir.0.join("ro.properties");
+        let dir = tempfile::tempdir()?;
+        let ro_path = dir.path().join("ro.properties");
         let mut map = BTreeMap::new();
         map.insert("a".into(), "1".into());
         PropertiesFile::store_map(&ro_path, &map)?;
@@ -1493,7 +1468,7 @@ mod tests {
             fs::set_permissions(&ro_path, perms)?;
         }
 
-        let locked_path = dir.0.join("locked.properties");
+        let locked_path = dir.path().join("locked.properties");
         PropertiesFile::store_map(&locked_path, &map)?;
         let original = fs::read(&locked_path)?;
         let lock = OpenOptions::new()
@@ -1505,15 +1480,15 @@ mod tests {
         drop(lock);
 
         assert_eq!(fs::read(&locked_path)?, original);
-        assert_eq!(fs::read_dir(&dir.0)?.count(), 2);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
         Ok(())
     }
 
     #[test]
     fn write_follows_dangling_symlink_when_permitted() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let target = dir.0.join("real.properties");
-        let link = dir.0.join("link.properties");
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("real.properties");
+        let link = dir.path().join("link.properties");
         if symlink_file(&target, &link).is_err() {
             // Symlink creation can require Developer Mode or elevation on Windows.
             return Ok(());
@@ -1528,25 +1503,25 @@ mod tests {
 
     #[test]
     fn profile_discovery_and_name_validation_match_spec() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        fs::write(dir.0.join(".W10Wheel.properties"), "")?;
-        fs::write(dir.0.join(".W10Wheel.Default.properties"), "")?;
-        fs::write(dir.0.join(".W10Wheel.default.properties"), "")?;
-        fs::write(dir.0.join(".W10Wheel.--cmd.properties"), "")?;
-        fs::write(dir.0.join(".W10Wheel.Gaming.properties"), "")?;
-        fs::write(dir.0.join(".W10Wheel.Work.properties"), "")?;
-        fs::create_dir(dir.0.join(".W10Wheel.Folder.properties"))?;
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(".W10Wheel.properties"), "")?;
+        fs::write(dir.path().join(".W10Wheel.Default.properties"), "")?;
+        fs::write(dir.path().join(".W10Wheel.default.properties"), "")?;
+        fs::write(dir.path().join(".W10Wheel.--cmd.properties"), "")?;
+        fs::write(dir.path().join(".W10Wheel.Gaming.properties"), "")?;
+        fs::write(dir.path().join(".W10Wheel.Work.properties"), "")?;
+        fs::create_dir(dir.path().join(".W10Wheel.Folder.properties"))?;
 
-        assert_eq!(list_profiles(&dir.0), vec!["Gaming", "Work"]);
+        assert_eq!(list_profiles(dir.path()), vec!["Gaming", "Work"]);
         assert_eq!(
-            find_profile_name(&dir.0, "gaming"),
+            find_profile_name(dir.path(), "gaming"),
             Some("Gaming".to_owned())
         );
         assert_eq!(
-            find_profile_name(&dir.0, DEFAULT_PROFILE),
+            find_profile_name(dir.path(), DEFAULT_PROFILE),
             Some(DEFAULT_PROFILE.to_owned())
         );
-        assert_eq!(find_profile_name(&dir.0, "Missing"), None);
+        assert_eq!(find_profile_name(dir.path(), "Missing"), None);
 
         assert_eq!(
             validate_profile_name(" bad"),
@@ -1565,30 +1540,30 @@ mod tests {
             Err(ProfileNameError::InvalidChars)
         );
         assert_eq!(
-            validate_new_profile_name(&dir.0, "Gaming"),
+            validate_new_profile_name(dir.path(), "Gaming"),
             Err(ProfileNameError::AlreadyExists)
         );
-        assert_eq!(validate_new_profile_name(&dir.0, "Custom"), Ok(()));
+        assert_eq!(validate_new_profile_name(dir.path(), "Custom"), Ok(()));
         Ok(())
     }
 
     #[test]
     fn config_store_lifecycle_protects_unloaded_files_and_supports_profiles() -> io::Result<()> {
-        let dir = TestDir::new()?;
+        let dir = tempfile::tempdir()?;
 
         // 1. Default absent at startup -> writes Default on first store.
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         let report = store.load_startup(None);
         assert_eq!(report.missing_profile, None);
         assert!(store.is_loaded());
         store.store()?;
-        let default_path = profile_path(&dir.0, DEFAULT_PROFILE);
+        let default_path = profile_path(dir.path(), DEFAULT_PROFILE);
         assert!(default_path.is_file());
 
         // 2. .NET "True"/"False" & comments -> loading and calling store without edits is a no-op.
         let dotnet_text = "# .NET comment\r\nhorizontalScroll=True\r\nfirstTrigger=RightDrag\r\n";
         fs::write(&default_path, dotnet_text)?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         store.store()?;
         assert_eq!(fs::read_to_string(&default_path)?, dotnet_text);
@@ -1598,7 +1573,7 @@ mod tests {
             .read(true)
             .share_mode(0)
             .open(&default_path)?;
-        let mut locked_store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut locked_store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         locked_store.load_startup(None);
         assert!(!locked_store.is_loaded());
         assert!(locked_store.load_error().is_some());
@@ -1612,7 +1587,7 @@ mod tests {
         store.config_mut().first_trigger = Trigger::Lr;
         store.add_profile("Gaming")?;
         assert_eq!(store.selected_profile(), "Gaming");
-        let gaming_path = profile_path(&dir.0, "Gaming");
+        let gaming_path = profile_path(dir.path(), "Gaming");
         let gaming_raw = fs::read_to_string(&gaming_path)?;
         assert!(gaming_raw.contains("# .NET comment"));
 
@@ -1635,17 +1610,17 @@ mod tests {
         assert!(store.delete_profile(DEFAULT_PROFILE).is_err());
         store.delete_profile("Temp")?;
         assert_eq!(store.selected_profile(), DEFAULT_PROFILE);
-        assert!(!profile_path(&dir.0, "Temp").exists());
+        assert!(!profile_path(dir.path(), "Temp").exists());
         Ok(())
     }
 
     #[test]
     fn config_store_syncs_exclusions_with_profile_lifecycle() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let default_excl = exclusions_path(&dir.0, DEFAULT_PROFILE);
+        let dir = tempfile::tempdir()?;
+        let default_excl = exclusions_path(dir.path(), DEFAULT_PROFILE);
         fs::write(&default_excl, "C:\\Apps\\game.exe\r\n")?;
 
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.list_loaded(ListKind::Exclusions));
         assert_eq!(store.exclusions().entries(), &["C:\\Apps\\game.exe"]);
@@ -1660,7 +1635,7 @@ mod tests {
 
         // add_profile copies exclusions; delete_profile removes both .properties and .exclusions.
         store.add_profile("Gaming")?;
-        let gaming_excl = exclusions_path(&dir.0, "Gaming");
+        let gaming_excl = exclusions_path(dir.path(), "Gaming");
         assert!(gaming_excl.is_file());
         assert_eq!(ProgramListFile::read(&gaming_excl, &ProgramList::new())?.len(), 2);
 
@@ -1669,7 +1644,7 @@ mod tests {
             .read(true)
             .share_mode(0)
             .open(&gaming_excl)?;
-        let mut locked = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut locked = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         locked.load_startup(Some("Gaming"));
         assert!(locked.is_loaded());
         assert!(!locked.list_loaded(ListKind::Exclusions));
@@ -1697,11 +1672,11 @@ mod tests {
         assert_eq!(store.exclusions().len(), 2);
 
         // Recreated .exclusions while in-memory list is already empty is still removed by reset_to_defaults.
-        let mut clean = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut clean = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         clean.load_startup(None);
         clean.exclusions_mut().clear();
         clean.store()?;
-        let default_excl = exclusions_path(&dir.0, DEFAULT_PROFILE);
+        let default_excl = exclusions_path(dir.path(), DEFAULT_PROFILE);
         assert!(!default_excl.exists());
         fs::write(&default_excl, "C:\\Apps\\external.exe\r\n")?;
         clean.reset_to_defaults()?;
@@ -1712,13 +1687,13 @@ mod tests {
 
     #[test]
     fn the_hscroll_list_has_explorer_by_default_and_stays_empty_once_emptied() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let hscroll = list_path(&dir.0, ListKind::HScroll, DEFAULT_PROFILE);
+        let dir = tempfile::tempdir()?;
+        let hscroll = list_path(dir.path(), ListKind::HScroll, DEFAULT_PROFILE);
         let explorer = ListKind::HScroll.defaults().entries()[0].clone();
         assert!(explorer.to_ascii_lowercase().ends_with("\\explorer.exe"));
 
         // No file: Explorer, not written
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert_eq!(store.list(ListKind::HScroll).entries(), [explorer.as_str()]);
         store.store()?;
@@ -1733,7 +1708,7 @@ mod tests {
 
         // Added to properties as it runs (none), switched back: none
         store.add_profile("Work")?;
-        assert!(list_path(&dir.0, ListKind::HScroll, "Work").is_file());
+        assert!(list_path(dir.path(), ListKind::HScroll, "Work").is_file());
         store.switch_profile(DEFAULT_PROFILE)?;
         assert!(store.list(ListKind::HScroll).is_empty());
 
@@ -1744,18 +1719,18 @@ mod tests {
 
         // Deleting properties deletes their list too
         store.delete_profile("Work")?;
-        assert!(!list_path(&dir.0, ListKind::HScroll, "Work").exists());
+        assert!(!list_path(dir.path(), ListKind::HScroll, "Work").exists());
         Ok(())
     }
 
     #[test]
     fn the_error_told_is_of_the_list_whose_changes_are_left() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         // Both files are directories: neither can be written
         for kind in ListKind::ALL {
-            fs::create_dir(list_path(&dir.0, kind, DEFAULT_PROFILE))?;
+            fs::create_dir(list_path(dir.path(), kind, DEFAULT_PROFILE))?;
         }
         assert!(store.list_mut(ListKind::HScroll).add("C:\\Apps\\a.exe"));
         assert!(store.store().is_err());
@@ -1771,18 +1746,18 @@ mod tests {
 
     #[test]
     fn a_reset_whose_list_cannot_be_deleted_is_left_unsaved_and_told() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         // Made since it was read (its defaults, no file): a directory, not deleted
-        fs::create_dir(list_path(&dir.0, ListKind::HScroll, DEFAULT_PROFILE))?;
+        fs::create_dir(list_path(dir.path(), ListKind::HScroll, DEFAULT_PROFILE))?;
         assert!(store.reset_to_defaults().is_err());
         assert!(store.list(ListKind::HScroll).same_entries(ListKind::HScroll.defaults()));
         assert!(store.has_unsaved_changes());
         assert_eq!(store.store_status(), Some(StoreStatus::ListSaveFailed(ListKind::HScroll)));
         assert_eq!(store.unsaved_reason(), store.list_store_error(ListKind::HScroll));
         // Deleted at the next store
-        fs::remove_dir(list_path(&dir.0, ListKind::HScroll, DEFAULT_PROFILE))?;
+        fs::remove_dir(list_path(dir.path(), ListKind::HScroll, DEFAULT_PROFILE))?;
         store.store()?;
         assert!(!store.has_unsaved_changes());
         Ok(())
@@ -1909,8 +1884,8 @@ mod tests {
     #[test]
     fn write_replaces_a_file_under_a_long_path() -> io::Result<()> {
         // Deeper than MAX_PATH: std creates it, ReplaceFileW needs the `\\?\` prefix
-        let dir = TestDir::new()?;
-        let mut deep = dir.0.clone();
+        let dir = tempfile::tempdir()?;
+        let mut deep = dir.path().to_path_buf();
         for idx in 0..6 {
             deep.push(format!("{idx}-{}", "d".repeat(50)));
         }
@@ -1929,20 +1904,20 @@ mod tests {
         // usually written: TMP may be verbatim (`\\?\`), before which `\\.\` cannot be put and
         // where `..` is not resolved. Only for a drive or a UNC path: another (e.g. a volume GUID
         // path) has no such form, and the `\\.\` one only for a drive path.
-        let Some((plain, drive)) = plain_path(&dir.0) else {
+        let Some((plain, drive)) = plain_path(dir.path()) else {
             return Ok(());
         };
         if drive {
             // As a string: join would replace `\\.\` by the absolute path
             let device = PathBuf::from(format!(
                 r"\\.\{}",
-                plain.join(path.strip_prefix(&dir.0).unwrap()).display()
+                plain.join(path.strip_prefix(dir.path()).unwrap()).display()
             ));
             fs::write(&temporary, "a=2\r\n")?;
             replace_file(&temporary, &device, true)?;
             assert_eq!(fs::read_to_string(&path)?, "a=2\r\n");
         }
-        let short = dir.0.join("short.properties");
+        let short = dir.path().join("short.properties");
         fs::write(&short, "b=0\r\n")?;
         let mut detour = plain;
         for _ in 0..60 {
@@ -1951,7 +1926,7 @@ mod tests {
         }
         let detour = detour.join("short.properties");
         assert!(detour.as_os_str().len() > 300);
-        let short_tmp = dir.0.join("short.properties.tmp");
+        let short_tmp = dir.path().join("short.properties.tmp");
         fs::write(&short_tmp, "b=1\r\n")?;
         replace_file(&short_tmp, &detour, true)?;
         assert_eq!(fs::read_to_string(&short)?, "b=1\r\n");
@@ -1962,8 +1937,8 @@ mod tests {
     #[test]
     fn write_keeps_hidden_attribute_and_falls_back_to_direct_write() -> io::Result<()> {
         use std::os::windows::fs::MetadataExt;
-        let dir = TestDir::new()?;
-        let path = dir.0.join("hidden.properties");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("hidden.properties");
         let mut map = BTreeMap::new();
         map.insert("a".into(), "1".into());
         PropertiesFile::store_map(&path, &map)?;
@@ -1987,23 +1962,23 @@ mod tests {
         drop(open);
         assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("3"));
         // No temporary file left
-        assert_eq!(fs::read_dir(&dir.0)?.count(), 1);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
     }
 
     #[test]
     fn unreadable_exclusions_do_not_keep_properties_from_loading() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.exclusions_mut().add("C:\\Apps\\a.exe"));
         store.store()?;
         store.add_profile("Work")?;
         store.switch_profile(DEFAULT_PROFILE)?;
 
-        let default_prop = profile_path(&dir.0, DEFAULT_PROFILE);
+        let default_prop = profile_path(dir.path(), DEFAULT_PROFILE);
         fs::write(&default_prop, "firstTrigger=MiddleTrigger\r\n")?;
-        let default_excl = exclusions_path(&dir.0, DEFAULT_PROFILE);
+        let default_excl = exclusions_path(dir.path(), DEFAULT_PROFILE);
         let lock = OpenOptions::new().read(true).share_mode(0).open(&default_excl)?;
 
         // Reload: the properties are loaded, the excluded programs running are kept (not stored)
@@ -2029,14 +2004,14 @@ mod tests {
 
     #[test]
     fn deleting_with_locked_exclusions_completes_and_the_leftover_never_comes_back() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         store.add_profile("Work")?;
         assert!(store.exclusions_mut().add("C:\\Apps\\old.exe"));
         store.store()?;
-        let work_prop = profile_path(&dir.0, "Work");
-        let work_excl = exclusions_path(&dir.0, "Work");
+        let work_prop = profile_path(dir.path(), "Work");
+        let work_excl = exclusions_path(dir.path(), "Work");
         assert!(work_excl.is_file());
 
         // The exclusions locked: the deletion still completes, and Default is selected
@@ -2059,14 +2034,14 @@ mod tests {
 
     #[test]
     fn adding_properties_replaces_a_leftover_exclusions_file_with_the_list_running() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.exclusions_mut().add("C:\\Apps\\current.exe"));
         store.store()?;
 
         // A leftover of earlier properties named Work (their .properties gone)
-        let work_excl = exclusions_path(&dir.0, "Work");
+        let work_excl = exclusions_path(dir.path(), "Work");
         fs::write(&work_excl, "C:\\Apps\\leftover.exe\r\n")?;
 
         store.add_profile("Work")?;
@@ -2077,24 +2052,24 @@ mod tests {
         );
 
         // Cannot be replaced (locked): the Add fails as a whole, no properties left half made
-        let dir2 = TestDir::new()?;
-        let mut store2 = ConfigStore::open_in(dir2.0.clone(), UiLanguage::En);
+        let dir2 = tempfile::tempdir()?;
+        let mut store2 = ConfigStore::open_in(dir2.path().to_path_buf(), UiLanguage::En);
         store2.load_startup(None);
-        let locked_excl = exclusions_path(&dir2.0, "Home");
+        let locked_excl = exclusions_path(dir2.path(), "Home");
         fs::write(&locked_excl, "C:\\Apps\\leftover.exe\r\n")?;
         let lock = OpenOptions::new().read(true).share_mode(0).open(&locked_excl)?;
         assert!(store2.add_profile("Home").is_err());
         drop(lock);
-        assert!(!profile_path(&dir2.0, "Home").exists());
+        assert!(!profile_path(dir2.path(), "Home").exists());
         assert_eq!(store2.selected_profile(), DEFAULT_PROFILE);
         Ok(())
     }
 
     #[test]
     fn a_properties_file_made_by_another_program_meanwhile_is_not_replaced() -> io::Result<()> {
-        let dir = TestDir::new()?;
+        let dir = tempfile::tempdir()?;
         // Made by another program after the name was checked
-        let dest = profile_path(&dir.0, "Work");
+        let dest = profile_path(dir.path(), "Work");
         fs::write(&dest, "# theirs\r\n")?;
         let err = NewProfileFile::create(&dest, b"# mine\r\n").err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
@@ -2105,8 +2080,8 @@ mod tests {
     #[test]
     fn the_new_properties_file_cannot_be_replaced_while_held_and_discard_deletes_only_it()
     -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = profile_path(&dir.0, "Work");
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), "Work");
         let mine = b"# mine\r\nreverseScroll=true\r\n";
         let new_file = NewProfileFile::create(&path, mine)?;
 
@@ -2114,12 +2089,12 @@ mod tests {
         // which would keep Windows from deleting it), nor replace it (also with the same contents:
         // another file), write into it, rename it or delete it
         assert!(fs::read(&path).is_err());
-        let other = dir.0.join("other.properties");
+        let other = dir.path().join("other.properties");
         fs::write(&other, mine)?;
         assert!(fs::rename(&other, &path).is_err());
         assert!(PropertiesFile::store_map(&path, &BTreeMap::new()).is_err());
         assert!(OpenOptions::new().write(true).open(&path).is_err());
-        assert!(fs::rename(&path, dir.0.join("moved.properties")).is_err());
+        assert!(fs::rename(&path, dir.path().join("moved.properties")).is_err());
         assert!(fs::remove_file(&path).is_err());
         assert!(path.is_file());
 
@@ -2138,18 +2113,18 @@ mod tests {
 
     #[test]
     fn added_properties_are_a_copy_with_the_settings_running() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let default_prop = profile_path(&dir.0, DEFAULT_PROFILE);
+        let dir = tempfile::tempdir()?;
+        let default_prop = profile_path(dir.path(), DEFAULT_PROFILE);
         fs::write(
             &default_prop,
             "# my comment\r\ncustomAccelThreshold=1, 5\r\ncustomAccelMultiplier=1.0, 2.0\r\n",
         )?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         store.config_mut().reverse_scroll = true;
         store.add_profile("Work")?;
 
-        let text = fs::read_to_string(profile_path(&dir.0, "Work"))?;
+        let text = fs::read_to_string(profile_path(dir.path(), "Work"))?;
         assert!(text.starts_with("# my comment\r\ncustomAccelThreshold=1, 5\r\n"));
         assert!(text.contains("reverseScroll=true\r\n"));
         assert_eq!(store.selected_profile(), "Work");
@@ -2161,8 +2136,8 @@ mod tests {
 
     #[test]
     fn store_errors_are_in_the_ui_language() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::Ja);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::Ja);
         store.load_startup(None);
         assert_eq!(store.config().ui_language, UiLanguage::Ja);
 
@@ -2173,7 +2148,7 @@ mod tests {
         assert!(!err.to_string().contains("Properties does not exist"));
 
         // A read-only file: Windows' own error (access denied), not an English text of W10Wheel
-        let path = profile_path(&dir.0, DEFAULT_PROFILE);
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
         store.config_mut().reverse_scroll = true;
         store.store()?;
         let mut perms = fs::metadata(&path)?.permissions();
@@ -2188,10 +2163,10 @@ mod tests {
 
     #[test]
     fn keyboard_hook_failure_turns_the_setting_off_stored_or_not() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = profile_path(&dir.0, DEFAULT_PROFILE);
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
         fs::write(&path, "keyboardHook=true\r\n")?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.config().keyboard_hook);
 
@@ -2237,11 +2212,11 @@ mod tests {
 
     #[test]
     fn a_reload_that_fails_keeps_the_properties_stored_and_says_why() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         store.store()?;
-        let path = profile_path(&dir.0, DEFAULT_PROFILE);
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
 
         // The file locked: the Reload fails, the properties running are kept and still stored
         let held = lock(&path)?;
@@ -2271,12 +2246,12 @@ mod tests {
 
     #[test]
     fn the_exclusions_keep_their_store_error_through_a_reload_that_cannot_read_them() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.exclusions_mut().add("C:\\Apps\\a.exe"));
         store.store()?;
-        let excl = exclusions_path(&dir.0, DEFAULT_PROFILE);
+        let excl = exclusions_path(dir.path(), DEFAULT_PROFILE);
 
         // Changed and stored while the file is locked: the store fails
         let held = lock(&excl)?;
@@ -2312,13 +2287,13 @@ mod tests {
 
     #[test]
     fn the_reason_of_unsaved_changes_is_of_the_file_changed_first() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let mut store = ConfigStore::open_in(dir.0.clone(), UiLanguage::En);
+        let dir = tempfile::tempdir()?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.exclusions_mut().add("C:\\Apps\\a.exe"));
         store.store()?;
-        let prop = profile_path(&dir.0, DEFAULT_PROFILE);
-        let excl = exclusions_path(&dir.0, DEFAULT_PROFILE);
+        let prop = profile_path(dir.path(), DEFAULT_PROFILE);
+        let excl = exclusions_path(dir.path(), DEFAULT_PROFILE);
 
         // Both fail to be stored
         let held = (lock(&prop)?, lock(&excl)?);

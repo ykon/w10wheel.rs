@@ -1080,7 +1080,6 @@ pub(crate) fn pick_excluded_programs(
 mod tests {
     use std::env;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use windows_sys::Win32::UI::WindowsAndMessaging::LB_GETTEXT;
 
@@ -1164,16 +1163,11 @@ mod tests {
     #[test]
     fn filter_exe_selection_keeps_existing_exe_and_rejects_non_exe() -> std::io::Result<()> {
         let exe = env::current_exe()?;
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp_txt =
-            env::temp_dir().join(format!("w10wheel-nonexe-{}-{ts}.txt", std::process::id()));
+        let tmp = tempfile::Builder::new().suffix(".txt").tempfile()?;
+        let tmp_txt = tmp.path().to_path_buf();
         fs::write(&tmp_txt, "not an exe")?;
 
         let (valid, rejected) = filter_exe_selection(&[exe.clone(), tmp_txt.clone()]);
-        let _ = fs::remove_file(&tmp_txt);
 
         assert_eq!(valid, vec![exe.to_string_lossy().into_owned()]);
         assert_eq!(rejected, vec![tmp_txt.to_string_lossy().into_owned()]);

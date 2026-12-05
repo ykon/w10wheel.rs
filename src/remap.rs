@@ -329,36 +329,11 @@ impl RemapStore {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::fs;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use RemapTarget::{Button, Disabled, NoChange};
     use crate::sender::MouseButton::{Left, Middle, Right, X1, X2};
-
-    static SEQUENCE: AtomicU32 = AtomicU32::new(0);
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> io::Result<Self> {
-            let path = env::temp_dir().join(format!(
-                "w10wheel-remap-test-{}-{}",
-                std::process::id(),
-                SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir(&path)?;
-            Ok(Self(path))
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn config(targets: [RemapTarget; MouseButton::COUNT]) -> RemapConfig {
         RemapConfig::new(true, targets)
@@ -520,15 +495,15 @@ mod tests {
 
     #[test]
     fn no_file_is_the_default_with_no_error() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        assert_eq!(RemapFile::read(&remap_path(&dir.0)), (RemapConfig::default(), None));
+        let dir = tempfile::tempdir()?;
+        assert_eq!(RemapFile::read(&remap_path(dir.path())), (RemapConfig::default(), None));
         Ok(())
     }
 
     #[test]
     fn the_file_is_written_sorted_and_read_back() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = remap_path(&dir.0);
+        let dir = tempfile::tempdir()?;
+        let path = remap_path(dir.path());
         assert!(path.ends_with(".W10Wheel.remap"));
 
         let c = config([Button(Right), Button(Left), Disabled, NoChange, Button(Middle)]);
@@ -543,8 +518,8 @@ mod tests {
 
     #[test]
     fn a_file_not_valid_turns_remapping_off() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = remap_path(&dir.0);
+        let dir = tempfile::tempdir()?;
+        let path = remap_path(dir.path());
 
         fs::write(&path, "enabled=True\r\nright=Back\r\n")?;
         assert_eq!(
@@ -575,10 +550,10 @@ mod tests {
 
     #[test]
     fn the_store_applies_only_what_it_could_validate_and_save() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = remap_path(&dir.0);
+        let dir = tempfile::tempdir()?;
+        let path = remap_path(dir.path());
         fs::write(&path, "enabled=True\nleft=Bad\n")?;
-        let mut store = RemapStore::load(Some(&dir.0));
+        let mut store = RemapStore::load(Some(dir.path()));
         assert_eq!(store.config(), RemapConfig::default());
         assert!(matches!(store.load_error(), Some(RemapLoadError::Invalid(_))));
 
@@ -599,7 +574,7 @@ mod tests {
         store.apply(on_trigger, Trigger::RightDrag).unwrap();
         assert_eq!(store.config(), on_trigger);
         assert_eq!(store.load_error(), None);
-        assert_eq!(RemapStore::load(Some(&dir.0)).config(), on_trigger);
+        assert_eq!(RemapStore::load(Some(dir.path())).config(), on_trigger);
 
         // Cannot be written (a directory in its place): kept as it was
         fs::remove_file(&path)?;
@@ -619,8 +594,8 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_read_turns_remapping_off() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = remap_path(&dir.0);
+        let dir = tempfile::tempdir()?;
+        let path = remap_path(dir.path());
         // A directory in its place
         fs::create_dir(&path)?;
         let (c, err) = RemapFile::read(&path);

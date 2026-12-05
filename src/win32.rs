@@ -1418,27 +1418,13 @@ impl SendSink for Win32SendSink {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
-    static LOCK_TEST_SEQ: AtomicU32 = AtomicU32::new(0);
-
-    fn temp_lock_path() -> io::Result<(PathBuf, PathBuf)> {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let seq = LOCK_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!(
-            "w10wheel-lock-test-{}-{ts}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir(&dir)?;
-        let path = dir.join(LOCK_FILE_NAME);
+    fn temp_lock_path() -> io::Result<(tempfile::TempDir, PathBuf)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(LOCK_FILE_NAME);
         Ok((dir, path))
     }
 
@@ -1454,7 +1440,7 @@ mod tests {
 
         let reacquired = InstanceLock::acquire_at(&path, Duration::ZERO)?;
         drop(reacquired);
-        fs::remove_dir_all(&dir)?;
+        dir.close()?;
         Ok(())
     }
 
@@ -1470,7 +1456,7 @@ mod tests {
         let reacquired = InstanceLock::acquire_at(&path, Duration::from_secs(2))?;
         drop(reacquired);
         releaser.join().unwrap();
-        fs::remove_dir_all(&dir)?;
+        dir.close()?;
         Ok(())
     }
 

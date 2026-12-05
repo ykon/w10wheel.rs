@@ -1071,12 +1071,9 @@ mod tests {
     // An unquoted program is the file found as Windows finds it (a path with spaces may be unquoted)
     #[test]
     fn an_unquoted_command_line_is_read_up_to_its_file() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("W10Wheel Tests {nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        // A path with spaces
+        let temp = tempfile::Builder::new().prefix("W10Wheel Tests ").tempdir().unwrap();
+        let dir = temp.path();
         let exe = dir.join("W10Wheel.exe").to_string_lossy().into_owned();
         std::fs::write(&exe, b"").unwrap();
         let without_ext = dir.join("W10Wheel").to_string_lossy().into_owned();
@@ -1086,7 +1083,6 @@ mod tests {
             command_program(&format!("{without_ext} Left")),
         ];
         let args = command_parts(&format!("{exe}  Left")).map(|(_, a)| a);
-        std::fs::remove_dir_all(&dir).unwrap();
         for f in found {
             assert_eq!(f.as_deref(), Some(exe.as_str()));
         }
@@ -1250,9 +1246,8 @@ mod tests {
     #[test]
     fn a_shortcut_is_read_to_its_target_and_arguments() {
         let _com = ComApartment::init();
-        let dir = std::env::temp_dir().join(format!("W10Wheel Tests {}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("W10Wheel.lnk");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("W10Wheel.lnk");
         let target = system_dir() + r"\cmd.exe";
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
@@ -1263,9 +1258,7 @@ mod tests {
                 .Save(&windows::core::HSTRING::from(file.as_path()), true)
                 .unwrap();
         }
-        let read = shortcut_target(&file);
-        let _ = std::fs::remove_dir_all(&dir);
-        let (program, args) = read.unwrap();
+        let (program, args) = shortcut_target(&file).unwrap();
         assert!(eq_ignore_case(&program, &target), "{program}");
         assert_eq!(args, "--sendPause true");
     }

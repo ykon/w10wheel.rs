@@ -381,39 +381,9 @@ fn read_format_or_default(path: &Path) -> (TextEncoding, String) {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
     use std::os::windows::fs::symlink_file;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-
-    static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> io::Result<Self> {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = env::temp_dir().join(format!(
-                "w10wheel-excl-test-{}-{ts}-{seq}",
-                std::process::id()
-            ));
-            fs::create_dir(&dir)?;
-            Ok(Self(dir))
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn normalization_deduplication_and_ntfs_case_rules() {
@@ -474,8 +444,8 @@ mod tests {
     #[test]
     fn exclusions_file_read_write_preserves_encoding_and_handles_empty_and_readonly() -> io::Result<()>
     {
-        let dir = TestDir::new()?;
-        let path = dir.0.join(".W10Wheel.exclusions");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(".W10Wheel.exclusions");
 
         // Missing file reads as empty and writing empty does not create a file.
         assert!(ProgramListFile::read(&path, &ProgramList::new())?.is_empty());
@@ -525,8 +495,8 @@ mod tests {
 
     #[test]
     fn a_list_with_defaults_is_deleted_as_them_and_written_empty() -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let path = dir.0.join(".W10Wheel.hscroll");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(".W10Wheel.hscroll");
         let defaults = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]);
 
         // Not found: the defaults, and they are not written
@@ -554,9 +524,9 @@ mod tests {
     #[test]
     fn writing_empty_exclusions_through_symlink_clears_target_without_deleting_link()
     -> io::Result<()> {
-        let dir = TestDir::new()?;
-        let target = dir.0.join("shared.exclusions");
-        let link = dir.0.join(".W10Wheel.exclusions");
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("shared.exclusions");
+        let link = dir.path().join(".W10Wheel.exclusions");
         TextFile::write(
             &target,
             &TextFile {
