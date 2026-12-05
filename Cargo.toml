@@ -11,6 +11,7 @@ name = "W10Wheel"
 path = "src/main.rs"
 
 [dependencies]
+indexmap = "2.14.2"
 strum = { version = "0.28.0", features = ["derive"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "parsing", "local-offset"] }
 windows = { version = "0.101.0", features = [

@@ -1623,7 +1623,7 @@ mod tests {
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.list_loaded(ListKind::Exclusions));
-        assert_eq!(store.exclusions().entries(), &["C:\\Apps\\game.exe"]);
+        assert_eq!(store.exclusions().entries().collect::<Vec<_>>(), &["C:\\Apps\\game.exe"]);
         assert!(!store.has_unsaved_changes());
 
         // Modifying exclusions marks dirty and writes back on store().
@@ -1689,13 +1689,13 @@ mod tests {
     fn the_hscroll_list_has_explorer_by_default_and_stays_empty_once_emptied() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let hscroll = list_path(dir.path(), ListKind::HScroll, DEFAULT_PROFILE);
-        let explorer = ListKind::HScroll.defaults().entries()[0].clone();
+        let explorer = ListKind::HScroll.defaults().entries().next().unwrap().to_owned();
         assert!(explorer.to_ascii_lowercase().ends_with("\\explorer.exe"));
 
         // No file: Explorer, not written
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
-        assert_eq!(store.list(ListKind::HScroll).entries(), [explorer.as_str()]);
+        assert_eq!(store.list(ListKind::HScroll).entries().collect::<Vec<_>>(), [explorer.as_str()]);
         store.store()?;
         assert!(!hscroll.exists());
 
@@ -1714,7 +1714,7 @@ mod tests {
 
         // Reset to defaults: Explorer again, its file deleted
         store.reset_to_defaults()?;
-        assert_eq!(store.list(ListKind::HScroll).entries(), [explorer.as_str()]);
+        assert_eq!(store.list(ListKind::HScroll).entries().collect::<Vec<_>>(), [explorer.as_str()]);
         assert!(!hscroll.exists());
 
         // Deleting properties deletes their list too
@@ -2045,9 +2045,9 @@ mod tests {
         fs::write(&work_excl, "C:\\Apps\\leftover.exe\r\n")?;
 
         store.add_profile("Work")?;
-        assert_eq!(store.exclusions().entries(), ["C:\\Apps\\current.exe"]);
+        assert_eq!(store.exclusions().entries().collect::<Vec<_>>(), ["C:\\Apps\\current.exe"]);
         assert_eq!(
-            ProgramListFile::read(&work_excl, &ProgramList::new())?.entries(),
+            ProgramListFile::read(&work_excl, &ProgramList::new())?.entries().collect::<Vec<_>>(),
             ["C:\\Apps\\current.exe"]
         );
 

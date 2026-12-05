@@ -2613,8 +2613,8 @@ impl SettingsState {
             // they are the same: the selection stays)
             for kind in ListKind::ALL {
                 let entries = shared.store.list(kind).entries();
-                if read_lists && entries != self.lists[kind.index()].shown.as_slice() {
-                    lists_read.push((kind, entries.to_vec()));
+                if read_lists && !entries.clone().eq(&self.lists[kind.index()].shown) {
+                    lists_read.push((kind, entries.map(str::to_owned).collect()));
                 }
             }
 
@@ -4146,7 +4146,9 @@ impl SettingsState {
             let mut s = self.shared.borrow_mut();
             let to_remove: Vec<String> = indices
                 .iter()
-                .filter_map(|&idx| s.store.list(kind).entries().get(idx as usize).cloned())
+                .filter_map(|&idx| {
+                    s.store.list(kind).entries().nth(idx as usize).map(str::to_owned)
+                })
                 .collect();
             let mut removed_any = false;
             for path in to_remove {

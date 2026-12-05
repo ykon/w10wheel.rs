@@ -395,6 +395,7 @@ name = "w10wheel"
 version = "2.15.0"
 dependencies = [
  "embed-resource",
+ "indexmap",
  "strum",
  "tempfile",
  "time",

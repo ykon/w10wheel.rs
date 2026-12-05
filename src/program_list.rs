@@ -4,6 +4,8 @@ use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use indexmap::IndexMap;
+
 use crate::properties::{TextEncoding, TextFile};
 use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
 use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
@@ -174,11 +176,20 @@ impl ProgramMatcher {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The entries in their order, each by its key: upcased (as the paths are compared)
+#[derive(Clone, Debug, Default)]
 pub struct ProgramList {
-    paths: Vec<String>,
-    keys: HashSet<Box<[u16]>>,
+    entries: IndexMap<Box<[u16]>, String>,
 }
+
+/// The same entries in the same order (IndexMap's own ignores the order)
+impl PartialEq for ProgramList {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries.as_slice() == other.entries.as_slice()
+    }
+}
+
+impl Eq for ProgramList {}
 
 impl ProgramList {
     pub fn new() -> Self {
@@ -197,36 +208,35 @@ impl ProgramList {
         list
     }
 
-    pub fn entries(&self) -> &[String] {
-        &self.paths
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &str> + Clone {
+        self.entries.values().map(String::as_str)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.entries.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.paths.len()
+        self.entries.len()
     }
 
     pub fn contains(&self, path: &str) -> bool {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
-        let key = ntfs_upcase_utf16(&norm);
-        self.keys.contains(key.as_ref())
+        self.entries.contains_key(&ntfs_upcase_utf16(&norm))
     }
 
     pub fn add(&mut self, path: &str) -> bool {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
-        let key = ntfs_upcase_utf16(&norm);
-        if self.keys.insert(key) {
-            self.paths.push(norm);
-            true
-        } else {
-            false
+        match self.entries.entry(ntfs_upcase_utf16(&norm)) {
+            indexmap::map::Entry::Vacant(entry) => {
+                entry.insert(norm);
+                true
+            }
+            indexmap::map::Entry::Occupied(_) => false,
         }
     }
 
@@ -234,42 +244,26 @@ impl ProgramList {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
-        let key = ntfs_upcase_utf16(&norm);
-        if self.keys.remove(key.as_ref()) {
-            if let Some(pos) = self
-                .paths
-                .iter()
-                .position(|existing| ntfs_upcase_utf16(existing) == key)
-            {
-                self.paths.remove(pos);
-            }
-            true
-        } else {
-            false
-        }
+        self.entries
+            .shift_remove(&ntfs_upcase_utf16(&norm))
+            .is_some()
     }
 
     pub fn clear(&mut self) {
-        self.paths.clear();
-        self.keys.clear();
+        self.entries.clear();
     }
 
     /// The same entries in the same order, a path without case (as they are looked up)
     pub fn same_entries(&self, other: &ProgramList) -> bool {
-        self.paths.len() == other.paths.len()
-            && self
-                .paths
-                .iter()
-                .zip(&other.paths)
-                .all(|(a, b)| ntfs_upcase_utf16(a) == ntfs_upcase_utf16(b))
+        self.entries.keys().eq(other.entries.keys())
     }
 
     pub fn to_matcher(&self) -> ProgramMatcher {
         let mut matcher = ProgramMatcher::default();
-        for entry in &self.paths {
+        for (key, entry) in &self.entries {
             match app_id_of_entry(entry) {
                 Some(id) => matcher.apps.insert(ntfs_upcase_utf16(id)),
-                None => matcher.paths.insert(ntfs_upcase_utf16(entry)),
+                None => matcher.paths.insert(key.clone()),
             };
         }
         matcher
@@ -364,7 +358,7 @@ impl ProgramListFile {
         TextFile::write(
             path,
             &TextFile {
-                lines: list.entries().to_vec(),
+                lines: list.entries().map(str::to_owned).collect(),
                 newline,
                 encoding,
             },
@@ -397,7 +391,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            list.entries(),
+            list.entries().collect::<Vec<_>>(),
             &[
                 "C:\\Games\\My#App\\game.exe",
                 "\\\\server\\share\\Tools\\app.exe",
@@ -597,7 +591,7 @@ mod tests {
             "aumid:".to_owned(),
         ]);
         assert_eq!(
-            list.entries(),
+            list.entries().collect::<Vec<_>>(),
             &[app.as_str(), "C:\\Games\\game.exe", "aumid:"]
         );
         assert!(list.contains(&app.to_lowercase()));
