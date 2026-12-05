@@ -3671,16 +3671,25 @@ impl SettingsState {
             ),
             None => (String::new(), String::new()),
         };
+        // Not needed if the program is in Program Files already (only the administrators can
+        // change it)
+        let folder_note = if autostart::is_in_program_files(&exe) {
+            String::new()
+        } else {
+            format!(
+                "\n\n{}",
+                tr(
+                    lang,
+                    "It starts without the confirmation of User Account Control: a folder that only administrators can change, such as Program Files, is recommended."
+                )
+            )
+        };
         let text = format!(
-            "{intro}{}\n\n{current}{}: {exe}\n{}: {}\n\n{}",
+            "{intro}{}\n\n{current}{}: {exe}\n{}: {}{folder_note}",
             tr(lang, "W10Wheel starts as administrator when this user signs in (a task of Task Scheduler)."),
             tr(lang, "Program"),
             tr(lang, "User"),
             autostart::short_user_name(),
-            tr(
-                lang,
-                "It starts without the confirmation of User Account Control: a folder that only administrators can change, such as Program Files, is recommended."
-            ),
         );
         let (heading, action) = if replaced.is_some() {
             ("Replace the auto start?", "Replace")
