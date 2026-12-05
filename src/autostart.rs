@@ -777,8 +777,14 @@ fn find_tasks() -> Result<Vec<Found>> {
                 found.push(f);
             }
         }
+        // One that cannot be read is skipped, not the others
         let subfolders: Vec<ITaskFolder> = unsafe { f.GetFolders(0) }
-            .and_then(|c| (1..=unsafe { c.Count() }?).map(|i| unsafe { c.get_Item(&VARIANT::from(i)) }).collect())
+            .and_then(|c| {
+                let count = unsafe { c.Count() }?;
+                Ok((1..=count)
+                    .filter_map(|i| unsafe { c.get_Item(&VARIANT::from(i)) }.ok())
+                    .collect())
+            })
             .unwrap_or_default();
         // In their order (a stack)
         folders.extend(subfolders.into_iter().rev());
