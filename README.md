@@ -14,10 +14,25 @@ Enable the Windows option to scroll inactive windows when hovering over them.
 
 ## Download
 
-1. Download `W10Wheel.rs-<version>.zip` from [Releases](https://github.com/ykon/w10wheel.rs/releases). `W10Wheel.rs-<version>.zip.sha256` has its SHA-256 hash.
-2. Extract it to any folder and run `W10Wheel.exe`.
+Download one of these from [Releases](https://github.com/ykon/w10wheel.rs/releases):
+- `W10Wheel.rs-<version>-setup.exe`: the installer
+- `W10Wheel.rs-<version>.zip`: the zip
 
-`W10Wheel.exe` is not code-signed, so Windows SmartScreen may show "Windows protected your PC" when you run it for the first time.
+### Installer
+
+Run `setup.exe`: W10Wheel.rs is installed in Program Files and added to the Start menu (administrator rights required).
+To update, run the new `setup.exe` (a running W10Wheel, the zip too, is closed).
+If you registered the auto start from the zip, run the installed W10Wheel as administrator and register it again in the General page of the settings (the old registration is replaced).
+Uninstall it from Settings > Apps; the auto start registered by W10Wheel is removed too.
+Your settings files (`.W10Wheel.properties` etc.) stay in your user folder. To remove them, open `%USERPROFILE%` in File Explorer after uninstalling and delete the `.W10Wheel.*` files.
+
+### Zip
+
+Extract it to any folder and run `W10Wheel.exe`.
+
+### SmartScreen
+
+`W10Wheel.exe` and `setup.exe` are not code-signed, so Windows SmartScreen may show "Windows protected your PC" when you run it for the first time.
 If you downloaded it from the Releases page above, click "More info" and then "Run anyway".
 
 ## Usage
@@ -38,10 +53,11 @@ Requires Rust (stable, the MSVC toolchain) and the Windows SDK (`rc.exe`).
 ```
 cargo build --release --locked
 ```
-`target\release\W10Wheel.exe` is built. To build the distribution zip and its SHA-256 (`artifacts\W10Wheel.rs-<version>.zip`, `.zip.sha256`), with PowerShell 7:
+`target\release\W10Wheel.exe` is built. To build the distribution zip and the installer (`artifacts\W10Wheel.rs-<version>.zip`, `-setup.exe`), with PowerShell 7:
 ```
 pwsh build/package.ps1
 ```
+The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (e.g. `winget install JRSoftware.InnoSetup`); without it, only the zip is built.
 
 ## License
 
@@ -73,21 +89,21 @@ Java 版・.NET 版とは `%TEMP%\W10Wheel.lock` で多重起動を排他する�
 cargo test --locked
 ```
 
-## 配布用 zip
+## 配布用 zip・インストーラー
 
 ```powershell
 pwsh build/package.ps1 -Offline
 ```
 
-`artifacts\W10Wheel.rs-<バージョン>.zip`（`W10Wheel.exe` と `Readme.ja.txt` / `License.txt` / `Library.txt` / `AccelTable.txt`）と、その SHA-256 を書いた `.zip.sha256` が生成されます。バージョンは `Cargo.toml` から読み、`dist/Readme.ja.txt` のバージョンと履歴の行が一致しない場合はエラーになります。`-Offline` は取得済みのクレートでビルドします（GitHub Actions では付けません）。PowerShell 7（`pwsh`）が必要です。
+`artifacts\W10Wheel.rs-<バージョン>.zip`（`W10Wheel.exe` と `Readme.ja.txt` / `License.txt` / `Library.txt` / `AccelTable.txt`）と、同じファイルをインストールする `artifacts\W10Wheel.rs-<バージョン>-setup.exe`（`build/W10Wheel.iss`）が生成されます。インストーラーには [Inno Setup 6](https://jrsoftware.org/isinfo.php) が必要で（例: `winget install JRSoftware.InnoSetup`）、無い場合は zip だけを作ります。バージョンは `Cargo.toml` から読み、`dist/Readme.ja.txt` のバージョンと履歴の行が一致しない場合はエラーになります。`-Offline` は取得済みのクレートでビルドします（GitHub Actions では付けません）。PowerShell 7（`pwsh`）が必要です。
 
 ## リリース
 
 1. `Cargo.toml` の `version` と `dist/Readme.ja.txt`（バージョンと履歴の行）を更新し、`dist/release-notes/v<バージョン>.md` にリリースノートを書きます。
 2. コミットし、バージョンと同じタグを push します（例: `git tag v2.10.0` → `git push origin v2.10.0`）。
-3. GitHub Actions（`.github/workflows/build.yml`）がテスト・ビルドを行い、zip と `.sha256` を添付した下書きのリリースを作成します。GitHub で内容を確認して公開してください。
+3. GitHub Actions（`.github/workflows/build.yml`）がテスト・ビルドを行い、zip とインストーラーを添付した下書きのリリースを作成します。GitHub で内容を確認して公開してください。
 
-push と pull request でも同じテスト・ビルドが行われ、zip と `.sha256` がワークフローの成果物としてアップロードされます。
+push と pull request でも同じテスト・ビルドが行われ、zip とインストーラーがワークフローの成果物としてアップロードされます。
 
 ## 実装の概要
 

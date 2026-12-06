@@ -1,9 +1,11 @@
 name: Build
 
-# - push / pull request: test, build and upload the zip and its SHA-256 as workflow artifacts
-#   (W10Wheel.rs-<version>.zip, W10Wheel.rs-<version>.zip.sha256)
+# - push / pull request: test, build and upload the zip and the installer as workflow artifacts
+#   (W10Wheel.rs-<version>.zip, W10Wheel.rs-<version>-setup.exe: the same files, installed by
+#   Inno Setup)
 # - tag v* (e.g. v2.10.0): additionally create a draft GitHub Release with both files, its notes
-#   from dist/release-notes/<tag>.md (reviewed and published on GitHub)
+#   from dist/release-notes/<tag>.md (reviewed and published on GitHub). GitHub shows the SHA-256
+#   of each file of the release.
 on:
   push:
     branches: [master]
@@ -29,6 +31,17 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      # For the installer (build/W10Wheel.iss): package.ps1 fails without it in CI
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue) { exit 0 }
+          # Where package.ps1 looks too (Find-Iscc)
+          if (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") { exit 0 }
+          if (Test-Path "$env:ProgramFiles\Inno Setup 6\ISCC.exe") { exit 0 }
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed (exit code $LASTEXITCODE)" }
 
       - name: Build and package
         id: package
@@ -56,7 +69,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          path: artifacts/W10Wheel.rs-${{ steps.package.outputs.version }}.zip.sha256
+          path: artifacts/W10Wheel.rs-${{ steps.package.outputs.version }}-setup.exe
           archive: false
           if-no-files-found: error
 
@@ -78,7 +91,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: W10Wheel.rs-${{ needs.build.outputs.version }}.zip.sha256
+          name: W10Wheel.rs-${{ needs.build.outputs.version }}-setup.exe
           path: artifacts
 
       - name: Create draft release
@@ -98,14 +111,7 @@ jobs:
             echo "$file"
           }
           zip=$(find_file "W10Wheel.rs-${VERSION}.zip") || exit 1
-          sha=$(find_file "W10Wheel.rs-${VERSION}.zip.sha256") || exit 1
-          # The hash was made by the build job: check that the zip is still that one
-          expected=$(cut -d' ' -f1 "$sha")
-          actual=$(sha256sum "$zip" | cut -d' ' -f1)
-          if [ "$expected" != "$actual" ]; then
-            echo "SHA-256 mismatch: $sha has $expected, the zip is $actual" >&2
-            exit 1
-          fi
+          setup=$(find_file "W10Wheel.rs-${VERSION}-setup.exe") || exit 1
           # The release notes written for this version, else the history line of the Readme
           notes_file="dist/release-notes/${TAG}.md"
           if [ -f "$notes_file" ]; then
@@ -114,7 +120,7 @@ jobs:
             notes=$(grep -m1 -F ": v${VERSION}:" dist/Readme.ja.txt | tr -d '\r' | sed 's/^[[:space:]]*//' || true)
             notes_args=(--notes "${notes:-W10Wheel.rs v${VERSION}}")
           fi
-          gh release create "$TAG" "$zip" "$sha" \
+          gh release create "$TAG" "$zip" "$setup" \
             --draft \
             --verify-tag \
             --title "${VERSION}" \
