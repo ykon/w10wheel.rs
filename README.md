@@ -34,6 +34,7 @@ Extract it to any folder and run `W10Wheel.exe`.
 
 `W10Wheel.exe` and `setup.exe` are not code-signed, so Windows SmartScreen may show "Windows protected your PC" when you run it for the first time.
 If you downloaded it from the Releases page above, click "More info" and then "Run anyway".
+In Microsoft Edge, the download of `setup.exe` may be blocked as "not commonly downloaded": click it in the downloads list, then the arrow next to "Delete", and choose "Keep anyway" (the zip is not blocked this way).
 
 ## Usage
 
@@ -107,7 +108,7 @@ push と pull request でも同じテスト・ビルドが行われ、zip とイ
 
 ## 実装の概要
 
-Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップ、2.12.0 の UWP アプリの除外、2.13.0 の一時停止（Pause）とコマンドの変更、2.14.0 の横スクロール互換、2.15.0 のノッチ音を実装しています。
+Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップ、2.12.0 の UWP アプリの除外、2.13.0 の一時停止（Pause）とコマンドの変更、2.14.0 の横スクロール互換、2.15.0 のノッチ音、2.16.0 の自動起動とインストーラーを実装しています。
 
 - **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier`・文字コード（UTF-8 / BOM 付き UTF-16 / UTF-32）・改行コードを保持します。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
 - **設定画面・トレイ**:
