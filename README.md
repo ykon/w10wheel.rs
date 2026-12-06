@@ -44,7 +44,7 @@ Choose Remap Settings... to replace mouse buttons with other buttons (as adminis
 The settings files (`.W10Wheel*.properties`, `.W10Wheel*.exclusions` and `.W10Wheel*.hscroll` in your user folder) are shared with the Java and .NET versions, and `.W10Wheel.remap` with the .NET version. Only one W10Wheel runs at a time: exit the running one first.
 
 Commands for the running W10Wheel (also of the Java and .NET versions): `W10Wheel.exe --sendExit`, `--sendPause [true | false]` (formerly `--sendPassMode`), `--sendReloadProp` and `--sendInitState`.
-See `Readme.ja.txt` in the zip for the details (in Japanese).
+See `Readme.ja.txt` (in the zip and the installed folder) for the details (in Japanese).
 The [Wiki of the .NET version](https://github.com/ykon/w10wheel.net/wiki) may also help: it describes the .NET version, which works the same in most ways, though not every detail may match.
 
 ## Build
@@ -65,7 +65,7 @@ The MIT License
 
 ---
 
-以下は日本語の開発者向けの説明です。利用者向けの説明は配布 zip の `Readme.ja.txt`（`dist/Readme.ja.txt`）にあります。
+以下は日本語の開発者向けの説明です。利用者向けの説明は zip とインストール先にある `Readme.ja.txt`（`dist/Readme.ja.txt`）にあります。
 
 ## ビルド
 

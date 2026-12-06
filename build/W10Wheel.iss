@@ -261,8 +261,8 @@ begin
   end;
 end;
 
-// The auto starts registered by W10Wheel (AutoStart: the task "W10Wheel-<SID>" in the root folder
-// of Task Scheduler, one per user) for the W10Wheel.exe being uninstalled: they would run nothing
+// The auto starts registered by W10Wheel (autostart.rs: the task "W10Wheel-<SID>" in the root
+// folder of Task Scheduler, one per user) for the W10Wheel.exe being uninstalled: they would run nothing
 // once it is gone. Those of every user: the uninstaller runs as administrator. Other tasks (made by
 // hand, or for another W10Wheel.exe) are left as they are.
 // None is a reason to stop the uninstall: the user can delete them in Task Scheduler. Each task is
