@@ -41,14 +41,29 @@ URL:
                 Windows 10: 設定 > デバイス > マウス
 
 インストール:
-        Releases から W10Wheel.rs-<バージョン>.zip をダウンロードし、
-        任意のフォルダに展開して W10Wheel.exe を実行してください。
+        Releases から次のどちらかをダウンロードしてください。
          https://github.com/ykon/w10wheel.rs/releases
-        W10Wheel.rs-<バージョン>.zip.sha256 に zip の SHA-256 が書かれています。
-        (PowerShell の Get-FileHash で確認できます)
+        W10Wheel.rs-<バージョン>-setup.exe: インストーラー版
+        W10Wheel.rs-<バージョン>.zip: zip 版
+
+        インストーラー版:
+                setup.exe を実行すると Program Files にインストールされ、
+                スタートメニューに W10Wheel.rs が追加されます。(管理者権限が必要です)
+                更新するときは、新しい setup.exe を実行してください。
+                (実行中の W10Wheel は zip 版も含めて自動で終了します)
+                zip 版で自動起動を登録していた場合は、インストールした W10Wheel を管理者として起動し、
+                設定の「全般」で登録し直してください。(以前の登録は置き換えられます)
+                アンインストールは「設定 > アプリ」から行えます。
+                W10Wheel で登録した自動起動も削除されます。
+                設定ファイル (.W10Wheel.properties など) はユーザーディレクトリに残ります。
+                不要なら、アンインストール後にエクスプローラーのアドレス欄に
+                %USERPROFILE% と入力して開き、.W10Wheel.* のファイルを削除してください。
+
+        zip 版:
+                任意のフォルダに展開して W10Wheel.exe を実行してください。
 
         SmartScreen の警告:
-                W10Wheel.exe にはコード署名がないため、初めて実行したときに
+                W10Wheel.exe と setup.exe にはコード署名がないため、初めて実行したときに
                 「Windows によって PC が保護されました」と表示されることがあります。
                 上記の Releases からダウンロードしたものであれば、
                 「詳細情報」をクリックしてから「実行」を選んでください。
