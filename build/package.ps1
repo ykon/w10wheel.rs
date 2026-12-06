@@ -84,8 +84,10 @@ if ($exeVersion -ne $version) {
 $name = "W10Wheel.rs-$version"
 $staging = Join-Path $OutDir $name
 $zip = Join-Path $OutDir "$name.zip"
+$setupPath = Join-Path $OutDir "$name-setup.exe"
 
-foreach ($old in $staging, $zip) {
+# The installer too, made or not below: one of before would not hold the files of the new zip
+foreach ($old in $staging, $zip, $setupPath) {
     if (Test-Path $old) { Remove-Item $old -Recurse -Force }
 }
 New-Item $staging -ItemType Directory -Force | Out-Null
@@ -121,8 +123,7 @@ function Find-Iscc {
 $setup = $null
 $iscc = Find-Iscc
 if ($iscc) {
-    $setup = Join-Path $OutDir "$name-setup.exe"
-    if (Test-Path $setup) { Remove-Item $setup -Force }
+    $setup = $setupPath
     & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$staging" "/DOutputDir=$OutDir" (Join-Path $PSScriptRoot 'W10Wheel.iss') | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit code $LASTEXITCODE)" }
     Write-Host ("Created: {0} ({1:N0} bytes)" -f $setup, (Get-Item $setup).Length)
