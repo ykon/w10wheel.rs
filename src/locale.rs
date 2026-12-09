@@ -191,6 +191,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Dragged Lock" => "ドラッグ後固定",
         "Simultaneous press time" => "同時押し判定時間",
         "Scroll mode lock time" => "スクロールモード固定判定時間",
+        "Drag threshold" => "ドラッグ閾値",
         "Scrolling is disabled" => "スクロール機能が無効になっています",
         "The mouse buttons that start scroll mode\nUnchecked: no mouse trigger (the keyboard trigger only)" => {
             "スクロールモードを始めるマウスのボタンです\nチェックを外すとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
@@ -209,6 +210,9 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         }
         "A trigger released within this time locks scroll mode" => {
             "この時間内にトリガーを離すと、スクロールモードに固定します"
+        }
+        "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click" => {
+            "Drag のトリガーでこの値以下の移動ではスクロールせず、ボタンを離すとクリックを送ります"
         }
 
         // Scroll Page
