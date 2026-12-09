@@ -49,6 +49,7 @@ pub mod keys {
     pub const FIRST_MIN_THRESHOLD: &str = "firstMinThreshold";
     pub const SWITCHING_THRESHOLD: &str = "switchingThreshold";
     pub const NOTCH_SOUND_VOLUME: &str = "notchSoundVolume";
+    pub const DRAG_THRESHOLD: &str = "dragThreshold";
 
     // Read-only custom acceleration table arrays
     pub const CUSTOM_ACCEL_THRESHOLD: &str = "customAccelThreshold";
@@ -65,6 +66,7 @@ pub const H_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
 pub const FIRST_MIN_THRESHOLD_RANGE: RangeInclusive<i32> = 1..=10;
 pub const SWITCHING_THRESHOLD_RANGE: RangeInclusive<i32> = 10..=500;
 pub const NOTCH_SOUND_VOLUME_RANGE: RangeInclusive<i32> = 1..=100;
+pub const DRAG_THRESHOLD_RANGE: RangeInclusive<i32> = 0..=500;
 
 /// Kensington MouseWorks default acceleration thresholds.
 pub const DEFAULT_ACCEL_THRESHOLD: [i32; 12] = [1, 2, 3, 5, 7, 10, 14, 20, 30, 43, 63, 91];
@@ -347,6 +349,7 @@ pub struct Config {
     pub first_min_threshold: i32,
     pub switching_threshold: i32,
     pub notch_sound_volume: i32,
+    pub drag_threshold: i32,
 }
 
 impl Default for Config {
@@ -394,6 +397,7 @@ impl Config {
             first_min_threshold: 5,
             switching_threshold: 50,
             notch_sound_volume: 50,
+            drag_threshold: 0,
         }
     }
 
@@ -525,12 +529,18 @@ impl Config {
             NOTCH_SOUND_VOLUME_RANGE,
             &mut config.notch_sound_volume,
         );
+        apply_int(
+            map,
+            keys::DRAG_THRESHOLD,
+            DRAG_THRESHOLD_RANGE,
+            &mut config.drag_threshold,
+        );
 
         let custom_table = parse_custom_table(map);
         (config, custom_table)
     }
 
-    /// Serializes all 33 persisted settings into sorted property pairs.
+    /// Serializes all 34 persisted settings into sorted property pairs.
     pub fn to_property_map(&self) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
         map.insert(
@@ -594,6 +604,7 @@ impl Config {
             (keys::FIRST_MIN_THRESHOLD, self.first_min_threshold),
             (keys::SWITCHING_THRESHOLD, self.switching_threshold),
             (keys::NOTCH_SOUND_VOLUME, self.notch_sound_volume),
+            (keys::DRAG_THRESHOLD, self.drag_threshold),
         ] {
             map.insert(key.into(), value.to_string());
         }
@@ -720,9 +731,10 @@ mod tests {
         assert!(!cfg.notch_sound);
         assert_eq!(cfg.notch_sound_type, NotchSoundKind::Ratchet);
         assert_eq!(cfg.notch_sound_volume, 50);
+        assert_eq!(cfg.drag_threshold, 0);
 
         let serialized = cfg.to_property_map();
-        assert_eq!(serialized.len(), 33);
+        assert_eq!(serialized.len(), 34);
         assert!(!serialized.contains_key("passMode"));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_THRESHOLD));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_MULTIPLIER));
@@ -894,6 +906,33 @@ mod tests {
         assert_eq!(map.get(keys::NOTCH_SOUND).map(String::as_str), Some("true"));
         assert_eq!(map.get(keys::NOTCH_SOUND_TYPE).map(String::as_str), Some("Click"));
         assert_eq!(map.get(keys::NOTCH_SOUND_VOLUME).map(String::as_str), Some("1"));
+        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
+    }
+
+    #[test]
+    fn drag_threshold_is_loaded_in_0_500_else_its_default_0() {
+        let load = |value: Option<&str>| {
+            let map: BTreeMap<String, String> = value
+                .map(|v| (keys::DRAG_THRESHOLD.to_owned(), v.to_owned()))
+                .into_iter()
+                .collect();
+            Config::from_property_map(&map, UiLanguage::En).0.drag_threshold
+        };
+        assert_eq!(Config::default().drag_threshold, 0);
+        assert_eq!(load(Some("500")), 500);
+        assert_eq!(load(Some("7")), 7);
+        assert_eq!(load(Some("501")), 0);
+        assert_eq!(load(Some("-1")), 0);
+        assert_eq!(load(Some("x")), 0);
+        // Missing (the properties of 2.16.0 and before)
+        assert_eq!(load(None), 0);
+
+        let cfg = Config {
+            drag_threshold: 7,
+            ..Config::default()
+        };
+        let map = cfg.to_property_map();
+        assert_eq!(map.get(keys::DRAG_THRESHOLD).map(String::as_str), Some("7"));
         assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
     }
 

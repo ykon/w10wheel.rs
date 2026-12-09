@@ -174,6 +174,7 @@ const ID_KB_CHK: u16 = 214;
 const ID_KB_COMBO: u16 = 215;
 const ID_POLL_TIMEOUT_EDIT: u16 = 216;
 const ID_SCROLL_LOCKTIME_EDIT: u16 = 217;
+const ID_DRAG_THRESHOLD_EDIT: u16 = 218;
 
 // Page 2: Scroll
 const ID_CURSOR_CHANGE_CHK: u16 = 220;
@@ -507,6 +508,7 @@ struct SettingsState {
     kb_combo: Handle,
     poll_timeout_lbl: Handle,
     scroll_locktime_lbl: Handle,
+    drag_threshold_lbl: Handle,
     trigger_status_lbl: Handle,
 
     // Page 2
@@ -683,6 +685,7 @@ impl SettingsWindow {
             kb_combo: null_mut(),
             poll_timeout_lbl: null_mut(),
             scroll_locktime_lbl: null_mut(),
+            drag_threshold_lbl: null_mut(),
             trigger_status_lbl: null_mut(),
             cursor_change_chk: null_mut(),
             horizontal_chk: null_mut(),
@@ -1730,7 +1733,18 @@ impl SettingsState {
             "A trigger released within this time locks scroll mode",
             "scrollLocktime",
         );
-        self.trigger_status_lbl = self.add_note(1, None, NoteKind::Warning, 192, 248, 400, 22);
+        self.drag_threshold_lbl = self.add_number_row(
+            1,
+            "Drag threshold",
+            244,
+            ID_DRAG_THRESHOLD_EDIT,
+            0,
+            500,
+            None,
+            "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
+            "dragThreshold",
+        );
+        self.trigger_status_lbl = self.add_note(1, None, NoteKind::Warning, 192, 280, 400, 22);
 
         // Page 2: Scroll
         self.cursor_change_chk = self.add_checkbox(
@@ -2465,6 +2479,15 @@ impl SettingsState {
                 ID_SCROLL_LOCKTIME_EDIT,
                 lock_en,
                 cfg.scroll_locktime,
+            );
+            enable_number_row(
+                &mut self.disabled_labels,
+                self.drag_threshold_lbl,
+                &mut self.numbers,
+                keep_pending,
+                ID_DRAG_THRESHOLD_EDIT,
+                cfg.first_trigger.is_drag(),
+                cfg.drag_threshold,
             );
             // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
             // (as .NET: only as administrator, where it works)
@@ -3293,6 +3316,7 @@ impl SettingsState {
             let target = match edit_id {
                 ID_POLL_TIMEOUT_EDIT => &mut cfg.poll_timeout,
                 ID_SCROLL_LOCKTIME_EDIT => &mut cfg.scroll_locktime,
+                ID_DRAG_THRESHOLD_EDIT => &mut cfg.drag_threshold,
                 ID_V_THRESH_EDIT => &mut cfg.vertical_threshold,
                 ID_H_THRESH_EDIT => &mut cfg.horizontal_threshold,
                 ID_WHEEL_DELTA_EDIT => &mut cfg.wheel_delta,

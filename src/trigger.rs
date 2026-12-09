@@ -18,6 +18,9 @@ pub struct TriggerConfig {
     pub poll_timeout_ms: u32,
     pub scroll_locktime_ms: u32,
     pub dragged_lock: bool,
+    /// The move (pixels, each axis added up) that the press of a drag trigger must pass to be a
+    /// drag: 0, any move
+    pub drag_threshold: u32,
     pub send_middle_click: bool,
     pub keyboard_hook: bool,
     pub target_vk_code: TriggerKey,
@@ -30,6 +33,7 @@ impl TriggerConfig {
             poll_timeout_ms: config.poll_timeout.clamp(50, 500) as u32,
             scroll_locktime_ms: config.scroll_locktime.clamp(150, 500) as u32,
             dragged_lock: config.dragged_lock,
+            drag_threshold: config.drag_threshold.clamp(0, 500) as u32,
             send_middle_click: config.send_middle_click,
             keyboard_hook: config.keyboard_hook,
             target_vk_code: config.target_vk_code,
@@ -447,8 +451,12 @@ enum ScrollKind {
     Drag {
         button: MouseButton,
         start: Point,
-        /// A move away from the start seen by the hook while pressed, or a scroll
+        /// A move away from the start seen by the hook while pressed (past dragThreshold), or a
+        /// scroll
         moved: bool,
+        /// The moves seen by the hook added up by axis (the distances of each from the start: the
+        /// cursor stays there), until one of them is more than dragThreshold
+        moves: (u32, u32),
     },
     /// The pair of the LR, Left and Right triggers: the second up releases the scroll within the
     /// locktime
@@ -495,6 +503,7 @@ impl ActiveScroll {
                 button,
                 start,
                 moved: false,
+                moves: (0, 0),
             },
             released: false,
             started_at,
@@ -678,14 +687,23 @@ impl TriggerEngine {
             return true;
         }
         if let Some(scroll) = &mut self.scroll {
+            // A drag once the moves added up by axis pass dragThreshold (e.g. the slight drift of a
+            // pointing stick is not): until then nothing is scrolled (on_raw_motion), and the up
+            // resends the click
             if !scroll.released
-                && let ScrollKind::Drag { start, moved, .. } = &mut scroll.kind
+                && let ScrollKind::Drag { start, moved, moves, .. } = &mut scroll.kind
+                && !*moved
                 && !event.injected
                 && event.point != *start
             {
-                *moved = true;
-                scroll.session.on_drag_cursor_move(&self.config.scroll);
-                self.sync_cursor(host);
+                moves.0 = moves.0.saturating_add(start.x.abs_diff(event.point.x));
+                moves.1 = moves.1.saturating_add(start.y.abs_diff(event.point.y));
+                let threshold = self.config.trigger.drag_threshold;
+                if moves.0 > threshold || moves.1 > threshold {
+                    *moved = true;
+                    scroll.session.on_drag_cursor_move(&self.config.scroll);
+                    self.sync_cursor(host);
+                }
             }
             return false;
         }
@@ -1261,6 +1279,12 @@ impl TriggerEngine {
         if (time.wrapping_sub(scroll.started_at) as i32) < 0 {
             return;
         }
+        // Held while the move of a drag trigger is within dragThreshold (handle_mouse_move)
+        if matches!(scroll.kind, ScrollKind::Drag { moved: false, .. })
+            && self.config.trigger.drag_threshold > 0
+        {
+            return;
+        }
         let events = scroll.session.process_raw_motion(dx, dy, &self.config.scroll);
         if !events.is_empty() {
             if let ScrollKind::Drag { moved, .. } = &mut scroll.kind {
@@ -1307,7 +1331,9 @@ impl TriggerEngine {
     }
 
     pub fn set_config(&mut self, config: EngineConfig, host: &mut impl TriggerHost) {
-        let trigger_changed = self.config.trigger != config.trigger;
+        // dragThreshold alone keeps the presses (as .NET for a number): it is read at each move
+        let without_threshold = |t: TriggerConfig| TriggerConfig { drag_threshold: 0, ..t };
+        let trigger_changed = without_threshold(self.config.trigger) != without_threshold(config.trigger);
         let was_active = self.remap_state() == RemapState::Active;
         self.config = config;
         // A trigger that pauses the mapping, or a change back: reset as for Apply (as .NET,
@@ -3388,6 +3414,63 @@ mod tests {
         assert!(!engine.is_scrolling());
         assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(right), 40, 40, 450), &mut host), HookDecision::Suppress);
         assert!(!has_click(&mut host));
+    }
+
+    fn has_wheel(host: &mut MockHost) -> bool {
+        host.take_calls().iter().any(|c| matches!(c, HostCall::Wheel(..)))
+    }
+
+    #[test]
+    fn drag_within_drag_threshold_is_a_click_with_nothing_scrolled() {
+        let right = MouseButton::Right;
+        let mouse = |engine: &mut TriggerEngine, host: &mut MockHost, kind, x, time| {
+            engine.handle_mouse(phys_mouse(kind, x, 10, time), host)
+        };
+
+        // The moves added up by axis (x: 2 + 3) are within it: the scroll is held (Raw Input
+        // dropped), the up ends the scroll and the click is resent
+        let (mut engine, _tags, mut host) = drag_engine(true);
+        engine.config.trigger.drag_threshold = 5;
+        mouse(&mut engine, &mut host, HookMouseKind::Down(right), 10, 100);
+        assert_eq!(mouse(&mut engine, &mut host, HookMouseKind::Move, 12, 110), HookDecision::Suppress);
+        engine.on_raw_motion(0, 30, 115, &mut host);
+        mouse(&mut engine, &mut host, HookMouseKind::Move, 13, 120);
+        engine.on_raw_motion(0, 30, 125, &mut host);
+        assert!(!has_wheel(&mut host));
+        assert_eq!(mouse(&mut engine, &mut host, HookMouseKind::Up(right), 10, 200), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
+        assert!(has_click(&mut host));
+
+        // A move back and forth adds up too (x: 3 + 3): past it, a drag, it scrolls from then,
+        // released (draggedLock) with no click
+        mouse(&mut engine, &mut host, HookMouseKind::Down(right), 10, 300);
+        mouse(&mut engine, &mut host, HookMouseKind::Move, 13, 310);
+        mouse(&mut engine, &mut host, HookMouseKind::Move, 7, 320);
+        engine.on_raw_motion(0, 30, 325, &mut host);
+        assert!(has_wheel(&mut host));
+        mouse(&mut engine, &mut host, HookMouseKind::Up(right), 10, 400);
+        assert!(engine.is_scrolling());
+        mouse(&mut engine, &mut host, HookMouseKind::Down(right), 10, 500);
+        assert!(!engine.is_scrolling());
+        mouse(&mut engine, &mut host, HookMouseKind::Up(right), 10, 550);
+        assert!(!has_click(&mut host));
+
+        // Changed while pressed: the press is kept, its up resends the click
+        mouse(&mut engine, &mut host, HookMouseKind::Down(right), 10, 600);
+        let mut config = engine.config.clone();
+        config.trigger.drag_threshold = 7;
+        engine.set_config(config, &mut host);
+        assert!(engine.is_scrolling());
+        mouse(&mut engine, &mut host, HookMouseKind::Up(right), 10, 700);
+        assert!(!engine.is_scrolling());
+        assert!(has_click(&mut host));
+
+        // The single trigger scrolls at once
+        let (mut engine, _tags, mut host) = base_engine(Trigger::Middle);
+        engine.config.trigger.drag_threshold = 5;
+        mouse(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 10, 100);
+        engine.on_raw_motion(0, 30, 110, &mut host);
+        assert!(has_wheel(&mut host));
     }
 
     #[test]
