@@ -1331,7 +1331,9 @@ impl TriggerEngine {
     }
 
     pub fn set_config(&mut self, config: EngineConfig, host: &mut impl TriggerHost) {
-        let trigger_changed = self.config.trigger != config.trigger;
+        // dragThreshold alone keeps the presses (as .NET for a number): it is read at each move
+        let without_threshold = |t: TriggerConfig| TriggerConfig { drag_threshold: 0, ..t };
+        let trigger_changed = without_threshold(self.config.trigger) != without_threshold(config.trigger);
         let was_active = self.remap_state() == RemapState::Active;
         self.config = config;
         // A trigger that pauses the mapping, or a change back: reset as for Apply (as .NET,
@@ -3452,6 +3454,16 @@ mod tests {
         assert!(!engine.is_scrolling());
         mouse(&mut engine, &mut host, HookMouseKind::Up(right), 10, 550);
         assert!(!has_click(&mut host));
+
+        // Changed while pressed: the press is kept, its up resends the click
+        mouse(&mut engine, &mut host, HookMouseKind::Down(right), 10, 600);
+        let mut config = engine.config.clone();
+        config.trigger.drag_threshold = 7;
+        engine.set_config(config, &mut host);
+        assert!(engine.is_scrolling());
+        mouse(&mut engine, &mut host, HookMouseKind::Up(right), 10, 700);
+        assert!(!engine.is_scrolling());
+        assert!(has_click(&mut host));
 
         // The single trigger scrolls at once
         let (mut engine, _tags, mut host) = base_engine(Trigger::Middle);
