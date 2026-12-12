@@ -37,6 +37,11 @@ pub mod keys {
     pub const FIRST_PREFER_VERTICAL: &str = "firstPreferVertical";
     pub const ADMIN_CHECK: &str = "adminCheck";
     pub const NOTCH_SOUND: &str = "notchSound";
+    pub const IGNORE_DRAG_WITH_SHIFT: &str = "ignoreDragWithShift";
+    pub const IGNORE_DRAG_WITH_CTRL: &str = "ignoreDragWithCtrl";
+    pub const IGNORE_DRAG_WITH_ALT: &str = "ignoreDragWithAlt";
+    pub const IGNORE_DRAG_WITH_WIN: &str = "ignoreDragWithWin";
+    pub const REINSTALL_HOOKS: &str = "reinstallHooks";
 
     // Integer settings
     pub const POLL_TIMEOUT: &str = "pollTimeout";
@@ -338,6 +343,16 @@ pub struct Config {
     pub first_prefer_vertical: bool,
     pub admin_check: bool,
     pub notch_sound: bool,
+    /// The modifier keys that, pressed with a drag trigger, keep it from being one (e.g. Alt with
+    /// RightDrag for a window tool's Alt + right drag): the button works as it is
+    pub ignore_drag_with_shift: bool,
+    pub ignore_drag_with_ctrl: bool,
+    pub ignore_drag_with_alt: bool,
+    pub ignore_drag_with_win: bool,
+    /// Whether the hooks are installed again after a resume or an unlock, first in the chain
+    /// again. Off, the software that installed its hook after W10Wheel keeps the input first
+    /// (e.g. PowerToys Grab and Move, which needs its Alt + right drag).
+    pub reinstall_hooks: bool,
 
     pub poll_timeout: i32,
     pub scroll_locktime: i32,
@@ -386,6 +401,11 @@ impl Config {
             first_prefer_vertical: true,
             admin_check: true,
             notch_sound: false,
+            ignore_drag_with_shift: false,
+            ignore_drag_with_ctrl: false,
+            ignore_drag_with_alt: false,
+            ignore_drag_with_win: false,
+            reinstall_hooks: true,
 
             poll_timeout: 200,
             scroll_locktime: 200,
@@ -468,6 +488,11 @@ impl Config {
         );
         apply_bool(map, keys::ADMIN_CHECK, &mut config.admin_check);
         apply_bool(map, keys::NOTCH_SOUND, &mut config.notch_sound);
+        apply_bool(map, keys::IGNORE_DRAG_WITH_SHIFT, &mut config.ignore_drag_with_shift);
+        apply_bool(map, keys::IGNORE_DRAG_WITH_CTRL, &mut config.ignore_drag_with_ctrl);
+        apply_bool(map, keys::IGNORE_DRAG_WITH_ALT, &mut config.ignore_drag_with_alt);
+        apply_bool(map, keys::IGNORE_DRAG_WITH_WIN, &mut config.ignore_drag_with_win);
+        apply_bool(map, keys::REINSTALL_HOOKS, &mut config.reinstall_hooks);
 
         apply_int(
             map,
@@ -589,6 +614,11 @@ impl Config {
             (keys::FIRST_PREFER_VERTICAL, self.first_prefer_vertical),
             (keys::ADMIN_CHECK, self.admin_check),
             (keys::NOTCH_SOUND, self.notch_sound),
+            (keys::IGNORE_DRAG_WITH_SHIFT, self.ignore_drag_with_shift),
+            (keys::IGNORE_DRAG_WITH_CTRL, self.ignore_drag_with_ctrl),
+            (keys::IGNORE_DRAG_WITH_ALT, self.ignore_drag_with_alt),
+            (keys::IGNORE_DRAG_WITH_WIN, self.ignore_drag_with_win),
+            (keys::REINSTALL_HOOKS, self.reinstall_hooks),
         ] {
             map.insert(key.into(), value.to_string());
         }
@@ -732,9 +762,14 @@ mod tests {
         assert_eq!(cfg.notch_sound_type, NotchSoundKind::Ratchet);
         assert_eq!(cfg.notch_sound_volume, 50);
         assert_eq!(cfg.drag_threshold, 0);
+        assert!(!cfg.ignore_drag_with_shift);
+        assert!(!cfg.ignore_drag_with_ctrl);
+        assert!(!cfg.ignore_drag_with_alt);
+        assert!(!cfg.ignore_drag_with_win);
+        assert!(cfg.reinstall_hooks);
 
         let serialized = cfg.to_property_map();
-        assert_eq!(serialized.len(), 34);
+        assert_eq!(serialized.len(), 39);
         assert!(!serialized.contains_key("passMode"));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_THRESHOLD));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_MULTIPLIER));
@@ -933,6 +968,56 @@ mod tests {
         };
         let map = cfg.to_property_map();
         assert_eq!(map.get(keys::DRAG_THRESHOLD).map(String::as_str), Some("7"));
+        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
+    }
+
+    #[test]
+    fn modifier_keys_of_the_drag_triggers_and_reinstall_hooks_are_loaded_and_stored() {
+        let load = |pairs: &[(&str, &str)]| {
+            let map: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
+            (
+                [
+                    cfg.ignore_drag_with_shift,
+                    cfg.ignore_drag_with_ctrl,
+                    cfg.ignore_drag_with_alt,
+                    cfg.ignore_drag_with_win,
+                ],
+                cfg.reinstall_hooks,
+            )
+        };
+        // Missing (the properties of 2.17.0 and before): the defaults
+        assert_eq!(load(&[]), ([false; 4], true));
+        // .NET writes "True"/"False"
+        assert_eq!(
+            load(&[
+                (keys::IGNORE_DRAG_WITH_SHIFT, "True"),
+                (keys::IGNORE_DRAG_WITH_CTRL, "true"),
+                (keys::IGNORE_DRAG_WITH_ALT, "TRUE"),
+                (keys::IGNORE_DRAG_WITH_WIN, "True"),
+                (keys::REINSTALL_HOOKS, "False"),
+            ]),
+            ([true; 4], false)
+        );
+        // Invalid: the default
+        assert_eq!(
+            load(&[(keys::IGNORE_DRAG_WITH_ALT, "yes"), (keys::REINSTALL_HOOKS, "no")]),
+            ([false; 4], true)
+        );
+
+        let cfg = Config {
+            ignore_drag_with_alt: true,
+            ignore_drag_with_win: true,
+            reinstall_hooks: false,
+            ..Config::default()
+        };
+        let map = cfg.to_property_map();
+        assert_eq!(map.get(keys::IGNORE_DRAG_WITH_SHIFT).map(String::as_str), Some("false"));
+        assert_eq!(map.get(keys::IGNORE_DRAG_WITH_ALT).map(String::as_str), Some("true"));
+        assert_eq!(map.get(keys::REINSTALL_HOOKS).map(String::as_str), Some("false"));
         assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
     }
 

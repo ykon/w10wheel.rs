@@ -811,12 +811,22 @@ fn unregister_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
 /// hooks are installed some time after the event, after the other software's, and once more later
 /// in case that software was late. Ending a pause that was not on (--sendPause false) does it
 /// at once (see HookApp::set_paused). While paused, none is installed (both are removed).
+/// Not with reinstallHooks off: the order of the hooks is kept then, e.g. the software that
+/// installed its hook after W10Wheel stays first (PowerToys Grab and Move).
 fn schedule_reinstall_hooks(hwnd: Handle, state: &mut TrayHostState) {
     state.reinstall_hooks_step = 1;
-    set_timer(hwnd, REINSTALL_HOOKS_TIMER, REINSTALL_HOOKS_DELAYS_MS[0]);
+    kill_timer(hwnd, REINSTALL_HOOKS_TIMER);
+    if reinstall_hooks_enabled(state) {
+        set_timer(hwnd, REINSTALL_HOOKS_TIMER, REINSTALL_HOOKS_DELAYS_MS[0]);
+    }
 }
 
 fn reinstall_hooks_on_timer(hwnd: Handle, state: &mut TrayHostState) {
+    // Not if turned off since it was scheduled
+    if !reinstall_hooks_enabled(state) {
+        kill_timer(hwnd, REINSTALL_HOOKS_TIMER);
+        return;
+    }
     let _ = state.control.reinstall_hooks();
     match REINSTALL_HOOKS_DELAYS_MS.get(state.reinstall_hooks_step) {
         Some(&delay) => {
@@ -825,6 +835,10 @@ fn reinstall_hooks_on_timer(hwnd: Handle, state: &mut TrayHostState) {
         }
         None => kill_timer(hwnd, REINSTALL_HOOKS_TIMER),
     }
+}
+
+fn reinstall_hooks_enabled(state: &TrayHostState) -> bool {
+    state.shared.borrow().store.config().reinstall_hooks
 }
 
 fn cleanup_tray_resources(hwnd: Handle, state: &mut TrayHostState) {

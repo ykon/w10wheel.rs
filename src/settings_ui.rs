@@ -111,6 +111,8 @@ const NUMBER_SPIN_W: i32 = 34;
 const VALUE_LEFT: i32 = 192 + PAGE_DX;
 const VALUE_MIN_LABEL_W: i32 = 64;
 const VALUE_GAP: i32 = 20;
+/// The indent of the settings under another (Send MiddleClick, Dragged Lock, Not with)
+const IGNORE_DRAG_INDENT: i32 = 20;
 const ES_RIGHT: u32 = WindowsAndMessaging::ES_RIGHT as u32;
 const EN_SETFOCUS: u16 = WindowsAndMessaging::EN_SETFOCUS as u16;
 
@@ -164,6 +166,7 @@ const ID_ADMIN_RESTART_BTN: u16 = 202;
 const ID_ADMIN_CHECK: u16 = 203;
 const ID_AUTOSTART_REGISTER: u16 = 204;
 const ID_AUTOSTART_UNREGISTER: u16 = 205;
+const ID_REINSTALL_HOOKS_CHK: u16 = 206;
 
 // Page 1: Trigger
 const ID_MOUSE_CHK: u16 = 210;
@@ -175,6 +178,16 @@ const ID_KB_COMBO: u16 = 215;
 const ID_POLL_TIMEOUT_EDIT: u16 = 216;
 const ID_SCROLL_LOCKTIME_EDIT: u16 = 217;
 const ID_DRAG_THRESHOLD_EDIT: u16 = 218;
+/// The y of the combo box of the keyboard trigger, as made and as laid out (layout)
+const KB_COMBO_Y: i32 = 168;
+// The modifier keys of the drag triggers (Shift, Ctrl, Alt, Win), past the room of the page
+const ID_IGNORE_DRAG_CHKS: [u16; 4] = [280, 281, 282, 283];
+/// The texts of the check boxes of the modifier keys of the drag triggers, in the order of
+/// ID_IGNORE_DRAG_CHKS
+const IGNORE_DRAG_KEYS: [&str; 4] = ["Shift", "Ctrl", "Alt", "Win"];
+const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is (e.g. Alt + right drag of another tool)";
+const IGNORE_DRAG_PROPS: &str = "ignoreDragWithShift, ignoreDragWithCtrl, ignoreDragWithAlt, ignoreDragWithWin";
+const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input first again, before other software that installs its hook again then (e.g. X-Mouse Button Control)\nUnchecked: the software started after W10Wheel stays first (e.g. PowerToys Grab and Move)";
 
 // Page 2: Scroll
 const ID_CURSOR_CHANGE_CHK: u16 = 220;
@@ -483,6 +496,7 @@ struct SettingsState {
     admin_note_lbl: Handle,
     admin_restart_btn: Handle,
     admin_check: Handle,
+    reinstall_hooks_chk: Handle,
     autostart_lbl: Handle,
     autostart_register_btn: Handle,
     autostart_unregister_btn: Handle,
@@ -504,6 +518,9 @@ struct SettingsState {
     mouse_combo: Handle,
     send_middle_chk: Handle,
     dragged_lock_chk: Handle,
+    /// The label and the check boxes of the modifier keys of the drag triggers (IGNORE_DRAG_KEYS)
+    ignore_drag_lbl: Handle,
+    ignore_drag_chks: [Handle; 4],
     kb_chk: Handle,
     kb_combo: Handle,
     poll_timeout_lbl: Handle,
@@ -670,6 +687,7 @@ impl SettingsWindow {
             admin_note_lbl: null_mut(),
             admin_restart_btn: null_mut(),
             admin_check: null_mut(),
+            reinstall_hooks_chk: null_mut(),
             autostart_lbl: null_mut(),
             autostart_register_btn: null_mut(),
             autostart_unregister_btn: null_mut(),
@@ -681,6 +699,8 @@ impl SettingsWindow {
             mouse_combo: null_mut(),
             send_middle_chk: null_mut(),
             dragged_lock_chk: null_mut(),
+            ignore_drag_lbl: null_mut(),
+            ignore_drag_chks: [null_mut(); 4],
             kb_chk: null_mut(),
             kb_combo: null_mut(),
             poll_timeout_lbl: null_mut(),
@@ -1631,10 +1651,21 @@ impl SettingsState {
             "Asked when W10Wheel is not running as administrator",
             "adminCheck",
         );
+        // See schedule_reinstall_hooks (app)
+        self.reinstall_hooks_chk = self.add_checkbox(
+            0,
+            "Install the hooks again after a resume or an unlock",
+            192,
+            next_y + 26,
+            400,
+            ID_REINSTALL_HOOKS_CHK,
+            REINSTALL_HOOKS_TIP,
+            "reinstallHooks",
+        );
 
         // The auto start: registered and unregistered as administrator only (the task runs with
         // the highest privileges). The buttons in the column of the values (layout_value_columns).
-        let auto_y = next_y + 40;
+        let auto_y = next_y + 66;
         let auto_tip = Some((
             "A task of Task Scheduler: W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control",
             None,
@@ -1689,11 +1720,35 @@ impl SettingsState {
             "After a drag with a Drag trigger, scroll mode stays locked",
             "draggedLock",
         );
+        // The drag triggers only (TriggerEngine::is_ignore_drag_key_down): the check boxes in
+        // the column of the values (layout_value_columns)
+        self.ignore_drag_lbl = self.add_label(
+            1,
+            "Not with",
+            212,
+            142,
+            90,
+            20,
+            0,
+            Some((IGNORE_DRAG_TIP, Some(IGNORE_DRAG_PROPS))),
+        );
+        for (i, key) in IGNORE_DRAG_KEYS.into_iter().enumerate() {
+            self.ignore_drag_chks[i] = self.add_checkbox(
+                1,
+                key,
+                304 + 64 * i as i32,
+                138,
+                60,
+                ID_IGNORE_DRAG_CHKS[i],
+                IGNORE_DRAG_TIP,
+                IGNORE_DRAG_PROPS,
+            );
+        }
         self.kb_chk = self.add_checkbox(
             1,
             "Keyboard",
             192,
-            144,
+            170,
             104,
             ID_KB_CHK,
             "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers",
@@ -1702,7 +1757,7 @@ impl SettingsState {
         self.kb_combo = self.add_combo(
             1,
             304,
-            142,
+            KB_COMBO_Y,
             220,
             240,
             ID_KB_COMBO,
@@ -1714,7 +1769,7 @@ impl SettingsState {
         self.poll_timeout_lbl = self.add_number_row(
             1,
             "Simultaneous press time",
-            180,
+            206,
             ID_POLL_TIMEOUT_EDIT,
             50,
             500,
@@ -1725,7 +1780,7 @@ impl SettingsState {
         self.scroll_locktime_lbl = self.add_number_row(
             1,
             "Scroll mode lock time",
-            212,
+            238,
             ID_SCROLL_LOCKTIME_EDIT,
             150,
             500,
@@ -1736,7 +1791,7 @@ impl SettingsState {
         self.drag_threshold_lbl = self.add_number_row(
             1,
             "Drag threshold",
-            244,
+            270,
             ID_DRAG_THRESHOLD_EDIT,
             0,
             500,
@@ -1744,7 +1799,7 @@ impl SettingsState {
             "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
             "dragThreshold",
         );
-        self.trigger_status_lbl = self.add_note(1, None, NoteKind::Warning, 192, 280, 400, 22);
+        self.trigger_status_lbl = self.add_note(1, None, NoteKind::Warning, 192, 306, 400, 22);
 
         // Page 2: Scroll
         self.cursor_change_chk = self.add_checkbox(
@@ -2405,6 +2460,7 @@ impl SettingsState {
                 enable_window(self.admin_restart_btn, !shared.restarting_admin);
             }
             set_check(self.admin_check, cfg.admin_check);
+            set_check(self.reinstall_hooks_chk, cfg.reinstall_hooks);
             // The state is told by the buttons (Register grayed once registered, Unregister while
             // not)
             let can_change = is_process_elevated() && !shared.restarting_admin;
@@ -2444,6 +2500,19 @@ impl SettingsState {
             enable_window(self.send_middle_chk, cfg.first_trigger.is_single());
             set_check(self.dragged_lock_chk, cfg.dragged_lock);
             enable_window(self.dragged_lock_chk, cfg.first_trigger.is_drag());
+            let ignore_drag = [
+                cfg.ignore_drag_with_shift,
+                cfg.ignore_drag_with_ctrl,
+                cfg.ignore_drag_with_alt,
+                cfg.ignore_drag_with_win,
+            ];
+            for (chk, checked) in self.ignore_drag_chks.into_iter().zip(ignore_drag) {
+                set_check(chk, checked);
+                enable_window(chk, cfg.first_trigger.is_drag());
+            }
+            if !cfg.first_trigger.is_drag() {
+                self.disabled_labels.push(self.ignore_drag_lbl);
+            }
 
             let kb_active = cfg.keyboard_hook && cfg.target_vk_code != TriggerKey::None;
             set_check(self.kb_chk, kb_active);
@@ -2858,7 +2927,7 @@ impl SettingsState {
         move_window(
             self.kb_combo,
             scale(cols[1], dpi),
-            scale(142 + PAGE_DY, dpi),
+            scale(KB_COMBO_Y + PAGE_DY, dpi),
             kb_box_w,
             scale(self.ctrl_logical_height(self.kb_combo, 240), dpi),
         );
@@ -2973,6 +3042,7 @@ impl SettingsState {
         widen(0, logical(self.autostart_lbl));
         widen(1, logical(self.mouse_chk) + CHECK_EXTRA);
         widen(1, logical(self.kb_chk) + CHECK_EXTRA);
+        widen(1, IGNORE_DRAG_INDENT + logical(self.ignore_drag_lbl));
         widen(4, logical(self.notch_sound_chk) + CHECK_EXTRA);
         for nb in &self.numbers {
             widen(nb.page, logical(nb.label_hwnd));
@@ -2996,8 +3066,22 @@ impl SettingsState {
                 move_window(lbl, x, r.top, scale(cols[0] - VALUE_GAP / 2, dpi) - x, r.bottom - r.top);
             }
         }
-        // The buttons of the auto start side by side, as wide as their texts
         let nf = self.normal_font.as_ref().map_or(null_mut(), |f| f.raw());
+        // The modifier keys of the drag triggers: the label indented (as the check boxes under
+        // the mouse trigger), the check boxes side by side from the column, as wide as their texts
+        if let Some(r) = client_rect_of(self.hwnd, self.ignore_drag_lbl) {
+            let x = scale(VALUE_LEFT + IGNORE_DRAG_INDENT, dpi);
+            move_window(self.ignore_drag_lbl, x, r.top, scale(cols[1] - VALUE_GAP / 2, dpi) - x, r.bottom - r.top);
+        }
+        let mut x = scale(cols[1], dpi);
+        for chk in self.ignore_drag_chks {
+            if let Some(r) = client_rect_of(self.hwnd, chk) {
+                let w = measure_text_width(self.hwnd, nf, &get_window_text(chk)) + scale(24, dpi);
+                move_window(chk, x, r.top, w, r.bottom - r.top);
+                x += w + scale(12, dpi);
+            }
+        }
+        // The buttons of the auto start side by side, as wide as their texts
         let mut x = scale(cols[0], dpi);
         for btn in [self.autostart_register_btn, self.autostart_unregister_btn] {
             if let Some(r) = client_rect_of(self.hwnd, btn) {
@@ -3119,6 +3203,10 @@ impl SettingsState {
                 let v = get_check(self.admin_check);
                 self.mutate_config(|cfg| cfg.admin_check = v, false);
             }
+            ID_REINSTALL_HOOKS_CHK if code == BN_CLICKED => {
+                let v = get_check(self.reinstall_hooks_chk);
+                self.mutate_config(|cfg| cfg.reinstall_hooks = v, false);
+            }
 
             ID_MOUSE_CHK if code == BN_CLICKED => {
                 let checked = get_check(self.mouse_chk);
@@ -3143,6 +3231,18 @@ impl SettingsState {
             ID_DRAGGED_LOCK_CHK if code == BN_CLICKED => {
                 let v = get_check(self.dragged_lock_chk);
                 self.mutate_config(|cfg| cfg.dragged_lock = v, false);
+            }
+            _ if code == BN_CLICKED && ID_IGNORE_DRAG_CHKS.contains(&id) => {
+                let [shift, ctrl, alt, win] = self.ignore_drag_chks.map(get_check);
+                self.mutate_config(
+                    |cfg| {
+                        cfg.ignore_drag_with_shift = shift;
+                        cfg.ignore_drag_with_ctrl = ctrl;
+                        cfg.ignore_drag_with_alt = alt;
+                        cfg.ignore_drag_with_win = win;
+                    },
+                    false,
+                );
             }
             ID_KB_CHK if code == BN_CLICKED => {
                 let v = get_check(self.kb_chk);
