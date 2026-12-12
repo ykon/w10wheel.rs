@@ -178,6 +178,8 @@ const ID_KB_COMBO: u16 = 215;
 const ID_POLL_TIMEOUT_EDIT: u16 = 216;
 const ID_SCROLL_LOCKTIME_EDIT: u16 = 217;
 const ID_DRAG_THRESHOLD_EDIT: u16 = 218;
+/// The y of the combo box of the keyboard trigger, as made and as laid out (layout)
+const KB_COMBO_Y: i32 = 168;
 // The modifier keys of the drag triggers (Shift, Ctrl, Alt, Win), past the room of the page
 const ID_IGNORE_DRAG_CHKS: [u16; 4] = [280, 281, 282, 283];
 /// The texts of the check boxes of the modifier keys of the drag triggers, in the order of
@@ -1755,7 +1757,7 @@ impl SettingsState {
         self.kb_combo = self.add_combo(
             1,
             304,
-            168,
+            KB_COMBO_Y,
             220,
             240,
             ID_KB_COMBO,
@@ -2925,7 +2927,7 @@ impl SettingsState {
         move_window(
             self.kb_combo,
             scale(cols[1], dpi),
-            scale(142 + PAGE_DY, dpi),
+            scale(KB_COMBO_Y + PAGE_DY, dpi),
             kb_box_w,
             scale(self.ctrl_logical_height(self.kb_combo, 240), dpi),
         );
