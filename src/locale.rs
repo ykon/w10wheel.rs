@@ -44,6 +44,10 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Asked when W10Wheel is not running as administrator" => {
             "W10Wheel が管理者として実行されていない場合に確認します"
         }
+        "Install the hooks again after a resume or an unlock" => "スリープ復帰とロック解除の後にフックを登録し直す",
+        "W10Wheel gets the mouse input first again, before other software that installs its hook again then (e.g. X-Mouse Button Control)\nUnchecked: the software started after W10Wheel stays first (e.g. PowerToys Grab and Move)" => {
+            "復帰時にフックを登録し直す他のソフト (X-Mouse Button Control など) より先に、W10Wheel がマウスの入力を受け取ります\nチェックを外すと、W10Wheel より後に起動したソフトが先のままになります (PowerToys のつかんで移動など)"
+        }
         "Auto start" => "自動起動",
         "Registered for another W10Wheel.exe" => "別の W10Wheel.exe で登録済み",
         "Disabled in Task Scheduler (Register enables it)" => {
@@ -189,6 +193,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Keyboard" => "キーボード",
         "Send MiddleClick" => "中クリック送信",
         "Dragged Lock" => "ドラッグ後固定",
+        "Not with" => "無効にするキー",
         "Simultaneous press time" => "同時押し判定時間",
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",
@@ -201,6 +206,9 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         }
         "After a drag with a Drag trigger, scroll mode stays locked" => {
             "Drag のトリガーでドラッグした後、スクロールモードに固定します"
+        }
+        "A Drag trigger pressed with a key checked is not a trigger: the button works as it is (e.g. Alt + right drag of another tool)" => {
+            "チェックしたキーを押しながら Drag のトリガーを押すと、トリガーにせずボタンをそのまま使います (他のツールの Alt + 右ドラッグなど)"
         }
         "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers" => {
             "スクロールモードを始めるキーです\n他のソフトが送ったキー (自動入力、マクロ、キー割り当てツールなど) はトリガーになりません"

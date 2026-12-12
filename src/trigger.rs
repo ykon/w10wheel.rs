@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+
 use crate::config::{Config, CustomTableState, NotchSoundKind, Trigger, TriggerKey};
 use crate::notch_sound::NotchSoundConfig;
 use crate::program_list::{ListKind, ProgramMatcher};
@@ -22,6 +24,12 @@ pub struct TriggerConfig {
     /// drag: 0, any move
     pub drag_threshold: u32,
     pub send_middle_click: bool,
+    /// The modifier keys that, down at the down of a drag trigger, keep it from being one
+    /// (ignoreDragWith*: is_ignore_drag_key_down)
+    pub ignore_drag_with_shift: bool,
+    pub ignore_drag_with_ctrl: bool,
+    pub ignore_drag_with_alt: bool,
+    pub ignore_drag_with_win: bool,
     pub keyboard_hook: bool,
     pub target_vk_code: TriggerKey,
 }
@@ -35,6 +43,10 @@ impl TriggerConfig {
             dragged_lock: config.dragged_lock,
             drag_threshold: config.drag_threshold.clamp(0, 500) as u32,
             send_middle_click: config.send_middle_click,
+            ignore_drag_with_shift: config.ignore_drag_with_shift,
+            ignore_drag_with_ctrl: config.ignore_drag_with_ctrl,
+            ignore_drag_with_alt: config.ignore_drag_with_alt,
+            ignore_drag_with_win: config.ignore_drag_with_win,
             keyboard_hook: config.keyboard_hook,
             target_vk_code: config.target_vk_code,
         }
@@ -992,6 +1004,11 @@ impl TriggerEngine {
                 self.up_owners.set(btn, UpOwner::Trigger);
                 return false;
             }
+            // Before the excluded window, which it passes as: no window looked up with a
+            // modifier key
+            if self.is_ignore_drag_key_down(host) {
+                return true;
+            }
             if host.is_excluded(point, &self.config.exclusions) {
                 return true;
             }
@@ -1004,6 +1021,20 @@ impl TriggerEngine {
         }
 
         true
+    }
+
+    /// One of the modifier keys chosen (ignoreDragWith*) is down at the down of a drag trigger: as
+    /// over an excluded window, its down passes, and its up as the up of a down that started no
+    /// scroll, so that the press works as it does without W10Wheel (e.g. Alt + right drag of a
+    /// window tool). Only the keys down at the down: one pressed or released after it does not
+    /// change the press. As .NET (EventHandler.passModifierKeys).
+    fn is_ignore_drag_key_down(&self, host: &impl TriggerHost) -> bool {
+        let t = &self.config.trigger;
+        let down = |vk: u16| host.is_key_down(vk.into());
+        (t.ignore_drag_with_shift && down(VK_SHIFT))
+            || (t.ignore_drag_with_ctrl && down(VK_CONTROL))
+            || (t.ignore_drag_with_alt && down(VK_MENU))
+            || (t.ignore_drag_with_win && (down(VK_LWIN) || down(VK_RWIN)))
     }
 
     fn on_physical_up(
@@ -3345,6 +3376,138 @@ mod tests {
         );
         assert!(host.take_calls().is_empty());
         assert_eq!(engine.up_owners.get(MouseButton::Right), UpOwner::None);
+    }
+
+    /// The virtual keys of the modifiers as GetAsyncKeyState is asked (Shift, Ctrl, Alt; Win by side)
+    const VK_SHIFT: u32 = 0x10;
+    const VK_CONTROL: u32 = 0x11;
+    const VK_MENU: u32 = 0x12;
+    const VK_LWIN: u32 = 0x5B;
+    const VK_RWIN: u32 = 0x5C;
+
+    /// The trigger, with the settings changed by `set` (thresholds 5)
+    fn engine_with(trigger: Trigger, set: impl FnOnce(&mut Config)) -> (TriggerEngine, ResendTags, MockHost) {
+        let mut cfg = Config {
+            first_trigger: trigger,
+            accel_table: false,
+            vertical_threshold: 5,
+            horizontal_threshold: 5,
+            vh_adjuster_mode: false,
+            ..Config::default()
+        };
+        set(&mut cfg);
+        let tags = ResendTags::next_unique();
+        let engine = TriggerEngine::new(EngineConfig::from_config(&cfg, &CustomTableState::default()), tags);
+        (engine, tags, MockHost::new())
+    }
+
+    fn is_click_of(calls: &[HostCall], button: MouseButton) -> bool {
+        matches!(calls, [HostCall::Click(b, ..)] if *b == button)
+    }
+
+    #[test]
+    fn a_drag_trigger_pressed_with_a_modifier_key_chosen_passes_its_down_and_up() {
+        let right = MouseButton::Right;
+        type Choose = fn(&mut Config);
+        let choices: [(Choose, u32); 5] = [
+            (|c| c.ignore_drag_with_shift = true, VK_SHIFT),
+            (|c| c.ignore_drag_with_ctrl = true, VK_CONTROL),
+            (|c| c.ignore_drag_with_alt = true, VK_MENU),
+            (|c| c.ignore_drag_with_win = true, VK_LWIN),
+            (|c| c.ignore_drag_with_win = true, VK_RWIN),
+        ];
+        for (choose, vk) in choices {
+            let (mut engine, _tags, mut host) = engine_with(Trigger::RightDrag, choose);
+            host.keys_down.push(vk);
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(right), 10, 10, 100), &mut host), HookDecision::Pass);
+            assert!(!engine.is_scrolling());
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Move, 40, 40, 120), &mut host), HookDecision::Pass);
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(right), 40, 40, 150), &mut host), HookDecision::Pass);
+            assert!(host.take_calls().is_empty());
+
+            // Without the key: the trigger
+            host.keys_down.clear();
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(right), 10, 10, 200), &mut host), HookDecision::Suppress);
+            assert!(engine.is_scrolling());
+            host.take_calls();
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(right), 10, 10, 250), &mut host), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            let calls: Vec<_> = host.take_calls().into_iter().filter(|c| matches!(c, HostCall::Click(..))).collect();
+            assert!(is_click_of(&calls, right));
+        }
+    }
+
+    #[test]
+    fn a_modifier_key_not_chosen_keeps_the_drag_trigger() {
+        // Alt chosen: Ctrl + drag still scrolls (e.g. to zoom); none chosen (the default): Alt too
+        for chosen in [true, false] {
+            let (mut engine, _tags, mut host) = engine_with(Trigger::RightDrag, |c| c.ignore_drag_with_alt = chosen);
+            host.keys_down.push(if chosen { VK_CONTROL } else { VK_MENU });
+            let right = MouseButton::Right;
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(right), 10, 10, 100), &mut host), HookDecision::Suppress);
+            assert!(engine.is_scrolling());
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Move, 12, 10, 120), &mut host), HookDecision::Suppress);
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(right), 12, 10, 200), &mut host), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            assert!(!has_click(&mut host));
+        }
+    }
+
+    #[test]
+    fn the_modifier_keys_are_taken_at_the_down_of_the_drag_trigger_only() {
+        let left = MouseButton::Left;
+        // Released before the up: the press passed, its up passes too
+        let (mut engine, _tags, mut host) = engine_with(Trigger::LeftDrag, |c| c.ignore_drag_with_shift = true);
+        host.keys_down.push(VK_SHIFT);
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(left), 10, 10, 100), &mut host), HookDecision::Pass);
+        host.keys_down.clear();
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(left), 10, 10, 150), &mut host), HookDecision::Pass);
+        assert!(host.take_calls().is_empty());
+
+        // Pressed after the down: the scroll goes on, and the click is resent at the up
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(left), 10, 10, 200), &mut host), HookDecision::Suppress);
+        assert!(engine.is_scrolling());
+        host.take_calls();
+        host.keys_down.push(VK_SHIFT);
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(left), 10, 10, 250), &mut host), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
+        let calls: Vec<_> = host.take_calls().into_iter().filter(|c| matches!(c, HostCall::Click(..))).collect();
+        assert!(is_click_of(&calls, left));
+    }
+
+    #[test]
+    fn a_drag_trigger_pressed_with_a_modifier_key_chosen_still_ends_a_locked_scroll() {
+        // As any down: the released scroll (draggedLock) ends, the down and its up suppressed
+        let middle = MouseButton::Middle;
+        let (mut engine, _tags, mut host) = engine_with(Trigger::MiddleDrag, |c| {
+            c.dragged_lock = true;
+            c.ignore_drag_with_alt = true;
+        });
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(middle), 10, 10, 100), &mut host), HookDecision::Suppress);
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Move, 12, 10, 110), &mut host), HookDecision::Suppress);
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(middle), 12, 10, 200), &mut host), HookDecision::Suppress);
+        assert!(engine.is_scrolling());
+        host.keys_down.push(VK_MENU);
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(middle), 12, 10, 300), &mut host), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(middle), 12, 10, 350), &mut host), HookDecision::Suppress);
+        assert!(!has_click(&mut host));
+
+        // The next press with Alt passes
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(middle), 12, 10, 400), &mut host), HookDecision::Pass);
+        assert!(!engine.is_scrolling());
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(middle), 12, 10, 450), &mut host), HookDecision::Pass);
+    }
+
+    #[test]
+    fn the_modifier_keys_chosen_do_not_change_the_single_triggers() {
+        let middle = MouseButton::Middle;
+        let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |c| c.ignore_drag_with_alt = true);
+        host.keys_down.push(VK_MENU);
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(middle), 10, 10, 100), &mut host), HookDecision::Suppress);
+        assert!(engine.is_scrolling());
+        assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(middle), 10, 10, 1000), &mut host), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
     }
 
     /// RightDrag, with draggedLock as given (thresholds 5)
