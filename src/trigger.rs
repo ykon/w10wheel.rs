@@ -1362,9 +1362,17 @@ impl TriggerEngine {
     }
 
     pub fn set_config(&mut self, config: EngineConfig, host: &mut impl TriggerHost) {
-        // dragThreshold alone keeps the presses (as .NET for a number): it is read at each move
-        let without_threshold = |t: TriggerConfig| TriggerConfig { drag_threshold: 0, ..t };
-        let trigger_changed = without_threshold(self.config.trigger) != without_threshold(config.trigger);
+        // dragThreshold and the modifier keys of the drag triggers (ignoreDragWith*) keep the
+        // presses (as .NET): the one is read at each move, the others at each down
+        let without_kept = |t: TriggerConfig| TriggerConfig {
+            drag_threshold: 0,
+            ignore_drag_with_shift: false,
+            ignore_drag_with_ctrl: false,
+            ignore_drag_with_alt: false,
+            ignore_drag_with_win: false,
+            ..t
+        };
+        let trigger_changed = without_kept(self.config.trigger) != without_kept(config.trigger);
         let was_active = self.remap_state() == RemapState::Active;
         self.config = config;
         // A trigger that pauses the mapping, or a change back: reset as for Apply (as .NET,
@@ -3497,6 +3505,32 @@ mod tests {
         assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Down(middle), 12, 10, 400), &mut host), HookDecision::Pass);
         assert!(!engine.is_scrolling());
         assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(middle), 12, 10, 450), &mut host), HookDecision::Pass);
+    }
+
+    #[test]
+    fn the_modifier_keys_changed_while_a_drag_trigger_is_pressed_keep_the_press() {
+        // Its up resends the click, as without the change; a scroll goes on
+        let right = MouseButton::Right;
+        let changes: [fn(&mut TriggerConfig); 4] = [
+            |t| t.ignore_drag_with_shift = true,
+            |t| t.ignore_drag_with_ctrl = true,
+            |t| t.ignore_drag_with_alt = true,
+            |t| t.ignore_drag_with_win = true,
+        ];
+        for change in changes {
+            let (mut engine, _tags, mut host) = engine_with(Trigger::RightDrag, |_| {});
+            engine.handle_mouse(phys_mouse(HookMouseKind::Down(right), 10, 10, 100), &mut host);
+            assert!(engine.is_scrolling());
+            let mut config = engine.config.clone();
+            change(&mut config.trigger);
+            engine.set_config(config, &mut host);
+            assert!(engine.is_scrolling());
+            host.take_calls();
+            assert_eq!(engine.handle_mouse(phys_mouse(HookMouseKind::Up(right), 10, 10, 150), &mut host), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            let calls: Vec<_> = host.take_calls().into_iter().filter(|c| matches!(c, HostCall::Click(..))).collect();
+            assert!(is_click_of(&calls, right));
+        }
     }
 
     #[test]
