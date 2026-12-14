@@ -4,7 +4,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use w10wheel::cli::OpenDialog;
@@ -72,10 +72,10 @@ pub(crate) fn open(cx: &mut App) {
         ..Default::default()
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        crate::gui::sync_theme(Some(window), cx);
         let view = cx.new(|cx| {
             let appearance = window.observe_window_appearance(|window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
+                crate::gui::sync_theme(Some(window), cx);
             });
             let mut view = RemapView {
                 enabled: false,

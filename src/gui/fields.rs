@@ -252,6 +252,12 @@ impl Cards {
         }
     }
 
+    /// The groups of the page closer: gpui-component puts 16 px above and under each, which is
+    /// wide between cards
+    fn closer(group: SettingGroup) -> SettingGroup {
+        group.my(px(-10.))
+    }
+
     /// A card of a setting, starting with this item
     pub fn card(mut self, item: SettingItem) -> Self {
         self.flush();
@@ -289,6 +295,6 @@ impl Cards {
 
     pub fn build(mut self) -> SettingPage {
         self.flush();
-        SettingPage::new(self.title.unwrap_or_default()).groups(self.groups)
+        SettingPage::new(self.title.unwrap_or_default()).groups(self.groups.into_iter().map(Self::closer))
     }
 }

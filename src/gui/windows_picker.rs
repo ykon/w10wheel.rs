@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use w10wheel::config::UiLanguage;
@@ -43,7 +43,7 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+            crate::gui::sync_theme(Some(window), cx);
             window.set_window_title(tr(lang, title));
             cx.new(|cx| {
                 let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter:")));
@@ -51,7 +51,7 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
                 let subscriptions = vec![
                     cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
                     window.observe_window_appearance(|window, cx| {
-                        Theme::sync_system_appearance(Some(window), cx);
+                        crate::gui::sync_theme(Some(window), cx);
                     }),
                 ];
                 let mut view = PickerView {

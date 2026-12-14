@@ -6,7 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingItem, SettingPage, Settings, SettingsState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use w10wheel::autostart::{self, Found, Status};
@@ -164,10 +164,10 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
         ..Default::default()
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        crate::gui::sync_theme(Some(window), cx);
         cx.new(|cx| {
             let appearance = window.observe_window_appearance(|window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
+                crate::gui::sync_theme(Some(window), cx);
             });
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));

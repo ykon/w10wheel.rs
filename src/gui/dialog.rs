@@ -5,7 +5,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -114,7 +114,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        crate::gui::sync_theme(Some(window), cx);
         cx.new(|cx| {
             let focus = cx.focus_handle();
             let input = message.input.as_ref().map(|value| {
@@ -126,7 +126,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
                 None => window.focus(&focus, cx),
             }
             let appearance = window.observe_window_appearance(|window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
+                crate::gui::sync_theme(Some(window), cx);
             });
             DialogView {
                 checked: message.check.as_ref().is_some_and(|(_, checked)| *checked),

@@ -5,7 +5,6 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 use gpui_tray::{Icon, Tray};
 use w10wheel::autostart;
@@ -136,7 +135,7 @@ pub(crate) fn main() -> ExitCode {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            Theme::sync_system_appearance(None, cx);
+            crate::gui::sync_theme(None, cx);
             dialog::init(cx);
             cx.spawn(async move |cx| match action {
                 CliAction::Run(options) => start(cx, options).await,

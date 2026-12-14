@@ -142,7 +142,7 @@ pub(crate) fn page(
                     .border_1()
                     .rounded_md()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary)
+                    .bg(cx.theme().background)
                     .children(rows),
             )
             .child(
