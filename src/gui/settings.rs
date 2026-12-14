@@ -6,6 +6,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage, Settings, SettingsState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -478,64 +479,57 @@ impl SettingsView {
                 true,
             ));
 
-        // The auto start: registered and unregistered as administrator only (the task runs with
-        // the highest privileges). Register grayed once registered, Unregister while not.
-        let can_change = is_process_elevated() && !restarting && !self.autostart_busy;
+        // The auto start, a switch: on while registered for this program (a task of Task Scheduler).
+        // Turned on, it is registered (a task disabled, changed or of another W10Wheel.exe is
+        // repaired or replaced: off till then); turned off, unregistered. As administrator only
+        // (the task runs with the highest privileges), after a question.
+        let admin = is_process_elevated() && !restarting;
+        let can_change = admin && !self.autostart_busy;
         let registered = matches!(self.autostart, Some(Ok(Status::Registered)));
-        let some_task = matches!(
-            self.autostart,
-            Some(Ok(Status::Registered | Status::OtherW10Wheel(_) | Status::Disabled | Status::Changed))
-        );
         let (note_kind, note_text) = autostart_note(&self.autostart);
-        let register_view = view.clone();
-        let unregister_view = view;
+        let title = tr(lang, "Auto start");
+        let tip = tr(
+            lang,
+            "W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control\nRegistered as a task of Task Scheduler",
+        );
         let autostart = SettingItem::render(move |_, _, cx| {
-                let register_view = register_view.clone();
-                let unregister_view = unregister_view.clone();
-                v_flex()
-                    .gap_2()
-                    .child(explanation(
-                        tr(
-                            lang,
-                            "W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control\nRegistered as a task of Task Scheduler",
-                        ),
-                        true,
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("autostart-register")
-                                    .label(tr(lang, "Register"))
-                                    .disabled(!can_change || registered)
-                                    .on_click(move |_, _, cx| register_autostart(register_view.clone(), cx)),
-                            )
-                            .child(
-                                Button::new("autostart-unregister")
-                                    .label(tr(lang, "Unregister"))
-                                    .disabled(!can_change || !some_task)
-                                    .on_click(move |_, _, cx| {
-                                        unregister_autostart(unregister_view.clone(), cx)
-                                    }),
-                            ),
-                    )
-                    .when(!note_text.trim().is_empty(), |this| {
-                        this.child(note_element(note_kind, tr(lang, note_text).into(), cx))
-                    })
-            })
-            .keywords([
-                tr(lang, "Auto start"),
-                tr(
-                    lang,
-                    "W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control\nRegistered as a task of Task Scheduler",
-                ),
-                tr(lang, "Register"),
-                tr(lang, "Unregister"),
-            ]);
+            let view = view.clone();
+            h_flex()
+                .gap_4()
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            v_flex()
+                                .when(!admin, |this| this.opacity(0.5))
+                                .child(div().text_sm().child(title))
+                                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip)),
+                        )
+                        .when(!note_text.trim().is_empty(), |this| {
+                            this.child(note_element(note_kind, tr(lang, note_text).into(), cx))
+                        }),
+                )
+                .child(
+                    Switch::new("autostart")
+                        .accessibility_label(title)
+                        .checked(registered)
+                        .disabled(!can_change)
+                        .on_click(move |on, _, cx| {
+                            if *on {
+                                register_autostart(view.clone(), cx);
+                            } else {
+                                unregister_autostart(view.clone(), cx);
+                            }
+                        }),
+                )
+        })
+        .keywords([title, tip]);
 
         let _ = cfg;
-        cards.titled(tr(lang, "Auto start"), autostart).build()
+        cards.card(autostart).build()
     }
 
     fn trigger_page(&self, lang: UiLanguage, cx: &App) -> SettingPage {
@@ -1093,8 +1087,8 @@ fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static st
     }
     match status {
         Some(Ok(Status::OtherW10Wheel(_))) => (Note::Warning, "Registered for another W10Wheel.exe"),
-        Some(Ok(Status::Disabled)) => (Note::Warning, "Disabled in Task Scheduler (Register enables it)"),
-        Some(Ok(Status::Changed)) => (Note::Warning, "Changed in Task Scheduler (Register repairs it)"),
+        Some(Ok(Status::Disabled)) => (Note::Warning, "Disabled in Task Scheduler (turned on, it is enabled)"),
+        Some(Ok(Status::Changed)) => (Note::Warning, "Changed in Task Scheduler (turned on, it is repaired)"),
         Some(Err(_)) => (Note::Warning, "The task could not be read"),
         _ => (Note::Plain, " "),
     }
@@ -1429,7 +1423,7 @@ fn unregister_autostart(view: Entity<SettingsView>, cx: &mut App) {
         ),
     )
     .buttons([tr(lang, "Unregister"), tr(lang, "Cancel")]);
-    // Register and Unregister are disabled until it is done (the question is not modal)
+    // The switch is disabled until it is done (the question is not modal)
     view.update(cx, |view, cx| {
         view.autostart_busy = true;
         cx.notify();
