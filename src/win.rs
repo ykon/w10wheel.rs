@@ -1,0 +1,229 @@
+//! The few Win32 helpers of the GUI: handles, wide strings, timers, and icons (an HICON, made into
+//! the pixels GPUI draws)
+
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr::null_mut;
+use std::sync::Arc;
+
+use gpui_kit::RenderImage;
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW,
+    BITMAP, ReleaseDC,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO, KillTimer, SetTimer};
+
+pub(crate) type Handle = *mut c_void;
+
+pub(crate) fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) fn set_timer(hwnd: Handle, id: usize, ms: u32) {
+    unsafe { SetTimer(hwnd, id, ms, None) };
+}
+
+pub(crate) fn kill_timer(hwnd: Handle, id: usize) {
+    unsafe { KillTimer(hwnd, id) };
+}
+
+pub(crate) struct IconHandle(Handle);
+
+// An icon is of the process, not of a thread: one made on a thread of its own (e.g. the icons of
+// the open windows, looked up apart from the UI) is used and destroyed on another
+unsafe impl Send for IconHandle {}
+
+impl IconHandle {
+    /// An icon made elsewhere (e.g. by SHGetFileInfo), destroyed with the handle: None if null
+    pub fn from_raw(icon: Handle) -> Option<Self> {
+        (!icon.is_null()).then_some(Self(icon))
+    }
+
+    /// Its pixels, top-down BGRA (as GPUI draws them), with its width and height
+    pub fn to_bgra(&self) -> Option<(Vec<u8>, u32, u32)> {
+        unsafe {
+            let mut info: ICONINFO = std::mem::zeroed();
+            if GetIconInfo(self.0, &mut info) == 0 {
+                return None;
+            }
+            let result = bitmap_bgra(info.hbmColor);
+            if !info.hbmColor.is_null() {
+                DeleteObject(info.hbmColor);
+            }
+            if !info.hbmMask.is_null() {
+                DeleteObject(info.hbmMask);
+            }
+            result
+        }
+    }
+
+    /// The image of the icon, for GPUI's img()
+    pub fn to_image(&self) -> Option<Arc<RenderImage>> {
+        let (bgra, width, height) = self.to_bgra()?;
+        let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+    }
+}
+
+impl Drop for IconHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { DestroyIcon(self.0) };
+            self.0 = null_mut();
+        }
+    }
+}
+
+/// The pixels of a color bitmap, top-down BGRA. An icon without alpha (all 0) is made opaque.
+unsafe fn bitmap_bgra(bitmap: Handle) -> Option<(Vec<u8>, u32, u32)> {
+    if bitmap.is_null() {
+        return None;
+    }
+    let mut bm: BITMAP = unsafe { std::mem::zeroed() };
+    if unsafe { GetObjectW(bitmap, size_of::<BITMAP>() as i32, (&raw mut bm).cast()) } == 0 {
+        return None;
+    }
+    let (width, height) = (bm.bmWidth, bm.bmHeight);
+    let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        // Negative: top-down
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let dc = unsafe { GetDC(null_mut()) };
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            pixels.as_mut_ptr().cast(),
+            &mut info,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe { ReleaseDC(null_mut(), dc) };
+    if lines == 0 {
+        return None;
+    }
+    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        for p in pixels.as_chunks_mut::<4>().0 {
+            p[3] = 255;
+        }
+    }
+    Some((pixels, width as u32, height as u32))
+}
+
+/// The programs chosen in the file dialog of Windows: only the programs (*.exe) are listed, as in
+/// the .NET version. A file that is not one (e.g. its name typed in the box) is returned apart
+/// (the second list), to be told and not added. None if canceled. Run on a thread of its own (the
+/// dialog runs its own message loop), over the window that asked (the foreground one).
+pub(crate) fn pick_programs(owner: usize, title: &str, exe_filter_label: &str) -> Option<(Vec<String>, Vec<String>)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS,
+        FOS_PATHMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::HSTRING;
+
+    let _com = w10wheel::ComApartment::init();
+    let dialog: IFileOpenDialog = unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let label = HSTRING::from(exe_filter_label);
+    let filter = [COMDLG_FILTERSPEC {
+        pszName: windows::core::PCWSTR(label.as_ptr()),
+        pszSpec: windows::core::w!("*.exe"),
+    }];
+    let paths = unsafe {
+        dialog.SetFileTypes(&filter).ok()?;
+        dialog.SetTitle(&HSTRING::from(title)).ok()?;
+        let options = dialog.GetOptions().ok()?
+            | FOS_ALLOWMULTISELECT
+            | FOS_FILEMUSTEXIST
+            | FOS_PATHMUSTEXIST
+            | FOS_NODEREFERENCELINKS
+            | FOS_FORCEFILESYSTEM;
+        dialog.SetOptions(options).ok()?;
+        dialog.Show(Some(HWND(owner as Handle))).ok()?;
+        let items = dialog.GetResults().ok()?;
+        (0..items.GetCount().ok()?)
+            .filter_map(|i| {
+                let name = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let path = String::from_utf16_lossy(name.as_wide());
+                CoTaskMemFree(Some(name.0.cast_const().cast()));
+                Some(std::path::PathBuf::from(path))
+            })
+            .collect::<Vec<_>>()
+    };
+    Some(filter_exe_selection(&paths))
+}
+
+/// The target of a shortcut (.lnk, followed a few times), else the file: a program (.exe) that is
+/// there, or None
+fn resolve_exe_target(path: &std::path::Path) -> Option<String> {
+    let mut current = path.to_path_buf();
+    for _ in 0..8 {
+        let is_lnk = current
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !is_lnk {
+            break;
+        }
+        current = std::path::PathBuf::from(w10wheel::autostart::shortcut_target(&current)?.0);
+    }
+    let is_exe = current
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    (is_exe && current.is_file()).then(|| current.to_string_lossy().into_owned())
+}
+
+/// The programs (each once) and the files that are not
+pub(crate) fn filter_exe_selection(paths: &[std::path::PathBuf]) -> (Vec<String>, Vec<String>) {
+    let _com = w10wheel::ComApartment::init();
+    let mut valid: Vec<String> = Vec::new();
+    let mut rejected = Vec::new();
+    for path in paths {
+        match resolve_exe_target(path) {
+            Some(exe) => {
+                if !valid.iter().any(|existing| existing.eq_ignore_ascii_case(&exe)) {
+                    valid.push(exe);
+                }
+            }
+            None => rejected.push(path.to_string_lossy().into_owned()),
+        }
+    }
+    (valid, rejected)
+}
+
+/// The window in front (the one whose button was pressed), as the owner of a dialog of Windows
+pub(crate) fn foreground_window() -> usize {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_exe_selection;
+
+    #[test]
+    fn filter_exe_selection_keeps_existing_exe_and_rejects_non_exe() -> std::io::Result<()> {
+        let exe = std::env::current_exe()?;
+        let tmp = tempfile::Builder::new().suffix(".txt").tempfile()?;
+        let tmp_txt = tmp.path().to_path_buf();
+        std::fs::write(&tmp_txt, "not an exe")?;
+
+        let (valid, rejected) = filter_exe_selection(&[exe.clone(), tmp_txt.clone()]);
+
+        assert_eq!(valid, vec![exe.to_string_lossy().into_owned()]);
+        assert_eq!(rejected, vec![tmp_txt.to_string_lossy().into_owned()]);
+        Ok(())
+    }
+}

@@ -6,7 +6,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_SETCURSORS, SYSTEM_CURSOR_ID, SetSystemCursor, SystemParametersInfoW,
 };
 
-use crate::ui_win32::{Handle, kill_timer, set_timer};
+use crate::win::{Handle, kill_timer, set_timer};
 
 pub(super) const RESTORE_TIMER: usize = 2;
 const RESTORE_INTERVAL_MS: u32 = 150;

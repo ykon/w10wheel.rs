@@ -1,12 +1,12 @@
 // The resources of W10Wheel.exe. A template: build.rs replaces the @...@ values (the paths, and the
 // version of Cargo.toml) and compiles it with rc.exe. Numbers instead of the names of winver.h
 // (rc.exe is run without the include paths of the SDK).
-// The icons (src/icons.rs): the first is that of the exe.
+// The icons: the first is that of the exe (and of its windows: GPUI loads 1), 2 and 3 those of
+// the tray (src/app.rs). The manifest is GPUI's (see build.rs).
 
 1 ICON "@APP_ICON@"
 2 ICON "@TRAY_RUN_ICON@"
 3 ICON "@TRAY_STOP_ICON@"
-1 24 "@MANIFEST@"
 
 1 VERSIONINFO
 FILEVERSION @VERSION_COMMAS@

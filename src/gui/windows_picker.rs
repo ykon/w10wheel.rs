@@ -1,0 +1,268 @@
+//! Add from Window...: the open windows (as Alt+Tab lists them) with the icons and the names of
+//! their programs, filtered by a text; the programs (an app by its AUMID) of those chosen are
+//! returned. Listed off the UI thread, again with Refresh.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use w10wheel::config::UiLanguage;
+use w10wheel::locale::tr;
+
+use crate::app::AppState;
+use crate::apps::{self, OpenWindow};
+
+struct PickerView {
+    lang: UiLanguage,
+    filter: Entity<InputState>,
+    windows: Vec<OpenWindow>,
+    icons: HashMap<String, Arc<RenderImage>>,
+    /// The entries chosen
+    selected: HashSet<String>,
+    listing: bool,
+    sender: async_channel::Sender<Vec<String>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The programs of the windows chosen: none if canceled or closed
+pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> {
+    let (sender, receiver) = async_channel::bounded(1);
+    cx.update(|cx| {
+        let lang = cx.global::<AppState>().lang();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(None, size(px(640.), px(520.)), cx)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            is_minimizable: false,
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            Theme::sync_system_appearance(Some(window), cx);
+            window.set_window_title(tr(lang, title));
+            cx.new(|cx| {
+                let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter:")));
+                filter.update(cx, |input, cx| input.focus(window, cx));
+                let subscriptions = vec![
+                    cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
+                    window.observe_window_appearance(|window, cx| {
+                        Theme::sync_system_appearance(Some(window), cx);
+                    }),
+                ];
+                let mut view = PickerView {
+                    lang,
+                    filter,
+                    windows: Vec::new(),
+                    icons: HashMap::new(),
+                    selected: HashSet::new(),
+                    listing: false,
+                    sender,
+                    _subscriptions: subscriptions,
+                };
+                view.start_listing(cx);
+                view
+            })
+        })
+        .detach();
+    });
+    receiver.recv().await.unwrap_or_default()
+}
+
+/// Whether a window is kept by the filter (lowercase): its title, program or entry has it, in any
+/// case (str::to_lowercase, the comparison of Rust)
+fn is_kept(window: &OpenWindow, filter: &str) -> bool {
+    filter.is_empty()
+        || [&window.title, &window.program, &window.entry]
+            .iter()
+            .any(|text| text.to_lowercase().contains(filter))
+}
+
+impl PickerView {
+    fn start_listing(&mut self, cx: &mut Context<Self>) {
+        if self.listing {
+            return;
+        }
+        self.listing = true;
+        let known: HashSet<String> = self.icons.keys().cloned().collect();
+        cx.spawn(async move |this, cx| {
+            let (windows, icons) = cx
+                .background_executor()
+                .spawn(async move {
+                    let _com = w10wheel::ComApartment::init();
+                    let windows = std::panic::catch_unwind(apps::open_windows).unwrap_or_default();
+                    let mut seen = HashSet::new();
+                    let icons: Vec<(String, Arc<RenderImage>)> = windows
+                        .iter()
+                        .filter(|w| !known.contains(&w.entry) && seen.insert(w.entry.clone()))
+                        .filter_map(|w| {
+                            let icon = apps::entry_icon(&w.entry)?.to_image()?;
+                            Some((w.entry.clone(), icon))
+                        })
+                        .collect();
+                    (windows, icons)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.listing = false;
+                view.icons.extend(icons);
+                view.selected.retain(|e| windows.iter().any(|w| &w.entry == e));
+                view.windows = windows;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn choose(&mut self, window: &mut Window) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let chosen: Vec<String> = self
+            .windows
+            .iter()
+            .filter(|w| self.selected.contains(&w.entry) && seen.insert(w.entry.clone()))
+            .map(|w| w.entry.clone())
+            .collect();
+        let _ = self.sender.try_send(chosen);
+        window.remove_window();
+    }
+}
+
+impl Render for PickerView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.lang;
+        let filter = self.filter.read(cx).value().to_lowercase();
+        let rows = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| is_kept(w, &filter))
+            .map(|(i, w)| {
+                let selected = self.selected.contains(&w.entry);
+                let entry = w.entry.clone();
+                let icon = self.icons.get(&w.entry).cloned();
+                h_flex()
+                    .id(("window", i))
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .when(selected, |this| this.bg(cx.theme().list_active))
+                    .hover(|this| this.bg(cx.theme().list_hover))
+                    .child(match icon {
+                        Some(icon) => img(icon).size(px(16.)).flex_none().into_any_element(),
+                        None => div().size(px(16.)).flex_none().into_any_element(),
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(w.title.clone()))
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .flex_none()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(w.program.clone()),
+                    )
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        // A double click chooses it at once
+                        if event.click_count() >= 2 {
+                            view.selected.insert(entry.clone());
+                            view.choose(window);
+                            return;
+                        }
+                        if !view.selected.remove(&entry) {
+                            view.selected.insert(entry.clone());
+                        }
+                        cx.notify();
+                    }))
+            });
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(Input::new(&self.filter).cleanable(true))
+            .child(
+                h_flex()
+                    .px_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().pl(px(24.)).child(tr(lang, "Window")))
+                    .child(div().w(px(200.)).child(tr(lang, "Program"))),
+            )
+            .child(
+                div()
+                    .id("windows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_1()
+                    .border_1()
+                    .rounded_md()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary)
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr(lang, "A program not listed: open its window, then Refresh")),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("refresh")
+                            .label(tr(lang, "Refresh"))
+                            .disabled(self.listing)
+                            .on_click(cx.listener(|view, _, _, cx| view.start_listing(cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("ok")
+                            .primary()
+                            .label(tr(lang, "OK"))
+                            .disabled(self.selected.is_empty())
+                            .on_click(cx.listener(|view, _, window, _| view.choose(window))),
+                    )
+                    .child(
+                        Button::new("cancel")
+                            .label(tr(lang, "Cancel"))
+                            .on_click(|_, window, _| window.remove_window()),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OpenWindow, is_kept};
+
+    #[test]
+    fn the_filter_keeps_a_window_by_its_title_program_or_entry() {
+        let w = OpenWindow {
+            title: "タイトルなし - メモ帳".into(),
+            entry: "aumid:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
+            program: "メモ帳".into(),
+        };
+        assert!(is_kept(&w, ""));
+        assert!(is_kept(&w, "メモ"));
+        assert!(is_kept(&w, "notepad"));
+        assert!(!is_kept(&w, "calc"));
+        let w = OpenWindow {
+            title: "Readme.ja.txt - Visual Studio Code".into(),
+            entry: "C:\\Users\\a\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into(),
+            program: "Code.exe".into(),
+        };
+        assert!(is_kept(&w, "readme"));
+        assert!(is_kept(&w, "code.exe"));
+        assert!(is_kept(&w, "appdata"));
+    }
+}

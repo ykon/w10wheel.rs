@@ -194,6 +194,10 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Send MiddleClick" => "中クリック送信",
         "Dragged Lock" => "ドラッグ後固定",
         "Not with" => "無効にするキー",
+        // The titles of the lists of the triggers and the sounds (beside their check boxes before)
+        "Mouse trigger" => "マウスのトリガー",
+        "Trigger key" => "トリガーのキー",
+        "Sound" => "音",
         "Simultaneous press time" => "同時押し判定時間",
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",

@@ -1,0 +1,1264 @@
+//! The settings window: the properties above (switch, add, delete, open the folder, reload), the
+//! pages (gpui-component's Settings: the list of the pages, a search), and below them Reset to
+//! defaults and whether the changes are saved. A change is applied and stored at once. Dark or
+//! light as Windows, followed while open.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use w10wheel::autostart::{self, Found, Status};
+use w10wheel::cli::OpenDialog;
+use w10wheel::config::{
+    AccelPreset, CustomTableState, NotchSoundKind, ProcessPriority, Trigger, TriggerKey, UiLanguage,
+    VhAdjusterMethod,
+};
+use w10wheel::locale::{format_custom_table_status, remap_paused_text, store_status_key, tr};
+use w10wheel::properties::{DEFAULT_PROFILE, list_profiles, validate_new_profile_name};
+use w10wheel::locale::profile_name_error_key;
+use w10wheel::remap::RemapState;
+use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
+
+use super::dialog::{self, Level, Message};
+use super::fields::{Note, check, check_setting, choice, config, explanation, note, note_element, number, radios};
+use super::lists;
+use crate::app::{
+    AppState, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
+    show_error, unsaved_loss,
+};
+
+const PAGE_TITLES: [&str; 8] = [
+    "General",
+    "Trigger",
+    "Scroll",
+    "Accel Table",
+    "Real Wheel Mode",
+    "VH Adjuster",
+    "Excluded Programs",
+    "H-Scroll Compatibility",
+];
+
+const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input first again, before other software that installs its hook again then (e.g. X-Mouse Button Control)\nUnchecked: the software started after W10Wheel stays first (e.g. PowerToys Grab and Move)";
+const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is (e.g. Alt + right drag of another tool)";
+const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nUnchecked: no mouse trigger (the keyboard trigger only)";
+const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
+
+const ACTIVE_MOUSE_TRIGGERS: [Trigger; 11] = [
+    Trigger::Lr,
+    Trigger::Left,
+    Trigger::Right,
+    Trigger::Middle,
+    Trigger::X1,
+    Trigger::X2,
+    Trigger::LeftDrag,
+    Trigger::RightDrag,
+    Trigger::MiddleDrag,
+    Trigger::X1Drag,
+    Trigger::X2Drag,
+];
+
+const KEYBOARD_KEYS: [(TriggerKey, &str); 23] = [
+    (TriggerKey::VkTab, "VK_TAB (Tab)"),
+    (TriggerKey::VkPause, "VK_PAUSE (Pause)"),
+    (TriggerKey::VkCapital, "VK_CAPITAL (Caps Lock)"),
+    (TriggerKey::VkConvert, "VK_CONVERT (Henkan)"),
+    (TriggerKey::VkNonconvert, "VK_NONCONVERT (Muhenkan)"),
+    (TriggerKey::VkPrior, "VK_PRIOR (Page Up)"),
+    (TriggerKey::VkNext, "VK_NEXT (Page Down)"),
+    (TriggerKey::VkEnd, "VK_END (End)"),
+    (TriggerKey::VkHome, "VK_HOME (Home)"),
+    (TriggerKey::VkSnapshot, "VK_SNAPSHOT (Print Screen)"),
+    (TriggerKey::VkInsert, "VK_INSERT (Insert)"),
+    (TriggerKey::VkDelete, "VK_DELETE (Delete)"),
+    (TriggerKey::VkLwin, "VK_LWIN (Left Windows)"),
+    (TriggerKey::VkRwin, "VK_RWIN (Right Windows)"),
+    (TriggerKey::VkApps, "VK_APPS (Application)"),
+    (TriggerKey::VkNumlock, "VK_NUMLOCK (Number Lock)"),
+    (TriggerKey::VkScroll, "VK_SCROLL (Scroll Lock)"),
+    (TriggerKey::VkLshift, "VK_LSHIFT (Left Shift)"),
+    (TriggerKey::VkRshift, "VK_RSHIFT (Right Shift)"),
+    (TriggerKey::VkLcontrol, "VK_LCONTROL (Left Ctrl)"),
+    (TriggerKey::VkRcontrol, "VK_RCONTROL (Right Ctrl)"),
+    (TriggerKey::VkLmenu, "VK_LMENU (Left Alt)"),
+    (TriggerKey::VkRmenu, "VK_RMENU (Right Alt)"),
+];
+
+const ACCEL_PRESETS: [(AccelPreset, &str); 5] = [
+    (AccelPreset::M5, "M5 (1.0 ... 4.8)"),
+    (AccelPreset::M6, "M6 (1.2 ... 5.8)"),
+    (AccelPreset::M7, "M7 (1.4 ... 6.7)"),
+    (AccelPreset::M8, "M8 (1.6 ... 7.7)"),
+    (AccelPreset::M9, "M9 (1.8 ... 8.7)"),
+];
+
+/// The name of a mouse trigger in the list, as the .NET version shows it: as in the Readme, with
+/// how the buttons are pressed for LR, Left and Right, and in Japanese the X buttons as they are
+/// called there
+fn mouse_trigger_label(lang: UiLanguage, trigger: Trigger) -> &'static str {
+    match trigger {
+        Trigger::Lr => tr(lang, "LR (Left <<-->> Right)"),
+        Trigger::Left => tr(lang, "Left (Left -->> Right)"),
+        Trigger::Right => tr(lang, "Right (Right -->> Left)"),
+        Trigger::X1 => tr(lang, "X1"),
+        Trigger::X2 => tr(lang, "X2"),
+        _ => {
+            let name = trigger.as_property_value();
+            name.strip_suffix("Trigger").unwrap_or(name)
+        }
+    }
+}
+
+pub(crate) struct SettingsView {
+    /// The auto start as read (None: not read yet)
+    autostart: Option<Result<Status, String>>,
+    /// Registering or unregistering: the buttons disabled meanwhile
+    autostart_busy: bool,
+    /// The mouse trigger turned on again by its check box: the last one chosen
+    last_mouse_trigger: Trigger,
+    pub(crate) lists: lists::ListsState,
+    _appearance: Subscription,
+}
+
+/// Opens the settings window, or brings it to the front
+pub(crate) fn open(cx: &mut App) {
+    if let Some(handle) = cx.global::<AppState>().settings
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+    let lang = cx.global::<AppState>().lang();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(680.)), cx)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(window_title(lang).into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        Theme::sync_system_appearance(Some(window), cx);
+        cx.new(|cx| {
+            let appearance = window.observe_window_appearance(|window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            });
+            let trigger = config(cx).first_trigger;
+            SettingsView {
+                autostart: Some(autostart_status()),
+                autostart_busy: false,
+                last_mouse_trigger: if trigger.is_none() { Trigger::Lr } else { trigger },
+                lists: lists::ListsState::default(),
+                _appearance: appearance,
+            }
+        })
+    });
+    cx.spawn(async move |cx| {
+        if let Ok((handle, _)) = task.await {
+            cx.update(|cx| cx.global_mut::<AppState>().settings = Some(handle));
+        }
+    })
+    .detach();
+}
+
+/// The title of the settings window (as the .NET version: the program, then the dialog)
+fn window_title(lang: UiLanguage) -> String {
+    format!("W10Wheel - {}", tr(lang, "Settings"))
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = cx.global::<AppState>().lang();
+        window.set_window_title(&window_title(lang));
+        let trigger = config(cx).first_trigger;
+        if !trigger.is_none() {
+            self.last_mouse_trigger = trigger;
+        }
+        let view = cx.entity();
+        let pages = vec![
+            self.general_page(lang, view.clone(), cx),
+            self.trigger_page(lang, cx),
+            scroll_page(lang, cx),
+            accel_page(lang, cx),
+            real_wheel_page(lang, cx),
+            vh_adjuster_page(lang, cx),
+            lists::page(lang, w10wheel::ListKind::Exclusions, &mut self.lists, view.clone(), cx),
+            lists::page(lang, w10wheel::ListKind::HScroll, &mut self.lists, view, cx),
+        ];
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(profile_bar(lang, cx))
+            .child(div().flex_1().min_h_0().child(Settings::new("settings").pages(pages)))
+            .child(bottom_bar(lang, window, cx))
+    }
+}
+
+// The properties: the selected ones, and the buttons to change them
+fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
+    let store = &cx.global::<AppState>().store;
+    let selected = store.selected_profile().to_owned();
+    let mut names = vec![DEFAULT_PROFILE.to_owned()];
+    if let Some(dir) = store.dir() {
+        names.extend(list_profiles(dir));
+    }
+    let shown = move |name: &str| {
+        if name == DEFAULT_PROFILE {
+            tr(lang, "Default").to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+    let has_dir = store.dir().is_some();
+    h_flex()
+        .gap_2()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(div().text_sm().child(tr(lang, "Properties")))
+        .child(
+            Button::new("profile")
+                .label(shown(&selected))
+                .dropdown_caret(true)
+                .min_w(px(180.))
+                .outline()
+                .dropdown_menu(move |mut menu, _, _| {
+                    for name in &names {
+                        let target = name.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(shown(name))
+                                .checked(*name == selected)
+                                .on_click(move |_, _, cx| switch_profile(cx, target.clone())),
+                        );
+                    }
+                    menu
+                }),
+        )
+        .child(
+            Button::new("profile-add")
+                .icon(IconName::Plus)
+                .label(tr(lang, "Add"))
+                .small()
+                .ghost()
+                .disabled(!has_dir)
+                .on_click(|_, _, cx| add_profile(cx)),
+        )
+        .child(
+            Button::new("profile-delete")
+                .icon(IconName::Delete)
+                .label(tr(lang, "Delete"))
+                .small()
+                .ghost()
+                .disabled(store.selected_profile() == DEFAULT_PROFILE)
+                .on_click(|_, _, cx| delete_profile(cx)),
+        )
+        .child(div().flex_1())
+        .child(
+            Button::new("profile-open-dir")
+                .icon(IconName::ExternalLink)
+                .label(tr(lang, "Open Dir"))
+                .small()
+                .ghost()
+                .disabled(!has_dir)
+                .on_click(|_, _, cx| {
+                    if let Some(dir) = cx.global::<AppState>().store.dir() {
+                        cx.open_with_system(dir);
+                    }
+                }),
+        )
+        .child(
+            Button::new("profile-reload")
+                .icon(IconName::RefreshCw)
+                .label(tr(lang, "Reload"))
+                .small()
+                .ghost()
+                .on_click(|_, _, cx| reload(cx)),
+        )
+}
+
+// Reset to defaults, whether the changes are saved, and Close
+fn bottom_bar(lang: UiLanguage, window: &Window, cx: &App) -> impl IntoElement {
+    let _ = window;
+    let status = cx.global::<AppState>().store.store_status();
+    let text: SharedString = match status {
+        Some(status) => tr(lang, store_status_key(status)).into(),
+        None => tr(lang, "Changes are applied and saved at once").into(),
+    };
+    let kind = if status.is_some() { Note::Warning } else { Note::Plain };
+    h_flex()
+        .gap_3()
+        .px_4()
+        .py_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            Button::new("reset-defaults")
+                .label(tr(lang, "Reset to defaults"))
+                .small()
+                .outline()
+                .on_click(|_, _, cx| reset_defaults(cx)),
+        )
+        .child(div().flex_1().child(note_element(kind, text, cx)))
+        .child(
+            Button::new("close")
+                .label(tr(lang, "Close"))
+                .small()
+                .on_click(|_, window, _| window.remove_window()),
+        )
+}
+
+impl SettingsView {
+    fn general_page(&self, lang: UiLanguage, view: Entity<Self>, cx: &App) -> SettingPage {
+        let cfg = config(cx);
+        let language = choice(
+            lang,
+            "Language",
+            "The language of the menu and the dialogs",
+            vec![
+                ("en".into(), tr(lang, "English").into()),
+                ("ja".into(), tr(lang, "Japanese").into()),
+            ],
+            |cx| config(cx).ui_language.as_property_value().into(),
+            |value, cx| {
+                let lang = UiLanguage::parse(&value).unwrap_or(UiLanguage::En);
+                mutate_config(cx, |c| c.ui_language = lang);
+            },
+            true,
+        );
+        let priority = choice(
+            lang,
+            "Priority",
+            "The priority of the process of W10Wheel",
+            [
+                (ProcessPriority::High, "High"),
+                (ProcessPriority::AboveNormal, "Above Normal"),
+                (ProcessPriority::Normal, "Normal"),
+            ]
+            .into_iter()
+            .map(|(p, label)| (p.as_property_value().into(), tr(lang, label).into()))
+            .collect(),
+            |cx| config(cx).process_priority.as_property_value().into(),
+            |value, cx| {
+                let priority = ProcessPriority::parse(&value).unwrap_or(ProcessPriority::AboveNormal);
+                mutate_config(cx, |c| c.process_priority = priority);
+                let _ = set_process_priority(priority);
+            },
+            true,
+        );
+
+        let restarting = cx.global::<AppState>().restarting_admin;
+        let mut admin = SettingGroup::new();
+        if !is_process_elevated() {
+            admin = admin.item(SettingItem::render(move |_, _, cx| {
+                v_flex()
+                    .gap_2()
+                    .child(note_element(
+                        Note::Warning,
+                        tr(lang, "W10Wheel is not running as administrator").into(),
+                        cx,
+                    ))
+                    .child(
+                        h_flex().child(
+                            Button::new("restart-admin")
+                                .label(tr(lang, "Restart as administrator"))
+                                .tooltip(tr(lang, "Windows asks for permission (User Account Control)"))
+                                .disabled(restarting)
+                                .on_click(|_, _, cx| restart_admin(cx, OpenDialog::Settings)),
+                        ),
+                    )
+            }));
+        }
+        admin = admin
+            .item(check_setting(
+                "admin-check",
+                lang,
+                "Ask to restart as administrator at startup",
+                "Asked when W10Wheel is not running as administrator",
+                cx,
+                |c| c.admin_check,
+                |c, v| c.admin_check = v,
+                true,
+            ))
+            .item(check_setting(
+                "reinstall-hooks",
+                lang,
+                "Install the hooks again after a resume or an unlock",
+                REINSTALL_HOOKS_TIP,
+                cx,
+                |c| c.reinstall_hooks,
+                |c, v| c.reinstall_hooks = v,
+                true,
+            ));
+
+        // The auto start: registered and unregistered as administrator only (the task runs with
+        // the highest privileges). Register grayed once registered, Unregister while not.
+        let can_change = is_process_elevated() && !restarting && !self.autostart_busy;
+        let registered = matches!(self.autostart, Some(Ok(Status::Registered)));
+        let some_task = matches!(
+            self.autostart,
+            Some(Ok(Status::Registered | Status::OtherW10Wheel(_) | Status::Disabled | Status::Changed))
+        );
+        let (note_kind, note_text) = autostart_note(&self.autostart);
+        let register_view = view.clone();
+        let unregister_view = view;
+        let autostart = SettingGroup::new().title(tr(lang, "Auto start")).item(
+            SettingItem::render(move |_, _, cx| {
+                let register_view = register_view.clone();
+                let unregister_view = unregister_view.clone();
+                v_flex()
+                    .gap_2()
+                    .child(explanation(
+                        tr(
+                            lang,
+                            "A task of Task Scheduler: W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control",
+                        ),
+                        true,
+                        cx,
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("autostart-register")
+                                    .label(tr(lang, "Register"))
+                                    .disabled(!can_change || registered)
+                                    .on_click(move |_, _, cx| register_autostart(register_view.clone(), cx)),
+                            )
+                            .child(
+                                Button::new("autostart-unregister")
+                                    .label(tr(lang, "Unregister"))
+                                    .disabled(!can_change || !some_task)
+                                    .on_click(move |_, _, cx| {
+                                        unregister_autostart(unregister_view.clone(), cx)
+                                    }),
+                            ),
+                    )
+                    .when(!note_text.trim().is_empty(), |this| {
+                        this.child(note_element(note_kind, tr(lang, note_text).into(), cx))
+                    })
+            }),
+        );
+
+        let _ = cfg;
+        SettingPage::new(tr(lang, PAGE_TITLES[0]))
+            .group(SettingGroup::new().item(language).item(priority))
+            .group(admin)
+            .group(autostart)
+    }
+
+    fn trigger_page(&self, lang: UiLanguage, cx: &App) -> SettingPage {
+        let cfg = config(cx);
+        let trigger = cfg.first_trigger;
+        let mouse_on = !trigger.is_none();
+        let last = self.last_mouse_trigger;
+        let mouse = SettingGroup::new()
+            .item(check("mouse", lang, "Mouse", MOUSE_TIP, mouse_on, true, move |on, cx| {
+                let next = if on { last } else { Trigger::None };
+                mutate_config(cx, |c| c.first_trigger = next);
+            }))
+            .item(choice(
+                lang,
+                "Mouse trigger",
+                "",
+                ACTIVE_MOUSE_TRIGGERS
+                    .iter()
+                    .map(|t| (t.as_property_value().into(), mouse_trigger_label(lang, *t).into()))
+                    .collect(),
+                move |cx| {
+                    let t = config(cx).first_trigger;
+                    if t.is_none() { last } else { t }.as_property_value().into()
+                },
+                |value, cx| {
+                    if let Some(trigger) = Trigger::parse(&value) {
+                        mutate_config(cx, |c| c.first_trigger = trigger);
+                    }
+                },
+                mouse_on,
+            ))
+            .item(check_setting(
+                "send-middle",
+                lang,
+                "Send MiddleClick",
+                "The trigger pressed with Shift, Ctrl or Alt sends a middle click (Middle, X1, X2 only)",
+                cx,
+                |c| c.send_middle_click,
+                |c, v| c.send_middle_click = v,
+                trigger.is_single(),
+            ))
+            .item(check_setting(
+                "dragged-lock",
+                lang,
+                "Dragged Lock",
+                "After a drag with a Drag trigger, scroll mode stays locked",
+                cx,
+                |c| c.dragged_lock,
+                |c, v| c.dragged_lock = v,
+                trigger.is_drag(),
+            ))
+            .item(ignore_drag_item(lang, cx));
+
+        let kb_active = cfg.keyboard_hook && cfg.target_vk_code != TriggerKey::None;
+        let keyboard = SettingGroup::new()
+            .item(check("keyboard", lang, "Keyboard", KEYBOARD_TIP, kb_active, true, |on, cx| {
+                mutate_config(cx, |c| {
+                    c.keyboard_hook = on;
+                    if on && c.target_vk_code == TriggerKey::None {
+                        c.target_vk_code = TriggerKey::VkNonconvert;
+                    }
+                })
+            }))
+            .item(choice(
+                lang,
+                "Trigger key",
+                "",
+                KEYBOARD_KEYS
+                    .iter()
+                    .map(|(k, label)| (k.as_property_value().into(), tr(lang, label).into()))
+                    .collect(),
+                |cx| config(cx).target_vk_code.as_property_value().into(),
+                |value, cx| {
+                    if let Some(key) = TriggerKey::parse(&value) {
+                        mutate_config(cx, |c| c.target_vk_code = key);
+                    }
+                },
+                kb_active,
+            ));
+
+        let double = trigger.is_double();
+        let times = SettingGroup::new()
+            .item(number(
+                lang,
+                "Simultaneous press time",
+                "How long the LR, Left and Right triggers wait for the other button",
+                (50, 500, Some("ms")),
+                |c| c.poll_timeout,
+                |c, v| c.poll_timeout = v,
+                double,
+            ))
+            .item(number(
+                lang,
+                "Scroll mode lock time",
+                "A trigger released within this time locks scroll mode",
+                (150, 500, Some("ms")),
+                |c| c.scroll_locktime,
+                |c, v| c.scroll_locktime = v,
+                trigger.is_single() || double || kb_active,
+            ))
+            .item(number(
+                lang,
+                "Drag threshold",
+                "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
+                (0, 500, None),
+                |c| c.drag_threshold,
+                |c, v| c.drag_threshold = v,
+                trigger.is_drag(),
+            ));
+
+        // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
+        // (as .NET: only as administrator, where it works)
+        let state = cx.global::<AppState>();
+        let remap_paused = match state.remap.config().state(trigger) {
+            RemapState::Paused(button) if is_process_elevated() => Some(button),
+            _ => None,
+        };
+        let status = if !mouse_on && !kb_active {
+            Some(tr(lang, "Scrolling is disabled").to_owned())
+        } else {
+            remap_paused.map(|button| remap_paused_text(lang, button))
+        };
+
+        let mut page = SettingPage::new(tr(lang, PAGE_TITLES[1]));
+        if let Some(status) = status {
+            page = page.group(SettingGroup::new().item(note(Note::Warning, status)));
+        }
+        page.group(mouse).group(keyboard).group(times)
+    }
+}
+
+/// Not with: the modifier keys of the drag triggers, in a row
+fn ignore_drag_item(lang: UiLanguage, cx: &App) -> SettingItem {
+    use gpui_kit::component::checkbox::Checkbox;
+    let cfg = config(cx);
+    let enabled = cfg.first_trigger.is_drag();
+    let values = [
+        cfg.ignore_drag_with_shift,
+        cfg.ignore_drag_with_ctrl,
+        cfg.ignore_drag_with_alt,
+        cfg.ignore_drag_with_win,
+    ];
+    let title = tr(lang, "Not with");
+    let tip = tr(lang, IGNORE_DRAG_TIP);
+    SettingItem::render(move |_, _, cx| {
+        let boxes = ["Shift", "Ctrl", "Alt", "Win"].into_iter().enumerate().map(|(i, key)| {
+            Checkbox::new(("ignore-drag", i))
+                .label(key)
+                .checked(values[i])
+                .disabled(!enabled)
+                .on_click(move |checked, _, cx| {
+                    let v = *checked;
+                    mutate_config(cx, |c| match i {
+                        0 => c.ignore_drag_with_shift = v,
+                        1 => c.ignore_drag_with_ctrl = v,
+                        2 => c.ignore_drag_with_alt = v,
+                        _ => c.ignore_drag_with_win = v,
+                    });
+                })
+        });
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(div().text_sm().when(!enabled, |this| this.opacity(0.5)).child(title))
+                    .children(boxes),
+            )
+            .child(explanation(tip, enabled, cx))
+    })
+    .keywords([title, tip])
+}
+
+fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
+    let cfg = config(cx);
+    let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;
+    SettingPage::new(tr(lang, PAGE_TITLES[2]))
+        .group(
+            SettingGroup::new()
+                .item(check_setting(
+                    "cursor-change",
+                    lang,
+                    "Cursor Change",
+                    "Changes the cursor in scroll mode",
+                    cx,
+                    |c| c.cursor_change,
+                    |c, v| c.cursor_change = v,
+                    true,
+                ))
+                .item(check_setting(
+                    "horizontal",
+                    lang,
+                    "Horizontal Scroll",
+                    "Scrolls horizontally too\nDisable it if you do not use it",
+                    cx,
+                    |c| c.horizontal_scroll,
+                    |c, v| c.horizontal_scroll = v,
+                    true,
+                ))
+                .item(check_setting(
+                    "reverse",
+                    lang,
+                    "Reverse Scroll (Flip)",
+                    "Reverses the direction of the scroll",
+                    cx,
+                    |c| c.reverse_scroll,
+                    |c, v| c.reverse_scroll = v,
+                    true,
+                ))
+                .item(check_setting(
+                    "swap",
+                    lang,
+                    "Swap Scroll (V.H)",
+                    "Swaps the vertical and the horizontal scroll",
+                    cx,
+                    |c| c.swap_scroll,
+                    |c, v| c.swap_scroll = v,
+                    true,
+                )),
+        )
+        .group(
+            SettingGroup::new()
+                .item(number(
+                    lang,
+                    "Vertical scroll threshold",
+                    "A vertical move up to this does not scroll",
+                    (0, 500, None),
+                    |c| c.vertical_threshold,
+                    |c, v| c.vertical_threshold = v,
+                    !vha_active,
+                ))
+                .item(number(
+                    lang,
+                    "Horizontal scroll threshold",
+                    "A horizontal move up to this does not scroll\nToo small, the vertical scroll becomes hard to use",
+                    (0, 500, None),
+                    |c| c.horizontal_threshold,
+                    |c, v| c.horizontal_threshold = v,
+                    cfg.horizontal_scroll && !vha_active,
+                ))
+                .item(note(
+                    Note::Info,
+                    tr(lang, "The thresholds are not used while VH Adjuster is enabled"),
+                )),
+        )
+}
+
+fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
+    let store = &cx.global::<AppState>().store;
+    let cfg = store.config();
+    let accel_used = !cfg.real_wheel_mode;
+    let custom_loaded = matches!(store.custom_table(), CustomTableState::Loaded { .. });
+    let custom_used = cfg.custom_accel_table && custom_loaded;
+    let (custom_warn, custom_text) = format_custom_table_status(lang, store.custom_table());
+    let selected = ACCEL_PRESETS.iter().position(|(p, _)| *p == cfg.accel_multiplier);
+    SettingPage::new(tr(lang, PAGE_TITLES[3])).group(
+        SettingGroup::new()
+            .item(check_setting(
+                "accel",
+                lang,
+                "Enabled",
+                "Accelerates the scroll by the speed of the move, with the multipliers of the table",
+                cx,
+                |c| c.accel_table,
+                |c, v| c.accel_table = v,
+                accel_used,
+            ))
+            .item(radios(
+                "accel-preset",
+                lang,
+                ACCEL_PRESETS.iter().map(|(_, label)| (*label).into()).collect(),
+                "The multipliers of the table",
+                selected,
+                accel_used && cfg.accel_table && !custom_used,
+                |index, cx| {
+                    let preset = ACCEL_PRESETS[index].0;
+                    mutate_config(cx, |c| c.accel_multiplier = preset);
+                },
+            ))
+            .item(check_setting(
+                "custom-accel",
+                lang,
+                "Custom Table",
+                "Uses customAccelThreshold and customAccelMultiplier of the properties file (only when they are valid)",
+                cx,
+                |c| c.custom_accel_table,
+                |c, v| c.custom_accel_table = v,
+                accel_used && cfg.accel_table && custom_loaded,
+            ))
+            .item(note(
+                if custom_warn { Note::Warning } else { Note::Plain },
+                custom_text,
+            ))
+            .item(note(Note::Info, tr(lang, "Not used while Real Wheel Mode is enabled"))),
+    )
+}
+
+fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
+    let cfg = config(cx);
+    let rw = cfg.real_wheel_mode;
+    let preview = |cx: &mut App| {
+        let cfg = config(cx);
+        notch_sound::preview(cfg.notch_sound_type, cfg.notch_sound_volume);
+    };
+    SettingPage::new(tr(lang, PAGE_TITLES[4]))
+        .group(
+            SettingGroup::new()
+                .item(check_setting(
+                    "real-wheel",
+                    lang,
+                    "Enabled",
+                    "Scrolls as a real wheel does, a notch at a time\nThe accel table is not used",
+                    cx,
+                    |c| c.real_wheel_mode,
+                    |c, v| c.real_wheel_mode = v,
+                    true,
+                ))
+                .item(number(
+                    lang,
+                    "Wheel delta",
+                    "The wheel value of a notch (a usual mouse sends 120)",
+                    (10, 500, None),
+                    |c| c.wheel_delta,
+                    |c, v| c.wheel_delta = v,
+                    rw,
+                ))
+                .item(number(
+                    lang,
+                    "Vertical move per notch",
+                    "The vertical move made into a notch",
+                    (10, 500, None),
+                    |c| c.v_wheel_move,
+                    |c, v| c.v_wheel_move = v,
+                    rw,
+                ))
+                .item(number(
+                    lang,
+                    "Horizontal move per notch",
+                    "The horizontal move made into a notch",
+                    (10, 500, None),
+                    |c| c.h_wheel_move,
+                    |c, v| c.h_wheel_move = v,
+                    rw && cfg.horizontal_scroll,
+                ))
+                .item(check_setting(
+                    "quick-first",
+                    lang,
+                    "Quick first response",
+                    "Sends the first notch whatever the move (else after half of the move)",
+                    cx,
+                    |c| c.quick_first,
+                    |c, v| c.quick_first = v,
+                    rw,
+                ))
+                .item(check_setting(
+                    "quick-turn",
+                    lang,
+                    "Quick turn response",
+                    "Sends a notch at once when the move turns back, whatever the move",
+                    cx,
+                    |c| c.quick_turn,
+                    |c, v| c.quick_turn = v,
+                    rw,
+                )),
+        )
+        // The vertical wheel only. Checking it, choosing a sound or changing the volume plays a
+        // click.
+        .group(
+            SettingGroup::new()
+                .item(check(
+                    "notch-sound",
+                    lang,
+                    "Notch Sound",
+                    "Plays a click for each notch of the vertical wheel",
+                    cfg.notch_sound,
+                    rw,
+                    move |on, cx| {
+                        mutate_config(cx, |c| c.notch_sound = on);
+                        if on {
+                            preview(cx);
+                        }
+                    },
+                ))
+                .item(choice(
+                    lang,
+                    "Sound",
+                    "",
+                    NotchSoundKind::ALL
+                        .iter()
+                        .map(|k| (k.as_property_value().into(), tr(lang, k.as_property_value()).into()))
+                        .collect(),
+                    |cx| config(cx).notch_sound_type.as_property_value().into(),
+                    move |value, cx| {
+                        if let Some(kind) = NotchSoundKind::parse(&value) {
+                            mutate_config(cx, |c| c.notch_sound_type = kind);
+                            preview(cx);
+                        }
+                    },
+                    rw && cfg.notch_sound,
+                ))
+                .item(number(
+                    lang,
+                    "Notch sound volume",
+                    "The volume of the notch sound (the volume mixer of Windows also sets it)",
+                    (1, 100, None),
+                    |c| c.notch_sound_volume,
+                    |c, v| {
+                        c.notch_sound_volume = v;
+                        notch_sound::preview(c.notch_sound_type, v);
+                    },
+                    rw && cfg.notch_sound,
+                )),
+        )
+}
+
+fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
+    let cfg = config(cx);
+    let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;
+    let method = match cfg.vh_adjuster_method {
+        VhAdjusterMethod::Fixed => 0,
+        VhAdjusterMethod::Switching => 1,
+    };
+    SettingPage::new(tr(lang, PAGE_TITLES[5])).group(
+        SettingGroup::new()
+            .item(check_setting(
+                "vha",
+                lang,
+                "Enabled",
+                "Scrolls in one direction at a time, vertical or horizontal",
+                cx,
+                |c| c.vh_adjuster_mode,
+                |c, v| c.vh_adjuster_mode = v,
+                cfg.horizontal_scroll,
+            ))
+            .item(radios(
+                "vha-method",
+                lang,
+                vec![tr(lang, "Fixed").into(), tr(lang, "Switching").into()],
+                "Fixed: the direction of the larger first move\nSwitching: also switched by a move above the switching threshold",
+                Some(method),
+                vha_active,
+                |index, cx| {
+                    let method = if index == 0 {
+                        VhAdjusterMethod::Fixed
+                    } else {
+                        VhAdjusterMethod::Switching
+                    };
+                    mutate_config(cx, |c| c.vh_adjuster_method = method);
+                },
+            ))
+            .item(check_setting(
+                "first-prefer-v",
+                lang,
+                "Prefer vertical first",
+                "The first direction prefers vertical",
+                cx,
+                |c| c.first_prefer_vertical,
+                |c, v| c.first_prefer_vertical = v,
+                vha_active,
+            ))
+            .item(number(
+                lang,
+                "First direction threshold",
+                "The first direction is decided by a move above this (smaller moves are ignored)",
+                (1, 10, None),
+                |c| c.first_min_threshold,
+                |c, v| c.first_min_threshold = v,
+                vha_active,
+            ))
+            .item(number(
+                lang,
+                "Switching threshold",
+                "A move above this switches the direction (Switching)",
+                (10, 500, None),
+                |c| c.switching_threshold,
+                |c, v| c.switching_threshold = v,
+                vha_active && cfg.vh_adjuster_method == VhAdjusterMethod::Switching,
+            ))
+            .item(note(Note::Info, tr(lang, "Used when Horizontal Scroll is enabled"))),
+    )
+}
+
+fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static str) {
+    if !is_process_elevated() {
+        return (Note::Info, "Available when W10Wheel is running as administrator");
+    }
+    match status {
+        Some(Ok(Status::OtherW10Wheel(_))) => (Note::Warning, "Registered for another W10Wheel.exe"),
+        Some(Ok(Status::Disabled)) => (Note::Warning, "Disabled in Task Scheduler (Register enables it)"),
+        Some(Ok(Status::Changed)) => (Note::Warning, "Changed in Task Scheduler (Register repairs it)"),
+        Some(Err(_)) => (Note::Warning, "The task could not be read"),
+        _ => (Note::Plain, " "),
+    }
+}
+
+// The properties
+
+fn switch_profile(cx: &mut App, target: String) {
+    let state = cx.global_mut::<AppState>();
+    if target == state.store.selected_profile() {
+        return;
+    }
+    let _ = state.store.store();
+    let lang = state.lang();
+    let unsaved = unsaved_loss(state, "Switching loses the changes that could not be saved.");
+    cx.spawn(async move |cx| {
+        if let Some(message) = unsaved {
+            let answer = dialog::ask(cx, message.buttons([tr(lang, "Switch"), tr(lang, "Cancel")])).await;
+            if answer.button != Some(0) {
+                return;
+            }
+        }
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            let result = state.store.switch_profile(&target);
+            if result.is_ok() {
+                state.apply_load();
+            }
+            on_settings_changed(cx);
+            if let Err(error) = result {
+                let heading = format!("{}: {target}", tr(lang, "The properties file could not be read"));
+                show_error(cx, &heading, &error.to_string());
+            }
+        });
+    })
+    .detach();
+}
+
+fn add_profile(cx: &mut App) {
+    let state = cx.global::<AppState>();
+    let lang = state.lang();
+    let Some(dir) = state.store.dir().map(std::path::Path::to_path_buf) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let mut name = String::new();
+        let mut error: Option<&'static str> = None;
+        // Asked again with why the name cannot be used
+        loop {
+            let detail = error.map_or(String::new(), |key| tr(lang, key).to_owned());
+            let message = Message::new(Level::Question, tr(lang, "Properties Name"), detail)
+                .buttons([tr(lang, "OK"), tr(lang, "Cancel")])
+                .input(name.clone());
+            let answer = dialog::ask(cx, message).await;
+            if answer.button != Some(0) {
+                return;
+            }
+            name = answer.text;
+            match validate_new_profile_name(&dir, &name) {
+                Ok(()) => break,
+                Err(e) => error = Some(profile_name_error_key(e)),
+            }
+        }
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            let result = state.store.add_profile(&name);
+            if result.is_ok() {
+                state.load_engine_config();
+            }
+            on_settings_changed(cx);
+            if let Err(error) = result {
+                show_error(cx, tr(lang, "Add Properties"), &error.to_string());
+            }
+        });
+    })
+    .detach();
+}
+
+fn delete_profile(cx: &mut App) {
+    let state = cx.global::<AppState>();
+    let lang = state.lang();
+    let selected = state.store.selected_profile().to_owned();
+    if selected == DEFAULT_PROFILE {
+        return;
+    }
+    // As the .NET version: the question, then which properties
+    let message = Message::new(
+        Level::Warning,
+        tr(lang, "Delete these properties?"),
+        format!("{}: {selected}", tr(lang, "Properties")),
+    )
+    .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
+    cx.spawn(async move |cx| {
+        if dialog::ask(cx, message).await.button != Some(0) {
+            return;
+        }
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            let result = state.store.delete_profile(&selected);
+            if result.is_ok() {
+                state.apply_load();
+            }
+            on_settings_changed(cx);
+            if let Err(error) = result {
+                show_error(cx, tr(lang, "Delete Properties"), &error.to_string());
+            }
+        });
+    })
+    .detach();
+}
+
+fn reload(cx: &mut App) {
+    let state = cx.global_mut::<AppState>();
+    let lang = state.lang();
+    let name = state.store.selected_profile().to_owned();
+    let result = state.store.reload();
+    if result.is_ok() {
+        state.apply_load();
+    }
+    on_settings_changed(cx);
+    if let Err(error) = result {
+        let heading = format!("{}: {name}", tr(lang, "The properties file could not be read"));
+        show_error(cx, &heading, &error.to_string());
+    }
+}
+
+fn reset_defaults(cx: &mut App) {
+    let state = cx.global::<AppState>();
+    let lang = state.lang();
+    let selected = state.store.selected_profile();
+    // As the .NET version: that the language is kept, and which properties
+    let shown = if selected == DEFAULT_PROFILE {
+        tr(lang, "Default").to_owned()
+    } else {
+        selected.to_owned()
+    };
+    let message = Message::new(
+        Level::Warning,
+        tr(lang, "Reset all the settings to their defaults?"),
+        format!("{}\n{}: {shown}", tr(lang, "The language is kept."), tr(lang, "Properties")),
+    )
+    .buttons([tr(lang, "Reset to defaults"), tr(lang, "Cancel")]);
+    cx.spawn(async move |cx| {
+        if dialog::ask(cx, message).await.button != Some(0) {
+            return;
+        }
+        cx.update(|cx| {
+            let state = cx.global_mut::<AppState>();
+            let result = state.store.reset_to_defaults();
+            state.apply_load();
+            on_settings_changed(cx);
+            if let Err(error) = result {
+                show_error(cx, tr(lang, "Reset to defaults"), &error.to_string());
+            }
+        });
+    })
+    .detach();
+}
+
+// The auto start
+
+/// Registered for this program (a task of Task Scheduler) after a confirmation. The state is read
+/// again first: the confirmation says what it does as it is now. If it cannot be read, the error
+/// is shown before anything is deleted or confirmed; if it is registered here now, there is
+/// nothing to do. Else the other auto starts of W10Wheel are searched: if any, they are deleted
+/// before (W10Wheel cannot run twice).
+fn register_autostart(view: Entity<SettingsView>, cx: &mut App) {
+    let lang = cx.global::<AppState>().lang();
+    view.update(cx, |view, cx| {
+        view.autostart_busy = true;
+        cx.notify();
+    });
+    cx.spawn(async move |cx| {
+        let (status, others) = cx
+            .background_executor()
+            .spawn(async move {
+                let status = autostart_status();
+                let others = match &status {
+                    Ok(Status::Registered) | Err(_) => Vec::new(),
+                    Ok(_) => autostart::find_others(),
+                };
+                (status, others)
+            })
+            .await;
+        let done = |cx: &mut AsyncApp, status: Result<Status, String>| {
+            cx.update(|cx| {
+                view.update(cx, |view, cx| {
+                    view.autostart = Some(status);
+                    view.autostart_busy = false;
+                    cx.notify();
+                })
+            });
+        };
+        let status = match status {
+            Err(error) => {
+                cx.update(|cx| show_error(cx, tr(lang, "The auto start could not be registered"), &error));
+                return done(cx, Err(error));
+            }
+            Ok(Status::Registered) => return done(cx, Ok(Status::Registered)),
+            Ok(status) => status,
+        };
+        if !others.is_empty() && !delete_existing_autostarts(cx, lang, &others).await {
+            return done(cx, autostart_status());
+        }
+        let exe = exe_path();
+        let replaced = match &status {
+            Status::OtherW10Wheel(program) => Some(program.clone()),
+            _ => None,
+        };
+        let (intro, current) = match &replaced {
+            Some(program) => (
+                format!(
+                    "{}\n",
+                    tr(lang, "The auto start registered for another W10Wheel.exe is replaced with this program.")
+                ),
+                format!("{}: {program}\n", tr(lang, "Registered now")),
+            ),
+            None => (String::new(), String::new()),
+        };
+        // Not needed if the program is in Program Files already
+        let folder_note = if autostart::is_in_program_files(&exe) {
+            String::new()
+        } else {
+            format!(
+                "\n\n{}",
+                tr(
+                    lang,
+                    "It starts without the confirmation of User Account Control: a folder that only administrators can change, such as Program Files, is recommended."
+                )
+            )
+        };
+        let text = format!(
+            "{intro}{}\n\n{current}{}: {exe}\n{}: {}{folder_note}",
+            tr(lang, "W10Wheel starts as administrator when this user signs in (a task of Task Scheduler)."),
+            tr(lang, "Program"),
+            tr(lang, "User"),
+            autostart::short_user_name(),
+        );
+        let (heading, action) = if replaced.is_some() {
+            ("Replace the auto start?", "Replace")
+        } else {
+            ("Register the auto start?", "Register")
+        };
+        let message = Message::new(Level::Question, tr(lang, heading), text)
+            .buttons([tr(lang, action), tr(lang, "Cancel")]);
+        if dialog::ask(cx, message).await.button == Some(0)
+            && let Err(e) = autostart::register(&exe)
+        {
+            let detail = autostart::error_message(&e);
+            cx.update(|cx| show_error(cx, tr(lang, "The auto start could not be registered"), &detail));
+        }
+        done(cx, autostart_status());
+    })
+    .detach();
+}
+
+/// The other auto starts of W10Wheel found, deleted once Delete is pressed. True if they are all
+/// deleted: not registered without it, W10Wheel would be started twice at sign-in.
+async fn delete_existing_autostarts(cx: &mut AsyncApp, lang: UiLanguage, others: &[Found]) -> bool {
+    let kind = |found: &Found| match (found, found.is_for_all_users()) {
+        (Found::ScheduledTask { .. }, true) => "Task Scheduler (all users)",
+        (Found::ScheduledTask { .. }, false) => "Task Scheduler",
+        (Found::Shortcut { .. }, true) => "Startup folder (all users)",
+        (Found::Shortcut { .. }, false) => "Startup folder",
+        (Found::RunValue { .. }, true) => "Registry (Run, all users)",
+        (Found::RunValue { .. }, false) => "Registry (Run)",
+    };
+    let lines: Vec<String> = others
+        .iter()
+        .map(|f| format!("{}: {}\n    {}", tr(lang, kind(f)), f.location(), f.command()))
+        .collect();
+    let detail = format!(
+        "{}\n\n{}",
+        tr(lang, "W10Wheel cannot run twice: the existing ones are deleted."),
+        lines.join("\n")
+    );
+    let message = Message::new(Level::Warning, tr(lang, "Existing auto starts were found"), detail)
+        .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
+    if dialog::ask(cx, message).await.button != Some(0) {
+        return false;
+    }
+    let failed: Vec<String> = others
+        .iter()
+        .filter_map(|f| {
+            autostart::delete(f)
+                .err()
+                .map(|e| format!("{}: {}", f.location(), autostart::error_message(&e)))
+        })
+        .collect();
+    if !failed.is_empty() {
+        let detail = failed.join("\n");
+        cx.update(|cx| show_error(cx, tr(lang, "Some auto starts could not be deleted"), &detail));
+    }
+    failed.is_empty()
+}
+
+/// The task of W10Wheel deleted after a confirmation (the other auto starts are left as they are)
+fn unregister_autostart(view: Entity<SettingsView>, cx: &mut App) {
+    let lang = cx.global::<AppState>().lang();
+    let message = Message::new(
+        Level::Warning,
+        tr(lang, "Unregister the auto start?"),
+        tr(
+            lang,
+            "The task of W10Wheel is deleted from Task Scheduler: W10Wheel is no longer started at sign-in.",
+        ),
+    )
+    .buttons([tr(lang, "Unregister"), tr(lang, "Cancel")]);
+    cx.spawn(async move |cx| {
+        if dialog::ask(cx, message).await.button != Some(0) {
+            return;
+        }
+        if let Err(e) = autostart::unregister() {
+            let detail = autostart::error_message(&e);
+            cx.update(|cx| show_error(cx, tr(lang, "The auto start could not be unregistered"), &detail));
+        }
+        let status = autostart_status();
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.autostart = Some(status);
+                cx.notify();
+            })
+        });
+    })
+    .detach();
+}
