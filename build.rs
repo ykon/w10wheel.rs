@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 fn main() {
     let assets = [
         "assets/W10Wheel.rc",
-        "assets/W10Wheel.manifest",
         "assets/AppIcon.ico",
         "assets/TrayIcon-Run.ico",
         "assets/TrayIcon-Stop.ico",
@@ -27,7 +26,8 @@ fn main() {
     let assets_dir = manifest_dir.join("assets");
 
     // The version of Cargo.toml, the one source of the version: the version information of the
-    // exe, its manifest, and About (env!("CARGO_PKG_VERSION"))
+    // exe and About (env!("CARGO_PKG_VERSION")). The manifest is GPUI's (gpui-pre embeds it: DPI
+    // awareness per monitor, asInvoker, Common Controls 6): a second one does not link.
     let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
     let numbers = version_numbers(&version);
     let version4 = numbers.map(|n| n.to_string()).join(".");
@@ -39,16 +39,11 @@ fn main() {
         "0x0L"
     };
 
-    let manifest_path = out_dir.join("W10Wheel.manifest");
-    let manifest = read_template(&assets_dir.join("W10Wheel.manifest")).replace("@VERSION4@", &version4);
-    fs::write(&manifest_path, manifest).expect("failed to write the manifest");
-
     let rc_path = out_dir.join("W10Wheel.rc");
     let rc = read_template(&assets_dir.join("W10Wheel.rc"))
         .replace("@APP_ICON@", &rc_path_literal(&assets_dir.join("AppIcon.ico")))
         .replace("@TRAY_RUN_ICON@", &rc_path_literal(&assets_dir.join("TrayIcon-Run.ico")))
         .replace("@TRAY_STOP_ICON@", &rc_path_literal(&assets_dir.join("TrayIcon-Stop.ico")))
-        .replace("@MANIFEST@", &rc_path_literal(&manifest_path))
         .replace("@VERSION_COMMAS@", &version_commas)
         .replace("@VERSION4@", &version4)
         .replace("@VERSION@", &version)

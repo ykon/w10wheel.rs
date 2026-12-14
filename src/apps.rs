@@ -15,8 +15,7 @@ use w10wheel::{
     app_id_of_frame, app_id_of_process, is_app_frame_window, process_path, window_process_id,
 };
 
-use crate::icons::IconHandle;
-use crate::ui_win32::to_wide;
+use crate::win::{IconHandle, to_wide};
 use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows_sys::Win32::Graphics::Dwm::{self, DwmGetWindowAttribute};
 use windows_sys::Win32::Storage::Packaging::Appx::{
@@ -318,7 +317,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::ui_win32::ComApartment;
+    use w10wheel::ComApartment;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow};
 
     #[test]

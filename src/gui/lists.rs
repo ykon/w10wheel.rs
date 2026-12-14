@@ -1,0 +1,356 @@
+//! The pages of the lists of programs (Excluded Programs, H-Scroll Compatibility): the programs
+//! with their icons, a warning icon on those not found; Add from Window..., Browse..., Remove.
+//! What an entry is (an app's name, whether it is installed) and its icon are looked up off the
+//! UI thread, once.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use w10wheel::ListKind;
+use w10wheel::config::UiLanguage;
+use w10wheel::locale::{format_non_exe_warning, tr};
+
+use super::dialog::{self, Level, Message};
+use super::fields::explanation;
+use super::settings::{SettingsView, current_view, same_profile};
+use super::windows_picker;
+use crate::app::AppState;
+use crate::apps;
+use crate::win;
+
+struct Spec {
+    title: &'static str,
+    heading: &'static str,
+    windows_title: &'static str,
+    programs_title: &'static str,
+    tip: &'static str,
+}
+
+fn spec(kind: ListKind) -> Spec {
+    match kind {
+        ListKind::Exclusions => Spec {
+            title: "Excluded Programs",
+            heading: "Scrolling Disabled",
+            windows_title: "Select windows to exclude",
+            programs_title: "Select programs to exclude",
+            tip: "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed",
+        },
+        ListKind::HScroll => Spec {
+            title: "H-Scroll Compatibility",
+            heading: "Horizontal Scroll by Scroll Bar",
+            windows_title: "Select windows for H-Scroll Compatibility",
+            programs_title: "Select programs for H-Scroll Compatibility",
+            tip: "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)",
+        },
+    }
+}
+
+#[derive(Clone)]
+struct Described {
+    text: String,
+    found: bool,
+    icon: Option<Arc<RenderImage>>,
+}
+
+#[derive(Default)]
+pub(crate) struct ListsState {
+    described: HashMap<String, Described>,
+    pending: HashSet<String>,
+    selected: [HashSet<String>; 2],
+}
+
+thread_local! {
+    /// The file dialog of Browse... is open: one at a time, even if the settings window is closed
+    /// and opened again meanwhile
+    static BROWSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Counts the file dialogs of Browse...: the one to close is not one opened after it
+    static BROWSE_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The thread of the file dialog of Browse... while it is open (0: none)
+static BROWSE_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Closes the file dialog of Browse... and the picker of Add from Window... (canceled), as the
+/// settings window they were opened from is closed. The file dialog may not be there yet (its
+/// thread is starting): it is closed again for a while, till its thread tells it is over.
+pub(crate) fn close_choosers(cx: &mut App) {
+    windows_picker::close(cx);
+    if !BROWSING.get() {
+        return;
+    }
+    let generation = BROWSE_GENERATION.get();
+    cx.spawn(async move |cx| {
+        for _ in 0..50 {
+            if !BROWSING.get() || BROWSE_GENERATION.get() != generation {
+                break;
+            }
+            let thread = BROWSE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
+            if thread != 0 {
+                win::close_thread_windows(thread);
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn page(
+    lang: UiLanguage,
+    kind: ListKind,
+    state: &mut ListsState,
+    view: Entity<SettingsView>,
+    cx: &mut Context<SettingsView>,
+) -> SettingPage {
+    let spec = spec(kind);
+    let entries: Vec<String> = cx
+        .global::<AppState>()
+        .store
+        .list(kind)
+        .entries()
+        .map(str::to_owned)
+        .collect();
+    describe_missing(state, &entries, cx);
+    let selected = &mut state.selected[kind.index()];
+    selected.retain(|e| entries.contains(e));
+    let rows: Vec<(String, Option<Described>, bool)> = entries
+        .iter()
+        .map(|e| (e.clone(), state.described.get(e).cloned(), selected.contains(e)))
+        .collect();
+    let any_selected = !selected.is_empty();
+    let any_missing = rows.iter().any(|(_, d, _)| d.as_ref().is_some_and(|d| !d.found));
+    let missing_note = tr(lang, "A warning icon: not found (e.g. uninstalled, or updated to another folder)");
+    let tip = tr(lang, spec.tip);
+    // Translated by the picker
+    let windows_title = spec.windows_title;
+    // Translated by browse
+    let programs_title = spec.programs_title;
+    let browsing = BROWSING.get();
+    let item = SettingItem::render(move |_, _, cx| {
+        let rows = rows.iter().enumerate().map(|(i, (entry, described, is_selected))| {
+            let view = view.clone();
+            let entry_key = entry.clone();
+            let (text, found, icon) = match described {
+                Some(d) => (d.text.clone(), d.found, d.icon.clone()),
+                None => (entry.clone(), true, None),
+            };
+            h_flex()
+                .id(("program", i))
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .when(*is_selected, |this| this.bg(cx.theme().list_active))
+                .hover(|this| this.bg(cx.theme().list_hover))
+                .child(match icon {
+                    Some(icon) => img(icon).size(px(16.)).flex_none().into_any_element(),
+                    None => div().size(px(16.)).flex_none().into_any_element(),
+                })
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .when(!found, |this| {
+                    this.child(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
+                })
+                .on_click(move |_, _, cx| {
+                    let entry = entry_key.clone();
+                    view.update(cx, |view, cx| {
+                        let selected = &mut view.lists.selected[kind.index()];
+                        if !selected.remove(&entry) {
+                            selected.insert(entry);
+                        }
+                        cx.notify();
+                    });
+                })
+        });
+        let remove_view = view.clone();
+        v_flex()
+            .gap_2()
+            .child(explanation(tip, true, cx))
+            .child(
+                div()
+                    .id(("programs", kind.index()))
+                    .h(px(260.))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .border_1()
+                    .rounded_md()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .children(rows),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new(("add-window", kind.index()))
+                            .label(tr(lang, "Add from Window..."))
+                            .disabled(windows_picker::picking())
+                            .on_click(move |_, _, cx| add_from_window(kind, windows_title, cx)),
+                    )
+                    .child(
+                        Button::new(("browse", kind.index()))
+                            .label(tr(lang, "Browse..."))
+                            .disabled(browsing)
+                            .on_click(move |_, _, cx| browse(kind, programs_title, cx)),
+                    )
+                    .child(
+                        Button::new(("remove", kind.index()))
+                            .label(tr(lang, "Remove"))
+                            .disabled(!any_selected)
+                            .on_click(move |_, _, cx| remove(remove_view.clone(), kind, cx)),
+                    ),
+            )
+            .when(any_missing, |this| this.child(explanation(missing_note, true, cx)))
+    })
+    .keywords([tr(lang, spec.title), tr(lang, spec.heading), tip]);
+    SettingPage::new(tr(lang, spec.title))
+        .group(SettingGroup::new().title(tr(lang, spec.heading)).item(item))
+}
+
+/// The entries not described yet, looked up on a thread (COM: the names of the apps)
+fn describe_missing(state: &mut ListsState, entries: &[String], cx: &mut Context<SettingsView>) {
+    let missing: Vec<String> = entries
+        .iter()
+        .filter(|e| !state.described.contains_key(*e) && !state.pending.contains(*e))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    state.pending.extend(missing.iter().cloned());
+    cx.spawn(async move |this, cx| {
+        let results = cx
+            .background_executor()
+            .spawn(async move {
+                let _com = w10wheel::ComApartment::init();
+                missing
+                    .into_iter()
+                    .map(|entry| {
+                        let (text, found) = apps::describe_entry(&entry);
+                        let icon = apps::entry_icon(&entry).and_then(|icon| icon.to_image());
+                        (entry, Described { text, found, icon })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        let _ = this.update(cx, |view, cx| {
+            for (entry, described) in results {
+                view.lists.pending.remove(&entry);
+                view.lists.described.insert(entry, described);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Programs chosen: added (those not in yet), then selected in the list, the new ones and those
+/// already in, as the .NET version. In the settings window open now: the one the picker was opened
+/// from may have been closed meanwhile.
+fn add_programs(kind: ListKind, chosen: Vec<String>, cx: &mut App) {
+    if chosen.is_empty() {
+        return;
+    }
+    let state = cx.global_mut::<AppState>();
+    let mut added_any = false;
+    for entry in &chosen {
+        added_any |= state.store.list_mut(kind).add(entry);
+    }
+    if added_any {
+        state.apply_change();
+    }
+    if let Some(view) = current_view(cx) {
+        view.update(cx, |view, cx| {
+            let selected = &mut view.lists.selected[kind.index()];
+            selected.clear();
+            selected.extend(chosen);
+            cx.notify();
+        });
+    }
+}
+
+fn add_from_window(kind: ListKind, title: &'static str, cx: &mut App) {
+    let profile = cx.global::<AppState>().store.selected_profile().to_owned();
+    cx.spawn(async move |cx| {
+        let chosen = windows_picker::pick(cx, title).await;
+        cx.update(|cx| {
+            if same_profile(cx, &profile) {
+                add_programs(kind, chosen, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
+    let lang = cx.global::<AppState>().lang();
+    let profile = cx.global::<AppState>().store.selected_profile().to_owned();
+    // The programs only, as the .NET version: "Programs (*.exe)" is the only filter
+    let filter_label = format!("{} (*.exe)", tr(lang, "Programs"));
+    if BROWSING.replace(true) {
+        return;
+    }
+    BROWSE_GENERATION.set(BROWSE_GENERATION.get() + 1);
+    cx.refresh_windows();
+    // A thread of its own (not of the pool of GPUI): the dialog runs its message loop there, in a
+    // COM apartment of its own, as long as it is open
+    let (sender, receiver) = async_channel::bounded(1);
+    let title = tr(lang, title);
+    std::thread::spawn(move || {
+        use std::sync::atomic::Ordering;
+        /// The thread is told over even if the dialog panics
+        struct Over;
+        impl Drop for Over {
+            fn drop(&mut self) {
+                BROWSE_THREAD.store(0, Ordering::SeqCst);
+            }
+        }
+        BROWSE_THREAD.store(win::current_thread_id(), Ordering::SeqCst);
+        let _over = Over;
+        let _ = sender.send_blocking(win::pick_programs(title, &filter_label));
+    });
+    cx.spawn(async move |cx| {
+        let picked = receiver.recv().await.ok().flatten();
+        cx.update(|cx| {
+            BROWSING.set(false);
+            cx.refresh_windows();
+        });
+        let Some((valid, rejected)) = picked else {
+            return;
+        };
+        if !rejected.is_empty() {
+            let message = Message::new(
+                Level::Warning,
+                tr(lang, spec(kind).title),
+                format_non_exe_warning(lang, &rejected),
+            )
+            .buttons([tr(lang, "OK")]);
+            dialog::ask(cx, message).await;
+        }
+        cx.update(|cx| {
+            if same_profile(cx, &profile) {
+                add_programs(kind, valid, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn remove(view: Entity<SettingsView>, kind: ListKind, cx: &mut App) {
+    let selected: Vec<String> = view.read(cx).lists.selected[kind.index()].iter().cloned().collect();
+    let state = cx.global_mut::<AppState>();
+    let mut removed_any = false;
+    for entry in &selected {
+        removed_any |= state.store.list_mut(kind).remove(entry);
+    }
+    if removed_any {
+        state.apply_change();
+    }
+    view.update(cx, |view, cx| {
+        view.lists.selected[kind.index()].clear();
+        cx.notify();
+    });
+}

@@ -10,6 +10,8 @@
                                        AccelTable.txt (in a folder of the same name)
     And, with Inno Setup 6 (build/W10Wheel.iss), the installer of the same files:
       W10Wheel.rs-<version>-setup.exe  installs in Program Files, with an uninstaller
+    Library.txt is written by cargo-about (about.toml, build/about.hbs): the licenses of all the
+    crates compiled into the exe (cargo install cargo-about --locked --features cli).
     Used both locally and by .github/workflows/build.yml.
 
 .PARAMETER Offline
@@ -96,7 +98,13 @@ Copy-Item $exe $staging
 # By name: dist also holds what is not distributed (release-notes)
 Copy-Item (Join-Path $root 'dist/Readme.ja.txt') $staging
 Copy-Item (Join-Path $root 'License.txt') $staging
-Copy-Item (Join-Path $root 'Library.txt') $staging
+# The licenses of the crates compiled in, as Cargo.lock has them
+$aboutArgs = @('about', 'generate', '--locked', '-m', (Join-Path $root 'Cargo.toml'),
+    '-c', (Join-Path $root 'about.toml'), '-o', (Join-Path $staging 'Library.txt'),
+    (Join-Path $PSScriptRoot 'about.hbs'))
+if ($Offline) { $aboutArgs += '--offline' }
+& cargo @aboutArgs | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "cargo about failed (exit code $LASTEXITCODE): cargo install cargo-about --locked --features cli" }
 Copy-Item (Join-Path $root 'AccelTable.txt') $staging
 
 Compress-Archive -Path $staging -DestinationPath $zip -CompressionLevel Optimal

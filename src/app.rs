@@ -1,201 +1,221 @@
-use std::cell::RefCell;
-use std::io;
-use std::mem::size_of;
-use std::process::ExitCode;
-use std::ptr::{null, null_mut};
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+//! W10Wheel: the startup, the tray, the commands and the exit, on GPUI. The hooks run on a thread
+//! of their own (InputEngine, in the library); the GUI is GPUI's, on the main thread, with a hidden
+//! Win32 window beside it (host) for what Windows and the hook thread send.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+use gpui_tray::{Icon, Tray};
+use w10wheel::autostart;
 use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
-use w10wheel::ipc::{self, CommandWindow};
 use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
 use w10wheel::remap::RemapStore;
-use w10wheel::wm_app::{DIALOG_STATE_MESSAGE, TRAY_CALLBACK_MESSAGE};
 use w10wheel::{
-    AdminStartResult, EngineConfig, EngineControl, IPC_COMMAND_MESSAGE, InputEngine,
-    KEYBOARD_HOOK_FAILED_MESSAGE, KEYBOARD_HOOK_FAILED_ON_LOAD, MOUSE_HOOK_FAILED_MESSAGE,
-    InstanceLock, SCROLL_ACTIVITY_MESSAGE, ScrollAxis, allow_taskbar_created_message,
-    is_process_elevated, restart_as_admin, set_process_priority, system_ui_language,
+    AdminStartResult, EngineConfig, EngineControl, InputEngine, InstanceLock,
+    allow_taskbar_created_message, ipc, is_process_elevated, restart_as_admin, set_process_priority,
+    system_ui_language,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
-use crate::cursor::{RESTORE_TIMER, ScrollCursor};
-use crate::dialogs::{ask_restart_as_admin, show_about, show_error_dialog};
-use crate::icons::{IconHandle, create_app_icon, create_tray_icon, system_icon_size};
-use crate::remap_ui::RemapWindow;
-use crate::settings_ui::{
-    ADMIN_RESTART_MESSAGE, ADMIN_RESTART_STARTED, AppShared, SettingsWindow, TRAY_SYNC_MESSAGE,
-    admin_restart_origin,
-};
-use crate::theme::{flush_menu_themes, init_uxtheme_dark_mode, is_windows_dark};
-use crate::ui_win32::{
-    Handle, WS_OVERLAPPED, WM_CREATE, WM_DESTROY, WM_ENDSESSION, WM_NCDESTROY, WM_TIMER,
-    ModalGuard, create_window, cursor_pos, def_window_proc, destroy_window, dpi_for_window, end_modals,
-    init_ui_process, is_modal_active, is_window, kill_timer, modals_ending, register_window_class,
-    run_main_message_loop, set_foreground, set_timer, set_user_data, to_wide, user_data,
-};
-use windows_sys::Win32::Foundation::{POINT, RECT};
-use windows_sys::Win32::System::Power::{
-    HPOWERNOTIFY, RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
-};
-use windows_sys::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
-};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
-    NIM_SETVERSION, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    self, AppendMenuW, ChangeWindowMessageFilterEx, CheckMenuItem, CreatePopupMenu, DEVICE_NOTIFY_WINDOW_HANDLE, DestroyMenu,
-    HMENU, IDC_ARROW, IDI_APPLICATION, LoadIconW, MF_BYCOMMAND, MF_CHECKED, MSGFLT_ALLOW, MF_SEPARATOR,
-    MF_STRING, PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetMenuDefaultItem,
-    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TrackPopupMenu,
-    WM_NULL, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
-};
-use windows_sys::core::w;
+use crate::gui::dialog::{self, Level, Message};
+use crate::gui::{remap, settings};
+use crate::host::{self, HostEvent, HostWindow};
+use crate::win::IconHandle;
 
-// Retries an exit received while a nested message loop ran (see shutdown_host)
-const EXIT_RETRY_TIMER: usize = 3;
-const EXIT_RETRY_MS: u32 = 50;
+actions!(w10wheel, [TrayActivate, OpenSettings, OpenRemap, TogglePause, About, Exit]);
 
-// The hooks are installed again after a resume or an unlock (see schedule_reinstall_hooks)
-const REINSTALL_HOOKS_TIMER: usize = 4;
-const REINSTALL_HOOKS_DELAYS_MS: [u32; 2] = [2_000, 8_000];
-
-// The registration for the lock and unlock, retried if it failed (see
-// register_session_notification)
-const SESSION_NOTIFICATION_RETRY_TIMER: usize = 5;
-const SESSION_NOTIFICATION_RETRY_MS: u32 = 10_000;
-const SESSION_NOTIFICATION_RETRIES: u32 = 3;
-
-const PBT_APMSUSPEND: usize = WindowsAndMessaging::PBT_APMSUSPEND as usize;
-const PBT_APMRESUMESUSPEND: usize = WindowsAndMessaging::PBT_APMRESUMESUSPEND as usize;
-const PBT_APMRESUMEAUTOMATIC: usize = WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC as usize;
-const WTS_SESSION_LOCK: usize = WindowsAndMessaging::WTS_SESSION_LOCK as usize;
-const WTS_SESSION_UNLOCK: usize = WindowsAndMessaging::WTS_SESSION_UNLOCK as usize;
-
-const TRAY_CLASS: &str = "W10WheelTrayHost";
-const ICON_ID: u32 = 1;
-
-const WM_LBUTTONDBLCLK: u16 = WindowsAndMessaging::WM_LBUTTONDBLCLK as u16;
-const WM_CONTEXTMENU: u16 = WindowsAndMessaging::WM_CONTEXTMENU as u16;
-const TRAY_KEY_ACTIVATE: u16 = 0x0401; // NIN_KEYSELECT
-
-const OPEN_SETTINGS: u16 = 100;
-const TOGGLE_PAUSE: u16 = 101;
-const ABOUT: u16 = 102;
-const EXIT: u16 = 103;
-const OPEN_REMAP_SETTINGS: u16 = 104;
-
+// The hooks are installed again this long after a resume or an unlock, and once more later in case
+// the other software was late (see schedule_reinstall_hooks)
+const REINSTALL_HOOKS_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
+// An instance restarted as administrator waits for this one to exit
 const ADMIN_RESTART_LOCK_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const PROGRAM_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Rust)");
 
-struct TrayHostState {
-    shared: Rc<RefCell<AppShared>>,
-    control: EngineControl,
-    cursor: ScrollCursor,
-    settings: Option<SettingsWindow>,
-    remap: Option<RemapWindow>,
-    tray_icon: Option<IconHandle>,
-    taskbar_created_msg: u32,
-    paused: bool,
-    shutting_down: bool,
-    // An exit waits for the nested message loops to return (see shutdown_host)
-    exit_deferred: bool,
-    // The next of REINSTALL_HOOKS_DELAYS_MS after the one running
-    reinstall_hooks_step: usize,
-    // The registrations for a resume and an unlock (see register_resume_notifications), undone
-    // once (cleanup_tray_resources runs at the exit and again at WM_DESTROY)
-    suspend_resume_notification: Option<HPOWERNOTIFY>,
-    session_notification: bool,
-    session_notification_retries: u32,
-    // A resume was notified since the suspend (see resume_resets_input)
+/// The state of W10Wheel, shared by the tray, the windows and the commands
+pub(crate) struct AppState {
+    pub store: ConfigStore,
+    /// Counted at each load (apply_load): the number boxes show the loaded values, even one being
+    /// edited
+    pub loads: u64,
+    pub control: EngineControl,
+    engine: Option<InputEngine>,
+    /// Shared by all the properties: loaded at startup only, as .NET
+    pub remap: RemapStore,
+    pub paused: bool,
+    /// Restarting as administrator: the buttons that do it are disabled until the answer
+    pub restarting_admin: bool,
+    pub settings: Option<AnyWindowHandle>,
+    pub remap_window: Option<AnyWindowHandle>,
+    tray: Option<Tray>,
+    run_icon: Option<Icon>,
+    stop_icon: Option<Icon>,
+    last_activate: Option<Instant>,
     resume_seen: bool,
+    // A later resume or unlock replaces the hooks installed again for an earlier one
+    reinstall_generation: u64,
+    session_tries: u32,
+    host: Option<HostWindow>,
+    _lock: InstanceLock,
 }
 
-pub(crate) fn main() -> ExitCode {
-    init_ui_process();
-    init_uxtheme_dark_mode();
-    let _ = allow_taskbar_created_message();
+impl Global for AppState {}
 
-    match parse_args(std::env::args().skip(1)) {
-        CliAction::Run(options) => run(options),
-        // To each W10Wheel running (see ipc): 1 if none has taken it, with nothing shown (also if
-        // none is running)
-        CliAction::Command(command) => {
-            if ipc::send_command(&command) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
-        CliAction::UnknownCommand(name) => {
-            let lang = detect_cli_language(None);
-            show_error_dialog(
-                null_mut(),
-                lang,
-                is_windows_dark(),
-                tr(lang, "Command Error"),
-                tr(lang, "Unknown Command"),
-                &name,
-            );
-            ExitCode::FAILURE
-        }
-        CliAction::InvalidBoolArg { command, value } => {
-            let lang = detect_cli_language(None);
-            show_error_dialog(
-                null_mut(),
-                lang,
-                is_windows_dark(),
-                tr(lang, "Command Error"),
-                tr(lang, "Invalid Command Argument"),
-                &format!("{command}: {value}"),
-            );
-            ExitCode::FAILURE
-        }
+impl AppState {
+    pub fn lang(&self) -> UiLanguage {
+        self.store.config().ui_language
+    }
+
+    /// The remap settings applied to the triggers: off unless W10Wheel runs as administrator
+    pub fn push_remap(&self) {
+        let _ = self
+            .control
+            .set_remap(self.remap.config().effective(is_process_elevated()));
+    }
+
+    /// The properties loaded (Reload, switching, deleting or resetting them): the priority set,
+    /// and the triggers given the settings (the keyboard hook installed again, a scroll ended)
+    pub fn apply_load(&mut self) {
+        self.loads += 1;
+        let _ = set_process_priority(self.store.config().process_priority);
+        self.load_engine_config();
+    }
+
+    /// As apply_load, the priority left as it is (the properties added, a copy of the selected)
+    pub fn load_engine_config(&self) {
+        let _ = self.control.load_config(EngineConfig::from_store(&self.store));
+    }
+
+    /// A setting changed (or a list of programs): applied at once (a scroll goes on), and stored
+    pub fn apply_change(&mut self) {
+        let _ = self.control.set_config(EngineConfig::from_store(&self.store));
+        let _ = self.store.store();
     }
 }
 
-fn detect_cli_language(profile: Option<&str>) -> UiLanguage {
-    let sys_lang = system_ui_language();
-    let Ok(mut store) = ConfigStore::open_user(sys_lang) else {
-        return sys_lang;
-    };
-    let _ = store.load_startup(profile);
-    store.config().ui_language
+/// A setting changed in a window: applied and stored, then the windows and the tray (the language,
+/// the properties) shown again
+pub(crate) fn mutate_config(cx: &mut App, edit: impl FnOnce(&mut w10wheel::config::Config)) {
+    let state = cx.global_mut::<AppState>();
+    edit(state.store.config_mut());
+    state.apply_change();
+    on_settings_changed(cx);
 }
 
-fn run(options: LaunchOptions) -> ExitCode {
+/// The settings changed (a setting, other properties, a reload): the language of GPUI Kit, the
+/// tray and the windows
+pub(crate) fn on_settings_changed(cx: &mut App) {
+    let lang = cx.global::<AppState>().lang();
+    gpui_kit::component::set_locale(locale_of(lang));
+    sync_tray(cx);
+    cx.refresh_windows();
+}
+
+fn locale_of(lang: UiLanguage) -> &'static str {
+    match lang {
+        UiLanguage::Ja => "ja",
+        UiLanguage::En => "en",
+    }
+}
+
+pub(crate) fn main() -> ExitCode {
+    let _ = allow_taskbar_created_message();
+    let action = parse_args(std::env::args().skip(1));
+    // A command to each W10Wheel running (see ipc): 1 if none has taken it, nothing shown
+    if let CliAction::Command(command) = &action {
+        return if ipc::send_command(command) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        // Resident in the tray: not ended when the last window is closed
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            crate::gui::sync_theme(None, cx);
+            dialog::init(cx);
+            cx.spawn(async move |cx| match action {
+                CliAction::Run(options) => start(cx, options).await,
+                CliAction::UnknownCommand(name) => command_error(cx, "Unknown Command", name).await,
+                CliAction::InvalidBoolArg { command, value } => {
+                    command_error(cx, "Invalid Command Argument", format!("{command}: {value}")).await
+                }
+                CliAction::Command(_) => unreachable!(),
+            })
+            .detach();
+        });
+    if FAILED.load(Ordering::Relaxed) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// The language of the messages before the properties are read: of the default properties, else
+/// of Windows
+fn startup_language(profile: Option<&str>) -> UiLanguage {
+    let system = system_ui_language();
+    ConfigStore::open_user(system).map_or(system, |mut store| {
+        store.load_startup(profile);
+        store.config().ui_language
+    })
+}
+
+async fn command_error(cx: &mut AsyncApp, heading: &'static str, detail: String) {
+    let lang = startup_language(None);
+    gpui_kit::component::set_locale(locale_of(lang));
+    let message = Message::new(Level::Error, tr(lang, heading), detail);
+    dialog::ask(cx, message).await;
+    cx.update(quit_failed);
+}
+
+async fn show_and_quit(cx: &mut AsyncApp, lang: UiLanguage, heading: &str, detail: String) {
+    dialog::ask(cx, Message::new(Level::Error, heading, detail).buttons([tr(lang, "OK")])).await;
+    cx.update(quit_failed);
+}
+
+/// Set when W10Wheel ends on an error: the exit code is 1 then, as before
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+fn quit_failed(cx: &mut App) {
+    FAILED.store(true, Ordering::Relaxed);
+    cx.quit();
+}
+
+async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
+    let lang = startup_language(options.profile.as_deref());
+    gpui_kit::component::set_locale(locale_of(lang));
+
     let wait = if options.wait_for_lock {
         ADMIN_RESTART_LOCK_WAIT
     } else {
         Duration::ZERO
     };
-    let instance_lock = match InstanceLock::acquire(wait) {
+    // Up to 30 s for the instance being replaced: not on the UI thread
+    let lock = cx
+        .background_executor()
+        .spawn(async move { InstanceLock::acquire(wait) })
+        .await;
+    let lock = match lock {
         Ok(lock) => lock,
-        Err(err) => {
-            // As .NET (Program.messageDoubleLaunch): the message alone, in the language of the
-            // properties, captioned Error. The English text of the lock error is not added under
-            // it; an unexpected error (not the lock held) has its Windows message (in the language
-            // of Windows) as the detail.
-            let lang = detect_cli_language(options.profile.as_deref());
-            let detail = if err.kind() == std::io::ErrorKind::AlreadyExists {
+        Err(error) => {
+            // As .NET: the message alone; an unexpected error with its Windows message
+            let detail = if error.kind() == std::io::ErrorKind::AlreadyExists {
                 String::new()
             } else {
-                err.to_string()
+                error.to_string()
             };
-            show_error_dialog(
-                null_mut(),
-                lang,
-                is_windows_dark(),
-                tr(lang, "Error"),
-                tr(lang, "W10Wheel is already running. This instance will exit."),
-                &detail,
-            );
-            return ExitCode::FAILURE;
+            let heading = tr(lang, "W10Wheel is already running. This instance will exit.");
+            return show_and_quit(cx, lang, heading, detail).await;
         }
     };
 
@@ -204,55 +224,66 @@ fn run(options: LaunchOptions) -> ExitCode {
         .unwrap_or_else(|error| ConfigStore::session_only(system_lang, error.to_string()));
     let report = store.load_startup(options.profile.as_deref());
     let lang = store.config().ui_language;
-    let dark = is_windows_dark();
+    gpui_kit::component::set_locale(locale_of(lang));
 
     if let Some(missing) = report.missing_profile {
-        show_error_dialog(
-            null_mut(),
-            lang,
-            dark,
-            "W10Wheel",
-            &format!("{}: {missing}", tr(lang, "Properties does not exist")),
-            "",
-        );
+        let heading = format!("{}: {missing}", tr(lang, "Properties does not exist"));
+        dialog::ask(cx, Message::new(Level::Error, heading, "").buttons([tr(lang, "OK")])).await;
     }
 
     if !is_process_elevated() && store.config().admin_check {
-        let (restart, dont_ask) = ask_restart_as_admin(lang, dark);
-        if dont_ask {
+        let message = Message::new(
+            Level::Warning,
+            tr(lang, "W10Wheel is not running as administrator"),
+            tr(
+                lang,
+                "So it won't work in the windows of some programs (those running as administrator). It's highly recommended to run it as administrator.",
+            ),
+        )
+        .buttons([
+            tr(lang, "Restart as administrator"),
+            tr(lang, "Continue without administrator rights"),
+        ])
+        .check(tr(lang, "Do not ask again"), false);
+        let answer = dialog::ask(cx, message).await;
+        if answer.checked {
             store.config_mut().admin_check = false;
             let _ = store.store();
         }
-        if restart {
+        if answer.button == Some(0) {
             let selected = store.selected_profile().to_owned();
-            let profile_arg = (selected != DEFAULT_PROFILE).then_some(selected.as_str());
-            match restart_as_admin(profile_arg, OpenDialog::None) {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let profile = (selected != DEFAULT_PROFILE).then_some(selected.as_str());
+                    restart_as_admin(profile, OpenDialog::None)
+                })
+                .await;
+            match result {
                 AdminStartResult::Started => {
-                    drop(instance_lock);
-                    return ExitCode::SUCCESS;
+                    drop(lock);
+                    cx.update(|cx| cx.quit());
+                    return;
                 }
                 AdminStartResult::Canceled => {}
-                AdminStartResult::Failed(err) => {
-                    show_error_dialog(
-                        null_mut(),
-                        lang,
-                        dark,
-                        "W10Wheel",
+                AdminStartResult::Failed(error) => {
+                    let message = Message::new(
+                        Level::Error,
                         tr(lang, "Failed to restart as administrator"),
-                        &err.to_string(),
-                    );
+                        error.to_string(),
+                    )
+                    .buttons([tr(lang, "OK")]);
+                    dialog::ask(cx, message).await;
                 }
             }
         }
     }
 
     let _ = set_process_priority(store.config().process_priority);
-
-    let initial_config = EngineConfig::from_store(&store);
-    let engine = match InputEngine::start(initial_config) {
-        Ok(eng) => eng,
-        Err(err) => {
-            let detail = err.to_string();
+    let engine = match InputEngine::start(EngineConfig::from_store(&store)) {
+        Ok(engine) => engine,
+        Err(error) => {
+            let detail = error.to_string();
             let heading = if detail.contains("mouse hook") {
                 tr(lang, "Failed mouse hook install")
             } else if detail.contains("keyboard hook") {
@@ -260,783 +291,431 @@ fn run(options: LaunchOptions) -> ExitCode {
             } else {
                 "W10Wheel"
             };
-            show_error_dialog(null_mut(), lang, dark, "W10Wheel", heading, &detail);
-            drop(instance_lock);
-            return ExitCode::FAILURE;
+            drop(lock);
+            return show_and_quit(cx, lang, heading, detail).await;
         }
     };
 
-    // At startup only (not by Reload), as .NET: shared by all the properties
     let remap = RemapStore::load(store.dir());
-    let shared = Rc::new(RefCell::new(AppShared {
-        store,
-        control: engine.control(),
-        dark,
-        tray_host: null_mut(),
-        restarting_admin: false,
-        admin_error: Arc::new(Mutex::new(None)),
-        remap,
-    }));
-    shared.borrow().push_remap();
-
-    let tray_class_icon = create_app_icon(system_icon_size(96, false));
-    let raw_class_icon = tray_class_icon
-        .as_ref()
-        .map_or(null_mut(), |icon| icon.raw());
-    let _ = register_window_class(TRAY_CLASS, tray_wnd_proc, IDC_ARROW, raw_class_icon);
-
-    let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    let tray_host = create_window(
-        0,
-        TRAY_CLASS,
-        "W10Wheel",
-        WS_OVERLAPPED,
-        0,
-        0,
-        0,
-        0,
-        null_mut(),
-        0,
-        null_mut(),
-    );
-    if tray_host.is_null() {
-        let _ = engine.shutdown();
-        drop(instance_lock);
-        return ExitCode::FAILURE;
-    }
-    // Run as admin, the change of the colors sent by a program not elevated too (e.g. a tool that
-    // switches dark and light)
-    unsafe { ChangeWindowMessageFilterEx(tray_host, WM_SETTINGCHANGE, MSGFLT_ALLOW, null_mut()) };
-
-    shared.borrow_mut().tray_host = tray_host;
-
-    let settings = match SettingsWindow::create(Rc::clone(&shared)) {
-        Some(win) => win,
-        None => {
-            destroy_window(tray_host);
-            let _ = engine.shutdown();
-            drop(instance_lock);
-            return ExitCode::FAILURE;
-        }
-    };
-    let settings_hwnd = settings.hwnd();
-    // Not fatal: the menu item does nothing without it
-    let remap = RemapWindow::create(Rc::clone(&shared));
-    let remap_hwnd = remap.as_ref().map_or(null_mut(), RemapWindow::hwnd);
-
-    let mut host_state = Box::new(TrayHostState {
-        shared: Rc::clone(&shared),
-        control: engine.control(),
-        cursor: ScrollCursor::default(),
-        settings: Some(settings),
-        remap,
-        tray_icon: None,
-        taskbar_created_msg,
-        paused: false,
-        shutting_down: false,
-        exit_deferred: false,
-        reinstall_hooks_step: 0,
-        suspend_resume_notification: None,
-        session_notification: false,
-        session_notification_retries: 0,
-        resume_seen: false,
+    let (sender, receiver) = async_channel::unbounded();
+    let host = HostWindow::create(sender);
+    cx.update(|cx| {
+        cx.set_global(AppState {
+            control: engine.control(),
+            engine: Some(engine),
+            remap,
+            store,
+            paused: false,
+            restarting_admin: false,
+            settings: None,
+            remap_window: None,
+            tray: None,
+            run_icon: tray_icon(2),
+            stop_icon: tray_icon(3),
+            last_activate: None,
+            resume_seen: false,
+            reinstall_generation: 0,
+            loads: 0,
+            session_tries: 0,
+            host,
+            _lock: lock,
+        });
+        init_app(cx, options.open, receiver);
     });
+}
 
-    if let Err(err) = sync_tray(tray_host, &mut host_state) {
-        if let Some(mut s) = host_state.settings.take() {
-            s.destroy();
+fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<HostEvent>) {
+    cx.global::<AppState>().push_remap();
+
+    cx.on_action(|_: &TrayActivate, cx| on_tray_activate(cx))
+        .on_action(|_: &OpenSettings, cx| settings::open(cx))
+        .on_action(|_: &OpenRemap, cx| remap::open(cx))
+        .on_action(|_: &TogglePause, cx| {
+            let paused = !cx.global::<AppState>().paused;
+            set_paused(cx, paused);
+        })
+        .on_action(|_: &About, cx| settings::open_page(cx, Some(settings::ABOUT_PAGE)))
+        .on_action(|_: &Exit, cx| exit(cx));
+
+    // Also at the end of the session: GPUI runs these at WM_ENDSESSION, then ends the process (its
+    // own hidden window gets it, maybe before the host window). The settings are not stored here:
+    // each change is stored at once.
+    cx.on_window_closed(settings::on_window_closed).detach();
+    cx.on_app_quit(|cx| {
+        ipc::request_exit();
+        host::restore_cursor();
+        let state = cx.global_mut::<AppState>();
+        let tray = state.tray.take();
+        if let Some(tray) = tray {
+            let _ = tray.close(cx);
         }
-        if let Some(mut r) = host_state.remap.take() {
-            r.destroy();
+        let state = cx.global_mut::<AppState>();
+        let _ = state.control.watch_scroll(0);
+        // The host window first: no command is taken while exiting
+        state.host = None;
+        if let Some(engine) = state.engine.take() {
+            let _ = engine.shutdown();
         }
-        destroy_window(tray_host);
-        let _ = engine.shutdown();
-        drop(instance_lock);
-        show_error_dialog(
-            null_mut(),
-            lang,
-            dark,
-            "W10Wheel",
-            tr(lang, "Failed to create system tray icon"),
-            &err.to_string(),
-        );
-        return ExitCode::FAILURE;
+        async {}
+    })
+    .detach();
+
+    let state = cx.global::<AppState>();
+    let tray = Tray::builder()
+        .tooltip(tray_tooltip(state))
+        .on_activate(TrayActivate)
+        .menu(tray_menu);
+    let tray = match state.run_icon.clone() {
+        Some(icon) => tray.icon(icon),
+        None => tray,
+    };
+    match tray.build(cx) {
+        Ok(tray) => cx.global_mut::<AppState>().tray = Some(tray),
+        Err(error) => {
+            let lang = cx.global::<AppState>().lang();
+            let message = Message::new(
+                Level::Error,
+                tr(lang, "Failed to create system tray icon"),
+                error.to_string(),
+            )
+            .buttons([tr(lang, "OK")]);
+            cx.spawn(async move |cx| {
+                dialog::ask(cx, message).await;
+                cx.update(quit_failed);
+            })
+            .detach();
+            return;
+        }
     }
 
-    let _ = engine.control().watch_scroll(tray_host as usize);
-    register_resume_notifications(tray_host, &mut host_state);
+    let state = cx.global_mut::<AppState>();
+    if let Some(host) = state.host.as_mut() {
+        let _ = state.control.watch_scroll(host.hwnd());
+        host.take_commands();
+    }
 
-    // Restarted as administrator from a dialog: it is opened again
-    match options.open {
-        OpenDialog::Settings => {
-            if let Some(ref mut s) = host_state.settings {
-                s.show();
-            }
+    cx.spawn(async move |cx| {
+        while let Ok(event) = receiver.recv().await {
+            cx.update(|cx| on_host_event(cx, event));
         }
-        OpenDialog::Remap => {
-            if let Some(ref mut r) = host_state.remap {
-                r.show();
-            }
-        }
+    })
+    .detach();
+
+    // Restarted as administrator from a window: it is opened again
+    match open {
+        OpenDialog::Settings => settings::open(cx),
+        OpenDialog::Remap => remap::open(cx),
         OpenDialog::None => {}
     }
+}
 
-    set_user_data(tray_host, Box::into_raw(host_state));
+/// Exit (the menu, --sendExit): the hooks removed and the windows closed (on_app_quit)
+pub(crate) fn exit(cx: &mut App) {
+    ipc::request_exit();
+    cx.quit();
+}
 
-    // The commands (--sendExit...) taken once all is ready, not if the exit has been asked: they
-    // run from the message loop (posted to the tray window). Not fatal: W10Wheel runs without
-    // them.
-    let command_window = if ipc::is_exit_requested() {
-        None
+fn tray_menu(cx: &mut App) -> Vec<MenuItem> {
+    let state = cx.global::<AppState>();
+    let lang = state.lang();
+    vec![
+        MenuItem::action(tr(lang, "Settings..."), OpenSettings),
+        MenuItem::action(tr(lang, "Remap Settings..."), OpenRemap),
+        MenuItem::action(tr(lang, "Pause"), TogglePause).checked(state.paused),
+        MenuItem::separator(),
+        MenuItem::action(tr(lang, "About"), About),
+        MenuItem::action(tr(lang, "Exit"), Exit),
+    ]
+}
+
+fn tray_tooltip(state: &AppState) -> String {
+    format_tray_tooltip(state.lang(), state.paused, state.store.selected_profile())
+}
+
+/// The tray shows the state: its icon, its tooltip (the properties), its menu (in the language)
+pub(crate) fn sync_tray(cx: &mut App) {
+    let state = cx.global::<AppState>();
+    let Some(tray) = state.tray.clone() else {
+        return;
+    };
+    let tooltip = tray_tooltip(state);
+    let icon = if state.paused {
+        state.stop_icon.clone()
     } else {
-        CommandWindow::create(tray_host as usize).ok()
+        state.run_icon.clone()
     };
-
-    // The keys of the dialog (Tab, Esc...) to the one active
-    let _exit_code = run_main_message_loop(|| {
-        let active = unsafe { GetActiveWindow() };
-        if !active.is_null() && (active == settings_hwnd || active == remap_hwnd) && is_window(active) {
-            active
-        } else {
-            null_mut()
-        }
-    });
-
-    // First: no command is taken while exiting (one taken now would not run: the loop has ended)
-    drop(command_window);
-    let _ = engine.control().watch_scroll(0);
-    // The settings are not stored: the settings dialog stores each change at once (a number
-    // 300 ms after its last change), and one that could not be stored then would mostly fail
-    // again, as .NET does
-    let _ = engine.shutdown();
-    drop(instance_lock);
-    ExitCode::SUCCESS
+    if let Some(icon) = icon {
+        let _ = tray.set_icon(icon, cx);
+    }
+    let _ = tray.set_tooltip(Some(tooltip), cx);
+    let _ = tray.refresh_menu(cx);
 }
 
-/// The area of the settings that a WM_SETTINGCHANGE names (its lparam) is "ImmersiveColorSet"
-fn is_immersive_color_set(lparam: isize) -> bool {
-    if lparam == 0 {
-        return false;
+/// gpui-tray sends a left click (WM_LBUTTONUP) only: a double click is two of them within the
+/// double-click time
+fn on_tray_activate(cx: &mut App) {
+    let now = Instant::now();
+    let interval = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+    let state = cx.global_mut::<AppState>();
+    if state
+        .last_activate
+        .is_some_and(|last| now.duration_since(last) <= interval)
+    {
+        state.last_activate = None;
+        let paused = !state.paused;
+        set_paused(cx, paused);
+    } else {
+        state.last_activate = Some(now);
     }
-    let name = lparam as *const u16;
-    // Without case. Up to the first unit that differs: never past the end of a shorter name
-    let lower = |unit: u16| u8::try_from(unit).map_or(unit, |b| u16::from(b.to_ascii_lowercase()));
-    let expected = "immersivecolorset".encode_utf16().chain([0]);
-    expected.enumerate().all(|(i, unit)| lower(unsafe { *name.add(i) }) == unit)
 }
 
-unsafe extern "system" fn tray_wnd_proc(
-    hwnd: Handle,
-    msg: u32,
-    wparam: usize,
-    lparam: isize,
-) -> isize {
-    if msg == WM_CREATE {
-        return 0;
+/// The tray and the cursor show it at once; the hook thread follows (and tells if the pause could
+/// not end: MouseHookFailed)
+pub(crate) fn set_paused(cx: &mut App, paused: bool) {
+    let state = cx.global_mut::<AppState>();
+    state.paused = paused;
+    let _ = state.control.set_paused(paused);
+    if let Some(host) = state.host.as_ref() {
+        host::set_cursor_paused(host.hwnd(), paused);
     }
+    sync_tray(cx);
+    cx.refresh_windows();
+}
 
-    let ptr = unsafe { user_data::<TrayHostState>(hwnd) };
-    if ptr.is_null() {
-        return def_window_proc(hwnd, msg, wparam, lparam);
-    }
-    let state = unsafe { &mut *ptr };
-
-    match msg {
-        TRAY_CALLBACK_MESSAGE => {
-            handle_tray_callback(hwnd, state, lparam);
-            return 0;
-        }
-        m if state.taskbar_created_msg != 0 && m == state.taskbar_created_msg => {
-            let _ = sync_tray(hwnd, state);
-            return 0;
-        }
-        SCROLL_ACTIVITY_MESSAGE => {
-            let axis = if state.paused {
-                None
-            } else {
-                ScrollAxis::from_wparam(wparam)
-            };
-            state.cursor.set_axis(hwnd, axis);
-            return 0;
-        }
-        WM_TIMER => {
-            if wparam == EXIT_RETRY_TIMER {
-                if !is_modal_active() {
-                    kill_timer(hwnd, EXIT_RETRY_TIMER);
-                    shutdown_host(hwnd, state);
+fn on_host_event(cx: &mut App, event: HostEvent) {
+    match event {
+        HostEvent::Command(command) => {
+            // Taken before the exit was asked, but not run yet: not run
+            if ipc::is_exit_requested() && command != IpcCommand::SendExit {
+                return;
+            }
+            match command {
+                IpcCommand::SendExit => exit(cx),
+                IpcCommand::SendPause(paused) => set_paused(cx, paused),
+                IpcCommand::SendReloadProp => {
+                    let state = cx.global_mut::<AppState>();
+                    // As the Reload button, without its error shown
+                    if state.store.reload().is_ok() {
+                        state.apply_load();
+                    }
+                    on_settings_changed(cx);
                 }
-                return 0;
-            }
-            if wparam == RESTORE_TIMER {
-                state.cursor.retry_restore(hwnd);
-                return 0;
-            }
-            if wparam == REINSTALL_HOOKS_TIMER {
-                reinstall_hooks_on_timer(hwnd, state);
-                return 0;
-            }
-            if wparam == SESSION_NOTIFICATION_RETRY_TIMER {
-                register_session_notification(hwnd, state);
-                return 0;
+                IpcCommand::SendInitState => {
+                    let state = cx.global::<AppState>();
+                    let _ = state.control.init_state();
+                    if let Some(host) = state.host.as_ref() {
+                        host::reset_cursor(host.hwnd());
+                    }
+                }
             }
         }
-        WM_POWERBROADCAST if wparam == PBT_APMSUSPEND => {
+        // The input is not seen meanwhile (the secure desktop, the sleep): a scroll ended and the
+        // records of the keys and buttons reset, at the event
+        HostEvent::Lock => {
+            let _ = cx.global::<AppState>().control.input_lost();
+        }
+        HostEvent::Suspend => {
+            let state = cx.global_mut::<AppState>();
             state.resume_seen = false;
-            on_input_lost(hwnd, state);
+            let _ = state.control.input_lost();
         }
-        WM_POWERBROADCAST
-            if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND =>
-        {
-            let automatic = wparam == PBT_APMRESUMEAUTOMATIC;
+        HostEvent::Unlock => {
+            let _ = cx.global::<AppState>().control.input_lost();
+            schedule_reinstall_hooks(cx);
+        }
+        HostEvent::Resume { automatic } => {
+            let state = cx.global_mut::<AppState>();
             if resume_resets_input(&mut state.resume_seen, automatic) {
-                on_input_lost(hwnd, state);
+                let _ = state.control.input_lost();
             }
-            schedule_reinstall_hooks(hwnd, state);
+            schedule_reinstall_hooks(cx);
         }
-        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_LOCK => {
-            on_input_lost(hwnd, state);
-        }
-        WM_WTSSESSION_CHANGE if wparam == WTS_SESSION_UNLOCK => {
-            on_input_lost(hwnd, state);
-            schedule_reinstall_hooks(hwnd, state);
-        }
-        IPC_COMMAND_MESSAGE => {
-            handle_ipc_command(hwnd, state, wparam);
-            return 0;
-        }
-        KEYBOARD_HOOK_FAILED_MESSAGE => {
-            handle_keyboard_hook_failed(state, wparam, lparam);
-            return 0;
-        }
-        MOUSE_HOOK_FAILED_MESSAGE => {
-            handle_mouse_hook_failed(hwnd, state, wparam);
-            return 0;
-        }
-        // The colors of Windows changed ("ImmersiveColorSet", sent to the top-level windows): the
-        // dialogs and the menu themed again if the apps turned dark or light (not for the accent)
-        WM_SETTINGCHANGE if is_immersive_color_set(lparam) => {
-            let dark = is_windows_dark();
-            if dark == state.shared.borrow().dark {
-                return 0;
+        HostEvent::KeyboardHookFailed { error, on_load } => keyboard_hook_failed(cx, error, on_load),
+        HostEvent::MouseHookFailed { error } => {
+            // Exiting: nothing to show
+            if ipc::is_exit_requested() {
+                return;
             }
-            state.shared.borrow_mut().dark = dark;
-            flush_menu_themes();
-            if let Some(ref mut settings) = state.settings {
-                settings.apply_theme(dark);
+            set_paused(cx, true);
+            let lang = cx.global::<AppState>().lang();
+            show_error(cx, tr(lang, "Failed mouse hook install"), &os_error(error));
+        }
+        HostEvent::RetrySessionNotification => {
+            let state = cx.global_mut::<AppState>();
+            state.session_tries += 1;
+            let tries = state.session_tries;
+            if let Some(host) = state.host.as_mut() {
+                host.register_session(tries);
             }
-            if let Some(ref mut remap) = state.remap {
-                remap.apply_theme(dark);
-            }
-            let _ = sync_tray(hwnd, state);
-            return 0;
         }
-        ADMIN_RESTART_MESSAGE => {
-            if wparam == ADMIN_RESTART_STARTED {
-                shutdown_host(hwnd, state);
-            } else {
-                // Both dialogs have the button; the one that started it says why it failed
-                state.shared.borrow_mut().restarting_admin = false;
-                let origin = admin_restart_origin(lparam);
-                if let Some(ref mut settings) = state.settings {
-                    settings.on_admin_restart_result(wparam, origin);
-                }
-                if let Some(ref mut remap) = state.remap {
-                    remap.on_admin_restart_result(wparam, origin);
-                }
-            }
-            return 0;
-        }
-        TRAY_SYNC_MESSAGE => {
-            on_settings_changed(hwnd, state);
-            return 0;
-        }
-        DIALOG_STATE_MESSAGE => {
-            if let Some(ref mut settings) = state.settings {
-                settings.refresh_values();
-            }
-            if let Some(ref mut remap) = state.remap {
-                remap.refresh_state();
-            }
-            return 0;
-        }
-        WM_ENDSESSION => {
-            if wparam != 0 {
-                shutdown_host(hwnd, state);
-            }
-            return 0;
-        }
-        WM_DESTROY => {
-            cleanup_tray_resources(hwnd, state);
-            unsafe { PostQuitMessage(0) };
-            return 0;
-        }
-        WM_NCDESTROY => {
-            set_user_data::<TrayHostState>(hwnd, null_mut());
-            let boxed = unsafe { Box::from_raw(ptr) };
-            drop(boxed);
-            return 0;
-        }
-        _ => {}
     }
-
-    def_window_proc(hwnd, msg, wparam, lparam)
-}
-
-fn handle_tray_callback(hwnd: Handle, state: &mut TrayHostState, lparam: isize) {
-    let notification = lparam as u32;
-    if notification >> 16 != ICON_ID {
-        return;
-    }
-
-    match notification as u16 {
-        WM_LBUTTONDBLCLK => {
-            set_paused(hwnd, state, !state.paused);
-        }
-        TRAY_KEY_ACTIVATE => {
-            if let Some(ref mut settings) = state.settings {
-                settings.show();
-            }
-        }
-        WM_CONTEXTMENU => {
-            let (lang, dark) = {
-                let s = state.shared.borrow();
-                (s.store.config().ui_language, s.dark)
-            };
-            match tray_menu(hwnd, lang, state.paused) {
-                Some(OPEN_SETTINGS) => {
-                    if let Some(ref mut settings) = state.settings {
-                        settings.show();
-                    }
-                }
-                Some(OPEN_REMAP_SETTINGS) => {
-                    if let Some(ref mut remap) = state.remap {
-                        remap.show();
-                    }
-                }
-                Some(TOGGLE_PAUSE) => {
-                    set_paused(hwnd, state, !state.paused);
-                }
-                Some(ABOUT) => {
-                    let owner = state
-                        .settings
-                        .as_ref()
-                        .filter(|s| s.is_visible())
-                        .map_or(null_mut(), |s| s.hwnd());
-                    show_about(owner, lang, dark);
-                }
-                Some(EXIT) => {
-                    shutdown_host(hwnd, state);
-                }
-                _ => {
-                    let _ = notify_icon(NIM_SETFOCUS, &tray_data(hwnd));
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn handle_ipc_command(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
-    let Some(cmd) = ipc::decode_command(wparam, 0) else {
-        return;
-    };
-    // Taken before the exit was asked, but not run yet: not run (as in the other versions, where
-    // the exit ends the message loop the commands are posted to)
-    if ipc::is_exit_requested() && cmd != IpcCommand::SendExit {
-        return;
-    }
-    match cmd {
-        IpcCommand::SendExit => shutdown_host(hwnd, state),
-        IpcCommand::SendPause(next) => set_paused(hwnd, state, next),
-        IpcCommand::SendReloadProp => {
-            if let Some(ref mut settings) = state.settings {
-                settings.on_reload_ipc();
-            }
-            on_settings_changed(hwnd, state);
-        }
-        IpcCommand::SendInitState => init_state(hwnd, state),
-    }
-}
-
-/// --sendInitState: ends a scroll and resets the triggers' records
-fn init_state(hwnd: Handle, state: &mut TrayHostState) {
-    let _ = state.control.init_state();
-    state.cursor.set_axis(hwnd, None);
-}
-
-/// The session was locked or unlocked, or the system suspended or resumed: the hooks see nothing
-/// of the input meanwhile (it goes to the secure desktop, or is lost), so a trigger released then
-/// would keep its scroll mode (the moves suppressed), and a key or button released then would keep
-/// its records. A scroll is ended and all the records are reset (TriggerEngine::on_input_lost).
-/// Done at the event, not when the hooks are installed again later (a scroll started after it
-/// goes on).
-fn on_input_lost(hwnd: Handle, state: &mut TrayHostState) {
-    let _ = state.control.input_lost();
-    state.cursor.set_axis(hwnd, None);
 }
 
 /// A resume is notified once or twice: PBT_APMRESUMEAUTOMATIC first, always, and
-/// PBT_APMRESUMESUSPEND after it when the user wakes the system, maybe much later: at the first
-/// input after an automatic resume. The input is reset at PBT_APMRESUMEAUTOMATIC, always (also if
-/// the suspend was not notified), and at PBT_APMRESUMESUSPEND only if it came alone (none since the
-/// suspend): the hooks have seen the input since, and a reset would forget what they saw (a trigger
-/// key passed meanwhile would be taken as a new press: its repeats would start scroll mode, and its
-/// up be suppressed, the key left pressed in the application). The hooks are installed again after
-/// both (schedule_reinstall_hooks: from the last). As the Java and .NET versions do.
-/// `resume_seen` is set at a resume, cleared at the suspend.
+/// PBT_APMRESUMESUSPEND after it when the user wakes the system, maybe much later. The input is
+/// reset at the automatic one, always, and at the user's only if it came alone (none since the
+/// suspend): the hooks have seen the input since. `resume_seen` is set at a resume, cleared at the
+/// suspend.
 fn resume_resets_input(resume_seen: &mut bool, automatic: bool) -> bool {
-    if !automatic && *resume_seen {
-        return false;
-    }
+    let reset = automatic || !*resume_seen;
     *resume_seen = true;
-    true
+    reset
 }
 
-/// The keyboard hook could not be installed (at startup, at a load, or turned on in the dialog): the
-/// keyboard trigger is turned off and the error shown, as .NET does (Ctx.setKeyboardHookOf).
-fn handle_keyboard_hook_failed(state: &mut TrayHostState, wparam: usize, lparam: isize) {
-    let on_load = lparam == KEYBOARD_HOOK_FAILED_ON_LOAD;
-    let (lang, dark) = {
-        let mut s = state.shared.borrow_mut();
-        // Reported again before the setting reached the hook thread: told once
-        if !s.store.config().keyboard_hook {
-            return;
-        }
-        s.store.turn_off_keyboard_hook(on_load);
-        let next = EngineConfig::from_store(&s.store);
-        let _ = s.control.set_config(next);
-        if !on_load {
-            let _ = s.store.store();
-        }
-        (s.store.config().ui_language, s.dark)
-    };
-    if let Some(ref mut settings) = state.settings {
-        settings.refresh_values();
-    }
-    let owner = state
-        .settings
-        .as_ref()
-        .filter(|s| s.is_visible())
-        .map_or(null_mut(), |s| s.hwnd());
-    let detail = std::io::Error::from_raw_os_error(wparam as u32 as i32).to_string();
-    show_error_dialog(
-        owner,
-        lang,
-        dark,
-        "W10Wheel",
-        tr(lang, "Failed keyboard hook install"),
-        &detail,
-    );
-}
-
-/// The mouse hook could not be installed at the end of a pause (HookApp::set_paused): the pause
-/// goes on. The tray shows it again (and the hook thread is told it again: a later end of the pause
-/// may have been asked meanwhile), then the error is shown.
-fn handle_mouse_hook_failed(hwnd: Handle, state: &mut TrayHostState, wparam: usize) {
-    // Exiting (also while it waits for the dialogs to close): nothing to show
-    if ipc::is_exit_requested() {
+/// After a resume or an unlock, the hooks are installed again, first in the chain again: mouse
+/// software can install its hook again then (e.g. X-Mouse Button Control), and W10Wheel ignores
+/// the input it injects. Some time after the event, and once more later. Not while paused (none
+/// is installed), nor with reinstallHooks off (the order of the hooks kept).
+fn schedule_reinstall_hooks(cx: &mut App) {
+    let state = cx.global_mut::<AppState>();
+    state.reinstall_generation += 1;
+    let generation = state.reinstall_generation;
+    // Off now: not scheduled (turned on later, it waits for the next resume or unlock)
+    if !state.store.config().reinstall_hooks {
         return;
     }
-    set_paused(hwnd, state, true);
-    let (lang, dark) = {
-        let s = state.shared.borrow();
-        (s.store.config().ui_language, s.dark)
-    };
-    let owner = state
-        .settings
-        .as_ref()
-        .filter(|s| s.is_visible())
-        .map_or(null_mut(), |s| s.hwnd());
-    let detail = std::io::Error::from_raw_os_error(wparam as u32 as i32).to_string();
-    show_error_dialog(
-        owner,
-        lang,
-        dark,
-        "W10Wheel",
-        tr(lang, "Failed mouse hook install"),
-        &detail,
-    );
-}
-
-/// The tray shows it at once; the hook thread follows (HookApp::set_paused), and tells if the
-/// pause could not end (handle_mouse_hook_failed)
-fn set_paused(hwnd: Handle, state: &mut TrayHostState, paused: bool) {
-    let _ = state.control.set_paused(paused);
-    state.paused = paused;
-    state.cursor.set_axis(hwnd, None);
-    let _ = sync_tray(hwnd, state);
-    if let Some(ref mut settings) = state.settings {
-        settings.refresh_values();
-    }
-}
-
-/// The suspend and resume (WM_POWERBROADCAST) also with modern standby (S0 Low Power Idle), where
-/// they are sent only to the windows registered for them, and the lock and unlock
-/// (WM_WTSSESSION_CHANGE). If one cannot be registered, the other still works.
-fn register_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
-    let notification = unsafe { RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE) };
-    state.suspend_resume_notification = (notification != 0).then_some(notification);
-    register_session_notification(hwnd, state);
-}
-
-/// Started at the start of the session, WTSRegisterSessionNotification can fail until the
-/// services it needs have started (RPC_S_INVALID_BINDING): retried 3 times, 10 s apart. Started
-/// after the sign-in as usual, they have started already.
-fn register_session_notification(hwnd: Handle, state: &mut TrayHostState) {
-    if unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } != 0 {
-        state.session_notification = true;
-        kill_timer(hwnd, SESSION_NOTIFICATION_RETRY_TIMER);
-    } else if state.session_notification_retries < SESSION_NOTIFICATION_RETRIES {
-        state.session_notification_retries += 1;
-        set_timer(hwnd, SESSION_NOTIFICATION_RETRY_TIMER, SESSION_NOTIFICATION_RETRY_MS);
-    } else {
-        kill_timer(hwnd, SESSION_NOTIFICATION_RETRY_TIMER);
-    }
-}
-
-fn unregister_resume_notifications(hwnd: Handle, state: &mut TrayHostState) {
-    kill_timer(hwnd, SESSION_NOTIFICATION_RETRY_TIMER);
-    if let Some(notification) = state.suspend_resume_notification.take() {
-        unsafe { UnregisterSuspendResumeNotification(notification) };
-    }
-    if std::mem::take(&mut state.session_notification) {
-        unsafe { WTSUnRegisterSessionNotification(hwnd) };
-    }
-}
-
-/// After a resume or an unlock, the hooks are installed again, so that they are first in the
-/// chain again (the newest hook is called first). Mouse software can install its hook again then
-/// (e.g. X-Mouse Button Control). It is then called first, blocks the buttons it remaps and
-/// injects others, and W10Wheel ignores injected input: no mouse trigger works any more. The
-/// hooks are installed some time after the event, after the other software's, and once more later
-/// in case that software was late. Ending a pause that was not on (--sendPause false) does it
-/// at once (see HookApp::set_paused). While paused, none is installed (both are removed).
-/// Not with reinstallHooks off: the order of the hooks is kept then, e.g. the software that
-/// installed its hook after W10Wheel stays first (PowerToys Grab and Move).
-fn schedule_reinstall_hooks(hwnd: Handle, state: &mut TrayHostState) {
-    state.reinstall_hooks_step = 1;
-    kill_timer(hwnd, REINSTALL_HOOKS_TIMER);
-    if reinstall_hooks_enabled(state) {
-        set_timer(hwnd, REINSTALL_HOOKS_TIMER, REINSTALL_HOOKS_DELAYS_MS[0]);
-    }
-}
-
-fn reinstall_hooks_on_timer(hwnd: Handle, state: &mut TrayHostState) {
-    // Not if turned off since it was scheduled
-    if !reinstall_hooks_enabled(state) {
-        kill_timer(hwnd, REINSTALL_HOOKS_TIMER);
-        return;
-    }
-    let _ = state.control.reinstall_hooks();
-    match REINSTALL_HOOKS_DELAYS_MS.get(state.reinstall_hooks_step) {
-        Some(&delay) => {
-            state.reinstall_hooks_step += 1;
-            set_timer(hwnd, REINSTALL_HOOKS_TIMER, delay);
-        }
-        None => kill_timer(hwnd, REINSTALL_HOOKS_TIMER),
-    }
-}
-
-fn reinstall_hooks_enabled(state: &TrayHostState) -> bool {
-    state.shared.borrow().store.config().reinstall_hooks
-}
-
-fn cleanup_tray_resources(hwnd: Handle, state: &mut TrayHostState) {
-    kill_timer(hwnd, RESTORE_TIMER);
-    kill_timer(hwnd, REINSTALL_HOOKS_TIMER);
-    unregister_resume_notifications(hwnd, state);
-    let _ = state.control.watch_scroll(0);
-    let _ = state.cursor.restore();
-    delete_tray_icon(hwnd);
-    state.tray_icon = None;
-}
-
-fn shutdown_host(hwnd: Handle, state: &mut TrayHostState) {
-    // The commands refused from now on (see ipc): they would not run
-    ipc::request_exit();
-    if state.shutting_down {
-        return;
-    }
-    // Received in a nested message loop (a dialog of the settings, the file dialog, the tray menu,
-    // About): the window procedure that started it uses its state when it returns, so the settings
-    // window (and its state) cannot be destroyed now. The loops are ended, and the exit retried
-    // once they have all returned (EXIT_RETRY_TIMER). The cursor is restored at once: at the end
-    // of the session (WM_ENDSESSION) the process may end before.
-    if is_modal_active() {
-        if !state.exit_deferred {
-            state.exit_deferred = true;
-            end_modals();
-            let _ = state.cursor.restore();
-            set_timer(hwnd, EXIT_RETRY_TIMER, EXIT_RETRY_MS);
-        }
-        return;
-    }
-    kill_timer(hwnd, EXIT_RETRY_TIMER);
-    state.shutting_down = true;
-    cleanup_tray_resources(hwnd, state);
-    if let Some(ref mut settings) = state.settings {
-        settings.destroy();
-    }
-    state.settings = None;
-    if let Some(ref mut remap) = state.remap {
-        remap.destroy();
-    }
-    state.remap = None;
-    destroy_window(hwnd);
-}
-
-fn tray_data(hwnd: Handle) -> NOTIFYICONDATAW {
-    NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: ICON_ID,
-        ..Default::default()
-    }
-}
-
-fn notify_icon(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> io::Result<()> {
-    if unsafe { Shell_NotifyIconW(message, data) } != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-fn delete_tray_icon(hwnd: Handle) {
-    let _ = notify_icon(NIM_DELETE, &tray_data(hwnd));
-}
-
-/// A setting changed (in the settings dialog, or by --sendReloadProp): the tray, and the remap
-/// dialog's texts and state (the language, the trigger)
-fn on_settings_changed(hwnd: Handle, state: &mut TrayHostState) {
-    let _ = sync_tray(hwnd, state);
-    if let Some(ref mut remap) = state.remap {
-        remap.refresh();
-    }
-}
-
-fn sync_tray(hwnd: Handle, state: &mut TrayHostState) -> io::Result<()> {
-    let (lang, profile) = {
-        let s = state.shared.borrow();
-        (s.store.config().ui_language, s.store.selected_profile().to_owned())
-    };
-    let tip = format_tray_tooltip(lang, state.paused, &profile);
-
-    let dpi = dpi_for_window(hwnd);
-    let size = system_icon_size(dpi, true);
-    let next_icon = create_tray_icon(size, state.paused);
-    let fallback_raw = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
-
-    let mut data = tray_data(hwnd);
-    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-    data.uCallbackMessage = TRAY_CALLBACK_MESSAGE;
-    data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-    data.hIcon = next_icon.as_ref().map_or(fallback_raw, |icon| icon.raw());
-    // Cut to the room, with its null
-    let room = data.szTip.len() - 1;
-    for (unit, text) in data.szTip.iter_mut().zip(tip.encode_utf16().take(room)) {
-        *unit = text;
-    }
-
-    let prev_icon = state.tray_icon.take();
-    state.tray_icon = next_icon;
-
-    if notify_icon(NIM_MODIFY, &data).is_err() {
-        notify_icon(NIM_ADD, &data)?;
-        if let Err(error) = notify_icon(NIM_SETVERSION, &data) {
-            delete_tray_icon(hwnd);
-            drop(prev_icon);
-            return Err(error);
-        }
-    }
-
-    drop(prev_icon);
-    Ok(())
-}
-
-fn tray_anchor(hwnd: Handle) -> POINT {
-    let identifier = NOTIFYICONIDENTIFIER {
-        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
-        hWnd: hwnd,
-        uID: ICON_ID,
-        ..Default::default()
-    };
-    let mut bounds = RECT::default();
-    if unsafe { Shell_NotifyIconGetRect(&identifier, &mut bounds) } == 0 {
-        POINT {
-            x: bounds.right,
-            y: bounds.top,
-        }
-    } else {
-        cursor_pos()
-    }
-}
-
-struct PopupMenu(HMENU);
-
-impl Drop for PopupMenu {
-    fn drop(&mut self) {
-        unsafe { DestroyMenu(self.0) };
-    }
-}
-
-/// The command chosen, None if none (or the menu could not be shown)
-fn tray_menu(hwnd: Handle, lang: UiLanguage, paused: bool) -> Option<u16> {
-    let menu = unsafe { CreatePopupMenu() };
-    if menu.is_null() {
-        return None;
-    }
-    let menu = PopupMenu(menu);
-    let items = [
-        Some((OPEN_SETTINGS, "Settings...")),
-        Some((OPEN_REMAP_SETTINGS, "Remap Settings...")),
-        Some((TOGGLE_PAUSE, "Pause")),
-        None,
-        Some((ABOUT, "About")),
-        Some((EXIT, "Exit")),
-    ];
-    for item in items {
-        let appended = match item {
-            Some((id, text)) => {
-                let text = to_wide(tr(lang, text));
-                unsafe { AppendMenuW(menu.0, MF_STRING, id as usize, text.as_ptr()) }
+    cx.spawn(async move |cx| {
+        for delay in REINSTALL_HOOKS_DELAYS {
+            cx.background_executor().timer(delay).await;
+            let current = cx.update(|cx| {
+                let state = cx.global::<AppState>();
+                // Turned off since: the rest is not done either
+                if state.reinstall_generation != generation || !state.store.config().reinstall_hooks {
+                    return false;
+                }
+                if !state.paused && state.store.config().reinstall_hooks {
+                    let _ = state.control.reinstall_hooks();
+                }
+                true
+            });
+            if !current {
+                return;
             }
-            None => unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, null()) },
-        };
-        if appended == 0 {
-            return None;
         }
-    }
+    })
+    .detach();
+}
 
-    unsafe { SetMenuDefaultItem(menu.0, OPEN_SETTINGS as u32, 0) };
-    if paused {
-        unsafe { CheckMenuItem(menu.0, TOGGLE_PAUSE as u32, MF_BYCOMMAND | MF_CHECKED) };
+/// The keyboard hook could not be installed (at startup, at a load, or turned on): the keyboard
+/// trigger is turned off and the error shown, as .NET does
+fn keyboard_hook_failed(cx: &mut App, error: i32, on_load: bool) {
+    let state = cx.global_mut::<AppState>();
+    // Reported again before the setting reached the hook thread: told once
+    if !state.store.config().keyboard_hook {
+        return;
     }
+    state.store.turn_off_keyboard_hook(on_load);
+    let _ = state.control.set_config(EngineConfig::from_store(&state.store));
+    if !on_load {
+        let _ = state.store.store();
+    }
+    let lang = state.lang();
+    cx.refresh_windows();
+    show_error(cx, tr(lang, "Failed keyboard hook install"), &os_error(error));
+}
 
-    let anchor = tray_anchor(hwnd);
-    // The menu runs its own message loop (see is_modal_active): an exit meanwhile closes it, and
-    // nothing chosen is done then
-    let _guard = ModalGuard::enter();
-    if modals_ending() {
+fn os_error(error: i32) -> String {
+    std::io::Error::from_raw_os_error(error).to_string()
+}
+
+pub(crate) fn show_error(cx: &mut App, heading: &str, detail: &str) {
+    let lang = cx.global::<AppState>().lang();
+    dialog::show(cx, Message::new(Level::Error, heading, detail).buttons([tr(lang, "OK")]));
+}
+
+
+/// Restarts W10Wheel as administrator from a window, which the new instance opens again
+/// (`open`): the properties are stored first, and their loss asked about if they cannot be. UAC
+/// is asked on a thread of its own. Started: this one exits.
+pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
+    let state = cx.global_mut::<AppState>();
+    if state.restarting_admin {
+        return;
+    }
+    let _ = state.store.store();
+    let lang = state.lang();
+    let selected = state.store.selected_profile().to_owned();
+    let unsaved = unsaved_loss(state, "Restarting loses the changes that could not be saved.");
+    cx.spawn(async move |cx| {
+        if let Some(message) = unsaved {
+            let answer = dialog::ask(cx, message.buttons([tr(lang, "Restart as administrator"), tr(lang, "Cancel")])).await;
+            if answer.button != Some(0) {
+                return;
+            }
+        }
+        cx.update(|cx| {
+            cx.global_mut::<AppState>().restarting_admin = true;
+            cx.refresh_windows();
+        });
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                let profile = (selected != DEFAULT_PROFILE).then_some(selected.as_str());
+                restart_as_admin(profile, open)
+            })
+            .await;
+        cx.update(|cx| {
+            cx.global_mut::<AppState>().restarting_admin = false;
+            cx.refresh_windows();
+            match result {
+                AdminStartResult::Started => exit(cx),
+                AdminStartResult::Canceled => {}
+                AdminStartResult::Failed(error) => {
+                    show_error(cx, tr(lang, "Failed to restart as administrator"), &error.to_string());
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+/// Before leaving the selected properties (switching, restarting as administrator), once they
+/// have been stored: None if nothing is left unsaved, else the question whether to go on and lose
+/// it, with why it could not be saved
+pub(crate) fn unsaved_loss(state: &AppState, loss: &'static str) -> Option<Message> {
+    if !state.store.has_unsaved_changes() {
         return None;
     }
-    set_foreground(hwnd);
-    let choice = unsafe {
-        TrackPopupMenu(
-            menu.0,
-            TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
-            anchor.x,
-            anchor.y,
-            0,
-            hwnd,
-            null(),
-        )
+    let lang = state.lang();
+    let text = match state.store.unsaved_reason() {
+        Some(why) => format!("{why}\n{}", tr(lang, loss)),
+        None => tr(lang, loss).to_owned(),
     };
-    unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
-    if modals_ending() || choice == 0 {
+    Some(Message::new(Level::Warning, tr(lang, "The changes could not be saved"), text))
+}
+
+/// The path of this program, as the auto start runs it
+pub(crate) fn exe_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The state of the auto start for this program (read again)
+pub(crate) fn autostart_status() -> Result<autostart::Status, String> {
+    autostart::get_status(&exe_path()).map_err(|e| autostart::error_message(&e))
+}
+
+/// An icon of the tray (2: running, 3: paused, as W10Wheel.rc numbers them) at the size of the
+/// small icons, as gpui-tray takes it (RGBA)
+fn tray_icon(id: u16) -> Option<Icon> {
+    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
+    let module = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
+    // Scaled down from a larger size if the icon has not this one (as before); destroyed with the
+    // handle
+    let mut raw = std::ptr::null_mut();
+    let result = unsafe { LoadIconWithScaleDown(module, id as usize as *const u16, size, size, &mut raw) };
+    if result != 0 {
         return None;
     }
-    Some(choice as u16)
+    let (bgra, width, height) = IconHandle::from_raw(raw)?.to_bgra()?;
+    let rgba: Vec<u8> = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    Icon::from_rgba(rgba, width, height).build().ok()
 }
 
 #[cfg(test)]

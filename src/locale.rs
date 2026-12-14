@@ -45,22 +45,24 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "W10Wheel が管理者として実行されていない場合に確認します"
         }
         "Install the hooks again after a resume or an unlock" => "スリープ復帰とロック解除の後にフックを登録し直す",
-        "W10Wheel gets the mouse input first again, before other software that installs its hook again then (e.g. X-Mouse Button Control)\nUnchecked: the software started after W10Wheel stays first (e.g. PowerToys Grab and Move)" => {
-            "復帰時にフックを登録し直す他のソフト (X-Mouse Button Control など) より先に、W10Wheel がマウスの入力を受け取ります\nチェックを外すと、W10Wheel より後に起動したソフトが先のままになります (PowerToys のつかんで移動など)"
+        "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nOff: software started later stays first (e.g. Grab and Move of PowerToys)" => {
+            "他のソフト (X-Mouse Button Control など) より先にマウスの入力を受け取ります\nオフにすると、後から起動したソフト (PowerToys のつかんで移動など) が先になります"
         }
         "Auto start" => "自動起動",
-        "Registered for another W10Wheel.exe" => "別の W10Wheel.exe で登録済み",
-        "Disabled in Task Scheduler (Register enables it)" => {
-            "タスクスケジューラーで無効になっています (「登録」で有効化)"
+        "Registered for another W10Wheel.exe (turned on, it is replaced)" => {
+            "別の W10Wheel.exe で登録済みです (オンにすると置き換え)"
         }
-        "Changed in Task Scheduler (Register repairs it)" => {
-            "タスクスケジューラーで変更されています (「登録」で修復)"
+        "Disabled in Task Scheduler (turned on, it is enabled)" => {
+            "タスクスケジューラーで無効になっています (オンにすると有効化)"
+        }
+        "Changed in Task Scheduler (turned on, it is repaired)" => {
+            "タスクスケジューラーで変更されています (オンにすると修復)"
         }
         "The task could not be read" => "タスクを読み取れません",
         "Register" => "登録",
         "Unregister" => "解除",
-        "A task of Task Scheduler: W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control" => {
-            "タスクスケジューラーのタスクとして登録し、サインイン時に W10Wheel を管理者として起動します (UAC の確認なし)"
+        "W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control\nRegistered as a task of Task Scheduler" => {
+            "サインイン時に W10Wheel を管理者として起動します (UAC の確認なし)\nタスクスケジューラーのタスクとして登録します"
         }
         "Available when W10Wheel is running as administrator" => "管理者として実行中のみ登録・解除できます",
         "Register the auto start?" => "自動起動を登録しますか？",
@@ -100,6 +102,9 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Running as administrator" => "管理者として実行",
         "Version" => "バージョン",
         "Architecture" => "アーキテクチャ",
+        "License" => "ライセンス",
+        "Libraries" => "ライブラリ",
+        "The license texts are in Library.txt" => "ライセンスの全文は Library.txt にあります",
         "Failed mouse hook install" => "マウスフックのインストールに失敗しました",
         "Failed keyboard hook install" => "キーボードフックのインストールに失敗しました",
         "Failed to restart as administrator" => "管理者として再起動できませんでした",
@@ -194,12 +199,19 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Send MiddleClick" => "中クリック送信",
         "Dragged Lock" => "ドラッグ後固定",
         "Not with" => "無効にするキー",
+        // The titles of the lists of the triggers and the sounds (beside their check boxes before)
+        "A warning icon: not found (e.g. uninstalled, or updated to another folder)" => {
+            "警告アイコン: 見つからないもの (アンインストール済み、更新で別のフォルダーに移ったものなど)"
+        }
+        "Mouse trigger" => "マウスのトリガー",
+        "Trigger key" => "トリガーのキー",
+        "Sound" => "音",
         "Simultaneous press time" => "同時押し判定時間",
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",
         "Scrolling is disabled" => "スクロール機能が無効になっています",
-        "The mouse buttons that start scroll mode\nUnchecked: no mouse trigger (the keyboard trigger only)" => {
-            "スクロールモードを始めるマウスのボタンです\nチェックを外すとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
+        "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)" => {
+            "スクロールモードを始めるマウスのボタンです\nオフにするとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
         }
         "The trigger pressed with Shift, Ctrl or Alt sends a middle click (Middle, X1, X2 only)" => {
             "Shift、Ctrl、Alt キーを押しながらトリガーを押すと中クリックを送ります (Middle、X1、X2 のみ)"
@@ -207,8 +219,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "After a drag with a Drag trigger, scroll mode stays locked" => {
             "Drag のトリガーでドラッグした後、スクロールモードに固定します"
         }
-        "A Drag trigger pressed with a key checked is not a trigger: the button works as it is (e.g. Alt + right drag of another tool)" => {
-            "チェックしたキーを押しながら Drag のトリガーを押すと、トリガーにせずボタンをそのまま使います (他のツールの Alt + 右ドラッグなど)"
+        "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)" => {
+            "チェックしたキーを押しながら Drag のトリガーを押すと、ボタンをそのまま使います\n(他のツールの Alt + 右ドラッグなど)"
         }
         "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers" => {
             "スクロールモードを始めるキーです\n他のソフトが送ったキー (自動入力、マクロ、キー割り当てツールなど) はトリガーになりません"
@@ -234,8 +246,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "縦/横スクロール調整が有効な場合、閾値は使われません"
         }
         "Changes the cursor in scroll mode" => "スクロールモードのカーソルを変更します",
-        "Scrolls horizontally too\nDisable it if you do not use it" => {
-            "横にもスクロールします\n使わない場合は無効にしてください"
+        "Scrolls horizontally too (disable it if you do not use it)" => {
+            "横にもスクロールします (使わない場合は無効にしてください)"
         }
         "Reverses the direction of the scroll" => "スクロールの方向を逆にします",
         "Swaps the vertical and the horizontal scroll" => "縦スクロールと横スクロールを入れ替えます",
@@ -254,8 +266,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "移動の速さに応じて、テーブルの倍率でスクロールを加速します"
         }
         "The multipliers of the table" => "テーブルの倍率です",
-        "Uses customAccelThreshold and customAccelMultiplier of the properties file (only when they are valid)" => {
-            "設定ファイルの customAccelThreshold と customAccelMultiplier を使います (正しい値が存在する場合だけ選択可能)"
+        "Uses customAccelThreshold and customAccelMultiplier of the properties file\n(only when they are valid)" => {
+            "設定ファイルの customAccelThreshold と customAccelMultiplier を使います\n(正しい値が存在する場合だけ選択可能)"
         }
         "Not in the properties file" => "設定ファイルに存在しません",
         "Not used: the numbers of thresholds and multipliers differ" => {
@@ -278,8 +290,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Horizontal move per notch" => "横ホイール移動値",
         "Quick first response" => "初回の反応を速くする",
         "Quick turn response" => "折り返しの反応を速くする",
-        "Scrolls as a real wheel does, a notch at a time\nThe accel table is not used" => {
-            "実際のホイールのように一回分ずつスクロールします\n加速テーブルは使われません"
+        "Scrolls as a real wheel does, a notch at a time (the accel table is not used)" => {
+            "実際のホイールのように一回分ずつスクロールします (加速テーブルは使われません)"
         }
         "The wheel value of a notch (a usual mouse sends 120)" => {
             "一回分のホイール値です (通常のマウスは 120)"
@@ -377,13 +389,13 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         // The pages of the lists of programs, headed by what they are for
         "Scrolling Disabled" => "スクロール無効",
         "Horizontal Scroll by Scroll Bar" => "スクロールバーで横スクロール",
-        "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)" => {
-            "スクロール機能を無効にするプログラムを登録します\nトリガー操作時にカーソル下にあるウィンドウで判定されます\nウィンドウから追加: 開いているウィンドウのプログラムやアプリ (UWP アプリも可)\n参照: プログラム (.exe) のファイル\n警告アイコン: 見つからないもの (アンインストール済み、更新で別のフォルダーに移ったものなど)"
+        "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed" => {
+            "スクロールを無効にするプログラムです\nトリガーを押したときにカーソル下にあるウィンドウで判定します"
         }
         "Select windows for H-Scroll Compatibility" => "横スクロール互換にするウィンドウの選択",
         "Select programs for H-Scroll Compatibility" => "横スクロール互換にするプログラムの選択",
-        "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)\nJudged by the window under the cursor when scrolling starts\nUsed when Horizontal Scroll is enabled\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)" => {
-            "横ホイールで横スクロールしないプログラム (エクスプローラーなど) を登録します\n横スクロールをスクロールバーの操作 (WM_HSCROLL) として送ります\nスクロール開始時にカーソル下にあるウィンドウで判定されます\n横スクロールが有効な場合に使われます\nウィンドウから追加: 開いているウィンドウのプログラムやアプリ (UWP アプリも可)\n参照: プログラム (.exe) のファイル\n警告アイコン: 見つからないもの (アンインストール済み、更新で別のフォルダーに移ったものなど)"
+        "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)" => {
+            "横ホイールで横スクロールしないプログラムです (エクスプローラーなど)\n横スクロールをスクロールバーの操作 (WM_HSCROLL) として送ります"
         }
         "The H-Scroll Compatibility file could not be read: changes are not saved" => {
             "横スクロール互換のファイルを読み込めませんでした (変更は保存されません)"
