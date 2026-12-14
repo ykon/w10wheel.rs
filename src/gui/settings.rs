@@ -178,10 +178,20 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
             state.update(cx, select);
+            // Read off the UI thread (Task Scheduler): the buttons wait for it
+            cx.spawn(async move |this, cx| {
+                let status = cx.background_executor().spawn(async { autostart_status() }).await;
+                let _ = this.update(cx, |view: &mut SettingsView, cx| {
+                    view.autostart = Some(status);
+                    view.autostart_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
             SettingsView {
                 state,
-                autostart: Some(autostart_status()),
-                autostart_busy: false,
+                autostart: None,
+                autostart_busy: true,
                 // As before: Right Drag when the mouse trigger is turned on from off
                 last_mouse_trigger: if trigger.is_none() { Trigger::RightDrag } else { trigger },
                 lists: lists::ListsState::default(),

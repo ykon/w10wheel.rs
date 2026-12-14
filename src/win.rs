@@ -84,7 +84,12 @@ unsafe fn icon_bgra(color: Handle, mask: Handle) -> Option<(Vec<u8>, u32, u32)> 
         let mask = unsafe { bitmap_bgra(mask) }.filter(|(_, w, h)| (*w, *h) == (width, height));
         for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let transparent = mask.as_ref().is_some_and(|(mask, _, _)| mask[i * 4] != 0);
-            p[3] = if transparent { 0 } else { 255 };
+            // Transparent black: the color left there would show at the edges when drawn
+            if transparent {
+                *p = [0; 4];
+            } else {
+                p[3] = 255;
+            }
         }
     }
     Some((pixels, width, height))

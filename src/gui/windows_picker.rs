@@ -25,6 +25,8 @@ struct PickerView {
     selected: HashSet<String>,
     listing: bool,
     sender: async_channel::Sender<Vec<String>>,
+    /// Of the buttons (Refresh, OK, Cancel): Enter on one of them is its own
+    button_focus: [FocusHandle; 3],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -44,7 +46,6 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             crate::gui::sync_theme(Some(window), cx);
-            window.set_window_title(tr(lang, title));
             cx.new(|cx| {
                 let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr(lang, "Filter:")));
                 filter.update(cx, |input, cx| input.focus(window, cx));
@@ -62,6 +63,7 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
                     selected: HashSet::new(),
                     listing: false,
                     sender,
+                    button_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
                     _subscriptions: subscriptions,
                 };
                 view.start_listing(cx);
@@ -189,10 +191,21 @@ impl Render for PickerView {
                     }))
             });
         v_flex()
-            // Enter chooses, Esc cancels, as the dialogs (before the filter box takes them)
+            // Enter chooses, Esc cancels, as the dialogs (before the filter box takes them). Not with
+            // a modifier, nor Enter on a button (it presses that button), nor Enter with nothing
+            // chosen (left as it is)
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
-                    "enter" => view.choose(window, cx),
+                    "enter" => {
+                        if view.button_focus.iter().any(|focus| focus.is_focused(window)) || view.chosen(cx).is_empty()
+                        {
+                            return;
+                        }
+                        view.choose(window, cx);
+                    }
                     "escape" => window.remove_window(),
                     _ => return,
                 }
@@ -243,6 +256,7 @@ impl Render for PickerView {
                     .gap_2()
                     .child(
                         Button::new("refresh")
+                            .track_focus(&self.button_focus[0])
                             .label(tr(lang, "Refresh"))
                             .disabled(self.listing)
                             .on_click(cx.listener(|view, _, _, cx| view.start_listing(cx))),
@@ -250,6 +264,7 @@ impl Render for PickerView {
                     .child(div().flex_1())
                     .child(
                         Button::new("ok")
+                            .track_focus(&self.button_focus[1])
                             .primary()
                             .label(tr(lang, "OK"))
                             .disabled(chosen.is_empty())
@@ -257,6 +272,7 @@ impl Render for PickerView {
                     )
                     .child(
                         Button::new("cancel")
+                            .track_focus(&self.button_focus[2])
                             .label(tr(lang, "Cancel"))
                             .on_click(|_, window, _| window.remove_window()),
                     ),
