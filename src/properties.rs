@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use crate::config::{Config, CustomTableState, UiLanguage};
+use crate::config::{Config, CustomTableState, UiLanguage, keys};
 use crate::program_list::{ListKind, ProgramList, ProgramListFile};
 use windows_sys::Win32::Foundation::{self, GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -889,6 +889,27 @@ impl ConfigStore {
         &self.custom_table
     }
 
+    /// The custom table made in the settings (valid: checked there), as a load of its lines
+    /// applies it: stored with the settings (current_map)
+    pub fn set_custom_table(&mut self, thresholds: Vec<i32>, multipliers: Vec<f64>) {
+        debug_assert!(crate::config::check_custom_table(&thresholds, &multipliers).is_none());
+        self.custom_table = CustomTableState::Loaded { thresholds, multipliers };
+    }
+
+    /// The settings as they are written in the properties: the custom table too, if it is valid.
+    /// Its lines as they were read are not written again (the same numbers as stored_map has them,
+    /// see apply_properties), only when it is set (set_custom_table). Not valid or not written:
+    /// the lines of the file stay as they are.
+    fn current_map(&self) -> BTreeMap<String, String> {
+        let mut map = self.config.to_property_map();
+        if let CustomTableState::Loaded { thresholds, multipliers } = &self.custom_table {
+            let (t, m) = crate::config::format_custom_table(thresholds, multipliers);
+            map.insert(keys::CUSTOM_ACCEL_THRESHOLD.to_owned(), t);
+            map.insert(keys::CUSTOM_ACCEL_MULTIPLIER.to_owned(), m);
+        }
+        map
+    }
+
     pub fn list(&self, kind: ListKind) -> &ProgramList {
         &self.lists[kind.index()].list
     }
@@ -943,8 +964,7 @@ impl ConfigStore {
     /// asking before they are lost (Ctx.confirmUnstoredLoss): the error of the settings first if
     /// settings are left (that of the store, else of the load), else of the lists of programs
     pub fn unsaved_reason(&self) -> Option<&str> {
-        let settings_unsaved =
-            !changed_keys(&self.config.to_property_map(), &self.stored_map).is_empty();
+        let settings_unsaved = !changed_keys(&self.current_map(), &self.stored_map).is_empty();
         let of_settings = self.properties_file.reason();
         let of_lists = self.lists_unstored_first().find_map(|(_, s)| s.file.reason());
         if settings_unsaved {
@@ -955,7 +975,7 @@ impl ConfigStore {
     }
 
     pub fn has_unsaved_changes(&self) -> bool {
-        !changed_keys(&self.config.to_property_map(), &self.stored_map).is_empty()
+        !changed_keys(&self.current_map(), &self.stored_map).is_empty()
             || self.lists.iter().any(ListState::unstored)
     }
 
@@ -1037,7 +1057,7 @@ impl ConfigStore {
 
     fn store_properties(&mut self, dir: &Path) -> io::Result<()> {
         let path = profile_path(dir, &self.selected);
-        let current = self.config.to_property_map();
+        let current = self.current_map();
         let changed = changed_keys(&current, &self.stored_map);
         let exists = path.exists();
 
@@ -1141,7 +1161,7 @@ impl ConfigStore {
         let _ = self.store();
         let src_path = profile_path(&dir, &self.selected);
         let dest_path = profile_path(&dir, name);
-        let current = self.config.to_property_map();
+        let current = self.current_map();
         let all_keys: Vec<String> = current.keys().cloned().collect();
 
         // The new properties, complete before their file is made: a copy of the selected ones
@@ -1232,7 +1252,11 @@ impl ConfigStore {
     pub fn reset_to_defaults(&mut self) -> io::Result<()> {
         let lang = self.config.ui_language;
         self.config = Config::default_for_language(lang);
-        self.stored_map.clear();
+        // All the settings written (one edited in the file and not reloaded would stay), the
+        // other lines of the file kept. Not the custom table, which is kept (not a setting reset):
+        // written only if it has been set since it was stored, else its lines stay as they are
+        // (e.g. edited in the file and not reloaded).
+        self.stored_map.retain(|k, _| CUSTOM_TABLE_KEYS.contains(&k.as_str()));
         // The lists back to their defaults (no program excluded): their files deleted, also if a
         // list was as its defaults (the file may have been made since it was read)
         for kind in ListKind::ALL {
@@ -1257,9 +1281,9 @@ impl ConfigStore {
     /// The properties as read (`map`): running, and stored from now
     fn apply_properties(&mut self, map: &BTreeMap<String, String>) {
         let (config, custom_table) = Config::from_property_map(map, self.system_lang);
-        self.stored_map = config.to_property_map();
         self.config = config;
         self.custom_table = custom_table;
+        self.stored_map = self.current_map();
         self.properties_file = FileState::loaded();
     }
 
@@ -1317,13 +1341,24 @@ fn read_profile_map(
     }
 }
 
+/// The keys of the custom table in the properties
+const CUSTOM_TABLE_KEYS: [&str; 2] = [keys::CUSTOM_ACCEL_THRESHOLD, keys::CUSTOM_ACCEL_MULTIPLIER];
+
+/// The settings changed since they were loaded or stored. The thresholds and the multipliers of
+/// the custom table together: one written alone could be of another length than the other in the
+/// file (e.g. a row added there, and the multipliers changed in W10Wheel).
 fn changed_keys(
     current: &BTreeMap<String, String>,
     stored: &BTreeMap<String, String>,
 ) -> Vec<String> {
+    let custom_changed = CUSTOM_TABLE_KEYS
+        .iter()
+        .any(|&k| current.contains_key(k) && stored.get(k) != current.get(k));
     current
         .iter()
-        .filter(|&(k, v)| stored.get(k) != Some(v))
+        .filter(|&(k, v)| {
+            stored.get(k) != Some(v) || (custom_changed && CUSTOM_TABLE_KEYS.contains(&k.as_str()))
+        })
         .map(|(k, _)| k.clone())
         .collect()
 }
@@ -2131,6 +2166,98 @@ mod tests {
         assert!(store.config().reverse_scroll);
         assert!(matches!(store.custom_table(), CustomTableState::Loaded { .. }));
         assert!(!store.has_unsaved_changes());
+        Ok(())
+    }
+
+    #[test]
+    fn a_custom_table_set_is_stored_and_its_lines_read_are_not_written_again() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(None);
+        store.set_custom_table(vec![1, 5, 10], vec![1.0, 2.5, 4.0]);
+        store.config_mut().custom_accel_table = true;
+        assert!(store.has_unsaved_changes());
+        store.store()?;
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("customAccelThreshold=1, 5, 10\r\n"));
+        assert!(text.contains("customAccelMultiplier=1.0, 2.5, 4.0\r\n"));
+
+        // Read back as the same table
+        store.reload()?;
+        assert_eq!(
+            store.custom_table(),
+            &CustomTableState::Loaded { thresholds: vec![1, 5, 10], multipliers: vec![1.0, 2.5, 4.0] }
+        );
+
+        // The lines as written in the file (their spaces, a comment) stay when another setting
+        // is stored, valid or not
+        for threshold in ["1,5,10 # mine", "10,5,1 # mine"] {
+            fs::write(&path, format!("customAccelThreshold={threshold}\r\ncustomAccelMultiplier=1.0,2.5,4.0\r\n"))?;
+            store.reload()?;
+            assert!(!store.has_unsaved_changes());
+            store.config_mut().poll_timeout = 300;
+            store.store()?;
+            let text = fs::read_to_string(&path)?;
+            assert!(text.contains(&format!("customAccelThreshold={threshold}\r\n")));
+            assert!(text.contains("customAccelMultiplier=1.0,2.5,4.0\r\n"));
+            assert!(text.contains("pollTimeout=300"));
+        }
+
+        // Set again: written in place of the lines (the comment kept)
+        store.set_custom_table(vec![0, 20], vec![0.5, 3.25]);
+        store.store()?;
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("customAccelThreshold=0, 20 # mine\r\n"));
+        assert!(text.contains("customAccelMultiplier=0.5, 3.25\r\n"));
+        assert!(store.store_status().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_thresholds_and_the_multipliers_of_the_custom_table_are_written_together() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        fs::write(&path, "customAccelThreshold=1,3\r\ncustomAccelMultiplier=1.0,2.0\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(None);
+        // A row added in the file, then the multipliers only changed in W10Wheel
+        fs::write(&path, "customAccelThreshold=1,3,5\r\ncustomAccelMultiplier=1.0,2.0\r\n")?;
+        store.set_custom_table(vec![1, 3], vec![1.0, 4.0]);
+        store.store()?;
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("customAccelThreshold=1, 3\r\n"));
+        assert!(text.contains("customAccelMultiplier=1.0, 4.0\r\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn reset_to_defaults_keeps_the_custom_table_of_the_file() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        fs::write(&path, "customAccelThreshold=1,3\r\ncustomAccelMultiplier=1.0,2.0\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(None);
+        // Edited in the file and not reloaded: kept, as the other keys that are not settings
+        let edited = "customAccelThreshold=1,3,5 # mine\r\ncustomAccelMultiplier=1.0,2.0,3.0\r\n";
+        fs::write(&path, edited)?;
+        store.reset_to_defaults()?;
+        let text = fs::read_to_string(&path)?;
+        assert!(text.starts_with(edited));
+        assert!(text.contains("pollTimeout="));
+
+        // Set and not stored yet (the file could not be written): written by the reset
+        store.reload()?;
+        {
+            let _locked = lock(&path)?;
+            store.set_custom_table(vec![2, 4], vec![1.5, 2.5]);
+            assert!(store.store().is_err());
+        }
+        store.reset_to_defaults()?;
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("customAccelThreshold=2, 4 # mine\r\n"));
+        assert!(text.contains("customAccelMultiplier=1.5, 2.5\r\n"));
+        assert!(store.store_status().is_none());
         Ok(())
     }
 

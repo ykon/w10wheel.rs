@@ -692,23 +692,46 @@ fn parse_custom_table(map: &BTreeMap<String, String>) -> CustomTableState {
             if thresholds.is_empty() && multipliers.is_empty() {
                 return CustomTableState::NotWritten;
             }
-            if thresholds.len() != multipliers.len() {
-                return CustomTableState::Invalid(CustomTableError::LengthMismatch);
-            }
-            let valid_thresholds =
-                thresholds.iter().all(|&n| n >= 0) && thresholds.is_sorted_by(|a, b| a < b);
-            if !valid_thresholds {
-                return CustomTableState::Invalid(CustomTableError::InvalidThresholds);
-            }
-            if !multipliers.iter().all(|&d| d.is_finite() && d >= 0.0) {
-                return CustomTableState::Invalid(CustomTableError::InvalidMultipliers);
-            }
-            CustomTableState::Loaded {
-                thresholds,
-                multipliers,
+            match check_custom_table(&thresholds, &multipliers) {
+                Some(err) => CustomTableState::Invalid(err),
+                None => CustomTableState::Loaded {
+                    thresholds,
+                    multipliers,
+                },
             }
         }
     }
+}
+
+/// Why a custom table cannot be used (LengthMismatch, InvalidThresholds or InvalidMultipliers),
+/// as its lines are checked: the thresholds are looked up in ascending order, and a multiplier
+/// that is not a number (NaN, inf) would make the delta invalid
+pub fn check_custom_table(thresholds: &[i32], multipliers: &[f64]) -> Option<CustomTableError> {
+    if thresholds.len() != multipliers.len() {
+        Some(CustomTableError::LengthMismatch)
+    } else if !(thresholds.iter().all(|&n| n >= 0) && thresholds.is_sorted_by(|a, b| a < b)) {
+        Some(CustomTableError::InvalidThresholds)
+    } else if !multipliers.iter().all(|&d| d.is_finite() && d >= 0.0) {
+        Some(CustomTableError::InvalidMultipliers)
+    } else {
+        None
+    }
+}
+
+/// A multiplier of an accel table as it is shown and written in the properties: with its decimal
+/// point (1.0, as the tables in the Readme), read back as the same number
+pub fn multiplier_text(d: f64) -> String {
+    let s = d.to_string();
+    if s.contains(['.', 'e', 'E']) || !d.is_finite() { s } else { s + ".0" }
+}
+
+/// The custom table as written in the properties: the numbers separated by ", " (as in the Readme)
+pub fn format_custom_table(thresholds: &[i32], multipliers: &[f64]) -> (String, String) {
+    let join = |items: Vec<String>| items.join(", ");
+    (
+        join(thresholds.iter().map(i32::to_string).collect()),
+        join(multipliers.iter().map(|&d| multiplier_text(d)).collect()),
+    )
 }
 
 fn parse_csv<T>(raw: &str, parse_item: fn(&str) -> Option<T>) -> Result<Vec<T>, ()> {
@@ -1079,5 +1102,26 @@ mod tests {
                 multipliers: vec![0.5, 1.5, 3.0],
             }
         );
+    }
+
+    #[test]
+    fn a_custom_table_is_written_with_the_decimal_points_and_read_back() {
+        let (t, m) = format_custom_table(&[0, 5, 10], &[1.0, 2.5, 0.1 + 0.2]);
+        assert_eq!(t, "0, 5, 10");
+        assert_eq!(m, "1.0, 2.5, 0.30000000000000004");
+        let map = BTreeMap::from([
+            (keys::CUSTOM_ACCEL_THRESHOLD.to_owned(), t),
+            (keys::CUSTOM_ACCEL_MULTIPLIER.to_owned(), m),
+        ]);
+        assert_eq!(
+            Config::from_property_map(&map, UiLanguage::En).1,
+            CustomTableState::Loaded {
+                thresholds: vec![0, 5, 10],
+                multipliers: vec![1.0, 2.5, 0.1 + 0.2],
+            }
+        );
+        assert_eq!(multiplier_text(1e21), "1000000000000000000000.0");
+        assert_eq!(check_custom_table(&[1, 2], &[1.0]), Some(CustomTableError::LengthMismatch));
+        assert_eq!(check_custom_table(&[], &[]), None);
     }
 }
