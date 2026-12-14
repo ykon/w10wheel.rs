@@ -231,16 +231,11 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
 /// The groups of a page as cards: each setting in a card of its own (Fill, set in Settings), with
 /// the items that belong to it (e.g. Mouse and its trigger), so that it is clear which text is of
 /// which setting; the notes of the page out of the cards
+#[derive(Default)]
 pub(crate) struct Cards {
     title: Option<SharedString>,
     groups: Vec<SettingGroup>,
     card: Option<SettingGroup>,
-}
-
-impl Default for Cards {
-    fn default() -> Self {
-        Self { title: None, groups: Vec::new(), card: None }
-    }
 }
 
 impl Cards {
