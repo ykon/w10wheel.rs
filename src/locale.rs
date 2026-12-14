@@ -49,12 +49,14 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "他のソフト (X-Mouse Button Control など) より先にマウスの入力を受け取ります\nオフにすると、後から起動したソフト (PowerToys のつかんで移動など) が先になります"
         }
         "Auto start" => "自動起動",
-        "Registered for another W10Wheel.exe" => "別の W10Wheel.exe で登録済み",
-        "Disabled in Task Scheduler (Register enables it)" => {
-            "タスクスケジューラーで無効になっています (「登録」で有効化)"
+        "Registered for another W10Wheel.exe (turned on, it is replaced)" => {
+            "別の W10Wheel.exe で登録済みです (オンにすると置き換え)"
         }
-        "Changed in Task Scheduler (Register repairs it)" => {
-            "タスクスケジューラーで変更されています (「登録」で修復)"
+        "Disabled in Task Scheduler (turned on, it is enabled)" => {
+            "タスクスケジューラーで無効になっています (オンにすると有効化)"
+        }
+        "Changed in Task Scheduler (turned on, it is repaired)" => {
+            "タスクスケジューラーで変更されています (オンにすると修復)"
         }
         "The task could not be read" => "タスクを読み取れません",
         "Register" => "登録",
