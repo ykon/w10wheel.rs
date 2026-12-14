@@ -178,9 +178,6 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
             state.update(cx, select);
-            // What was opened from this window goes with it (else a new settings window and a
-            // dialog of the closed one would be open together)
-            cx.on_release(|_, cx| lists::close_choosers(cx)).detach();
             // Read off the UI thread (Task Scheduler): the buttons wait for it
             cx.spawn(async move |this, cx| {
                 let status = cx.background_executor().spawn(async { autostart_status() }).await;
@@ -215,6 +212,15 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
 thread_local! {
     /// The settings window is being opened (its handle is kept once it is open)
     static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A window was closed (any way, even while a task still holds the view): if it is the settings
+/// window, what was opened from it goes with it (else a new settings window and a dialog of the
+/// closed one would be open together)
+pub(crate) fn on_window_closed(cx: &mut App, closed: WindowId) {
+    if cx.global::<AppState>().settings.is_some_and(|handle| handle.window_id() == closed) {
+        lists::close_choosers(cx);
+    }
 }
 
 /// The settings window open now (a question or a picker may outlive the window it was opened from)

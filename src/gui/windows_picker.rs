@@ -31,8 +31,15 @@ struct PickerView {
 }
 
 thread_local! {
+    /// A picker is being opened or is open: one at a time
+    static PICKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The picker open now
     static OPEN: std::cell::Cell<Option<AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
+/// A picker is being opened or is open (Add from Window... waits for it)
+pub(crate) fn picking() -> bool {
+    PICKING.get()
 }
 
 /// Closes the picker if it is open (nothing chosen)
@@ -43,7 +50,17 @@ pub(crate) fn close(cx: &mut App) {
 }
 
 /// The programs of the windows chosen: none if canceled or closed. The title is a key of tr.
+/// One at a time: if one is open, it is brought to the front and nothing is chosen here.
 pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> {
+    if PICKING.replace(true) {
+        cx.update(|cx| {
+            if let Some(handle) = OPEN.get() {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        });
+        return Vec::new();
+    }
+    cx.update(|cx| cx.refresh_windows());
     let (sender, receiver) = async_channel::bounded(1);
     let task = cx.update(|cx| {
         let lang = cx.global::<AppState>().lang();
@@ -84,10 +101,19 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
         })
     });
     if let Ok((handle, _)) = task.await {
-        OPEN.set(Some(handle));
+        cx.update(|cx| {
+            if crate::gui::settings::current_view(cx).is_some() {
+                OPEN.set(Some(handle));
+            } else {
+                // The settings window was closed while this one was being opened
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        });
     }
     let chosen = receiver.recv().await.unwrap_or_default();
     OPEN.set(None);
+    PICKING.set(false);
+    cx.update(|cx| cx.refresh_windows());
     chosen
 }
 

@@ -340,6 +340,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     // Also at the end of the session: GPUI runs these at WM_ENDSESSION, then ends the process (its
     // own hidden window gets it, maybe before the host window). The settings are not stored here:
     // each change is stored at once.
+    cx.on_window_closed(settings::on_window_closed).detach();
     cx.on_app_quit(|cx| {
         ipc::request_exit();
         host::restore_cursor();

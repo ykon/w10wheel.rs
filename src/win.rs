@@ -214,12 +214,15 @@ pub(crate) fn current_thread_id() -> u32 {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
 }
 
-/// Closes the windows of a thread (as their close box: a dialog is canceled)
+/// Closes the visible windows of a thread (as their close box: a dialog is canceled). The hidden
+/// ones (e.g. of COM) are left.
 pub(crate) fn close_thread_windows(thread_id: u32) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, PostMessageW, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible, PostMessageW, WM_CLOSE};
     unsafe extern "system" fn close(hwnd: HWND, _: LPARAM) -> i32 {
-        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+        if unsafe { IsWindowVisible(hwnd) } != 0 {
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+        }
         1
     }
     unsafe { EnumThreadWindows(thread_id, Some(close), 0) };

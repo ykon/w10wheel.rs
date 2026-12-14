@@ -74,13 +74,26 @@ thread_local! {
 static BROWSE_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Closes the file dialog of Browse... and the picker of Add from Window... (canceled), as the
-/// settings window they were opened from is closed
+/// settings window they were opened from is closed. The file dialog may not be there yet (its
+/// thread is starting): it is closed again for a while, till its thread tells it is over.
 pub(crate) fn close_choosers(cx: &mut App) {
-    let thread = BROWSE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
-    if thread != 0 {
-        win::close_thread_windows(thread);
-    }
     windows_picker::close(cx);
+    if !BROWSING.get() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        for _ in 0..50 {
+            if !BROWSING.get() {
+                break;
+            }
+            let thread = BROWSE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
+            if thread != 0 {
+                win::close_thread_windows(thread);
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn page(
@@ -171,6 +184,7 @@ pub(crate) fn page(
                     .child(
                         Button::new(("add-window", kind.index()))
                             .label(tr(lang, "Add from Window..."))
+                            .disabled(windows_picker::picking())
                             .on_click(move |_, _, cx| add_from_window(kind, windows_title, cx)),
                     )
                     .child(
@@ -273,25 +287,33 @@ fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
     let profile = cx.global::<AppState>().store.selected_profile().to_owned();
     // The programs only, as the .NET version: "Programs (*.exe)" is the only filter
     let filter_label = format!("{} (*.exe)", tr(lang, "Programs"));
-    let set_browsing = |browsing: bool, cx: &mut App| {
-        BROWSING.set(browsing);
-        cx.refresh_windows();
-    };
-    set_browsing(true, cx);
+    if BROWSING.replace(true) {
+        return;
+    }
+    cx.refresh_windows();
     // A thread of its own (not of the pool of GPUI): the dialog runs its message loop there, in a
     // COM apartment of its own, as long as it is open
     let (sender, receiver) = async_channel::bounded(1);
     let title = tr(lang, title);
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
+        /// The thread is told over even if the dialog panics
+        struct Over;
+        impl Drop for Over {
+            fn drop(&mut self) {
+                BROWSE_THREAD.store(0, Ordering::SeqCst);
+            }
+        }
         BROWSE_THREAD.store(win::current_thread_id(), Ordering::SeqCst);
-        let picked = win::pick_programs(title, &filter_label);
-        BROWSE_THREAD.store(0, Ordering::SeqCst);
-        let _ = sender.send_blocking(picked);
+        let _over = Over;
+        let _ = sender.send_blocking(win::pick_programs(title, &filter_label));
     });
     cx.spawn(async move |cx| {
         let picked = receiver.recv().await.ok().flatten();
-        cx.update(|cx| set_browsing(false, cx));
+        cx.update(|cx| {
+            BROWSING.set(false);
+            cx.refresh_windows();
+        });
         let Some((valid, rejected)) = picked else {
             return;
         };
