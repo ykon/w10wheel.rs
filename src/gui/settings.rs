@@ -25,7 +25,7 @@ use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
 use super::dialog::{self, Level, Message};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use super::fields::{Cards, Note, check, check_setting, choice, config, explanation, note, note_element, number, radios};
-use super::lists;
+use super::{custom_table, lists};
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
     show_error, unsaved_loss,
@@ -87,7 +87,7 @@ const KEYBOARD_KEYS: [(TriggerKey, &str); 23] = [
     (TriggerKey::VkRmenu, "VK_RMENU (Right Alt)"),
 ];
 
-const ACCEL_PRESETS: [(AccelPreset, &str); 5] = [
+pub(crate) const ACCEL_PRESETS: [(AccelPreset, &str); 5] = [
     (AccelPreset::M5, "M5 (1.0 ... 4.8)"),
     (AccelPreset::M6, "M6 (1.2 ... 5.8)"),
     (AccelPreset::M7, "M7 (1.4 ... 6.7)"),
@@ -242,7 +242,9 @@ thread_local! {
 pub(crate) fn on_window_closed(cx: &mut App, closed: WindowId) {
     if cx.global::<AppState>().settings.is_some_and(|handle| handle.window_id() == closed) {
         lists::close_choosers(cx);
+        custom_table::close(cx);
     }
+    custom_table::on_window_closed(cx, closed);
 }
 
 /// The settings window open now (a question or a picker may outlive the window it was opened from)
@@ -805,7 +807,23 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
     let custom_loaded = matches!(store.custom_table(), CustomTableState::Loaded { .. });
     let custom_used = cfg.custom_accel_table && custom_loaded;
     let (custom_warn, custom_text) = format_custom_table_status(lang, store.custom_table());
-    let selected = ACCEL_PRESETS.iter().position(|(p, _)| *p == cfg.accel_multiplier);
+    let table_used = accel_used && cfg.accel_table;
+    // The custom table is one of the choices of the table (the last): chosen, it is used instead
+    // of the multipliers, which are kept (customAccelTable and accelMultiplier stay two settings,
+    // as in the files). Only a valid one can be chosen: if it is not (e.g. edited in the file),
+    // the multipliers used are shown chosen.
+    let custom_index = ACCEL_PRESETS.len();
+    let selected = if custom_used {
+        Some(custom_index)
+    } else {
+        ACCEL_PRESETS.iter().position(|(p, _)| *p == cfg.accel_multiplier)
+    };
+    let labels = ACCEL_PRESETS
+        .iter()
+        .map(|(_, label)| (SharedString::from(*label), true))
+        .chain([(tr(lang, "Custom Table").into(), custom_loaded)])
+        .collect();
+    let editing = custom_table::editing();
     Cards::new(tr(lang, PAGE_TITLES[3])).group(
         Cards::default()
             .card(check_setting(
@@ -821,29 +839,56 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
             .card(radios(
                 "accel-preset",
                 lang,
-                ACCEL_PRESETS.iter().map(|(_, label)| (*label).into()).collect(),
+                labels,
                 "The multipliers of the table",
                 selected,
-                accel_used && cfg.accel_table && !custom_used,
-                |index, cx| {
-                    let preset = ACCEL_PRESETS[index].0;
-                    mutate_config(cx, |c| c.accel_multiplier = preset);
+                table_used,
+                move |index, cx| {
+                    mutate_config(cx, |c| match ACCEL_PRESETS.get(index) {
+                        Some((preset, _)) => {
+                            c.accel_multiplier = *preset;
+                            c.custom_accel_table = false;
+                        }
+                        None => c.custom_accel_table = true,
+                    });
                 },
             ))
-            .card(check_setting(
-                "custom-accel",
-                lang,
-                "Custom Table",
-                "Uses customAccelThreshold and customAccelMultiplier of the properties file\n(only when they are valid)",
-                cx,
-                |c| c.custom_accel_table,
-                |c, v| c.custom_accel_table = v,
-                accel_used && cfg.accel_table && custom_loaded,
-            ))
-            .item(note(
-                if custom_warn { Note::Warning } else { Note::Plain },
-                custom_text,
-            ))
+            // The custom table as read or made: why it cannot be chosen, or its range; and Edit...
+            .item(SettingItem::render(move |_, _, cx| {
+                h_flex()
+                    .gap_4()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(note_element(
+                                if custom_warn { Note::Warning } else { Note::Plain },
+                                custom_text.clone().into(),
+                                cx,
+                            ))
+                            .child(explanation(
+                                tr(lang, "Makes the custom table: the multiplier of each threshold of the move"),
+                                table_used,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        Button::new("custom-edit")
+                            .label(tr(lang, "Edit..."))
+                            .disabled(!table_used || editing)
+                            .on_click(|_, _, cx| custom_table::open(cx)),
+                    )
+            })
+            // Found by the search as the custom table, and by what Edit... makes
+            .keywords([
+                tr(lang, "Custom Table"),
+                tr(lang, "Edit..."),
+                tr(lang, "Makes the custom table: the multiplier of each threshold of the move"),
+                tr(lang, "Threshold"),
+                tr(lang, "Multiplier"),
+            ]))
             .note(note(Note::Info, tr(lang, "Not used while Real Wheel Mode is enabled"))),
     )
     .build()
@@ -990,7 +1035,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
             .card(radios(
                 "vha-method",
                 lang,
-                vec![tr(lang, "Fixed").into(), tr(lang, "Switching").into()],
+                vec![(tr(lang, "Fixed").into(), true), (tr(lang, "Switching").into(), true)],
                 "Fixed: the direction of the larger first move\nSwitching: also switched by a move above the switching threshold",
                 Some(method),
                 vha_active,
@@ -1251,7 +1296,7 @@ fn reset_defaults(cx: &mut App) {
     let state = cx.global::<AppState>();
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
-    // As the .NET version: that the language is kept, and which properties
+    // That the language and the custom table are kept (as the Java version), and which properties
     let shown = if selected == DEFAULT_PROFILE {
         tr(lang, "Default").to_owned()
     } else {
@@ -1260,7 +1305,7 @@ fn reset_defaults(cx: &mut App) {
     let message = Message::new(
         Level::Warning,
         tr(lang, "Reset all the settings to their defaults?"),
-        format!("{}\n{}: {shown}", tr(lang, "The language is kept."), tr(lang, "Properties")),
+        format!("{}\n{}: {shown}", tr(lang, "The language and the custom table are kept."), tr(lang, "Properties")),
     )
     .buttons([tr(lang, "Reset to defaults"), tr(lang, "Cancel")]);
     cx.spawn(async move |cx| {

@@ -206,11 +206,12 @@ pub(crate) fn choice(
     if tip.is_empty() { item } else { item.description(tr(lang, tip)) }
 }
 
-/// One of a few (radio buttons), its explanation under them
+/// One of a few (radio buttons: each its text, and whether it can be chosen), its explanation
+/// under them
 pub(crate) fn radios(
     id: &'static str,
     lang: UiLanguage,
-    labels: Vec<SharedString>,
+    labels: Vec<(SharedString, bool)>,
     tip: &'static str,
     selected: Option<usize>,
     enabled: bool,
@@ -219,14 +220,16 @@ pub(crate) fn radios(
     let on = Rc::new(on);
     let tip = tr(lang, tip);
     // Found by the search: the choices and the explanation
-    let keywords: Vec<SharedString> = labels.iter().cloned().chain([tip.into()]).collect();
+    let keywords: Vec<SharedString> = labels.iter().map(|(label, _)| label.clone()).chain([tip.into()]).collect();
     SettingItem::render(move |_, _, cx| {
         let on = on.clone();
         v_flex()
             .gap_1()
             .child(
                 RadioGroup::vertical(id)
-                    .children(labels.iter().map(|label| Radio::new(label.clone()).label(label.clone())))
+                    .children(labels.iter().map(|(label, can)| {
+                        Radio::new(label.clone()).label(label.clone()).disabled(!can)
+                    }))
                     .selected_index(selected)
                     .disabled(!enabled)
                     .on_click(move |index, _, cx| on(*index, cx)),
