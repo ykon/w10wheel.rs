@@ -17,7 +17,7 @@ use w10wheel::locale::{format_non_exe_warning, tr};
 
 use super::dialog::{self, Level, Message};
 use super::fields::explanation;
-use super::settings::{SettingsView, same_profile};
+use super::settings::{SettingsView, current_view, same_profile};
 use super::windows_picker;
 use crate::app::AppState;
 use crate::apps;
@@ -62,8 +62,12 @@ pub(crate) struct ListsState {
     described: HashMap<String, Described>,
     pending: HashSet<String>,
     selected: [HashSet<String>; 2],
-    /// The file dialog of Browse... is open (one at a time)
-    browsing: bool,
+}
+
+thread_local! {
+    /// The file dialog of Browse... is open: one at a time, even if the settings window is closed
+    /// and opened again meanwhile
+    static BROWSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn page(
@@ -96,7 +100,7 @@ pub(crate) fn page(
     let windows_title = spec.windows_title;
     // Translated by browse
     let programs_title = spec.programs_title;
-    let browsing = state.browsing;
+    let browsing = BROWSING.get();
     let item = SettingItem::render(move |_, _, cx| {
         let rows = rows.iter().enumerate().map(|(i, (entry, described, is_selected))| {
             let view = view.clone();
@@ -132,8 +136,6 @@ pub(crate) fn page(
                     });
                 })
         });
-        let add_view = view.clone();
-        let browse_view = view.clone();
         let remove_view = view.clone();
         v_flex()
             .gap_2()
@@ -156,13 +158,13 @@ pub(crate) fn page(
                     .child(
                         Button::new(("add-window", kind.index()))
                             .label(tr(lang, "Add from Window..."))
-                            .on_click(move |_, _, cx| add_from_window(add_view.clone(), kind, windows_title, cx)),
+                            .on_click(move |_, _, cx| add_from_window(kind, windows_title, cx)),
                     )
                     .child(
                         Button::new(("browse", kind.index()))
                             .label(tr(lang, "Browse..."))
                             .disabled(browsing)
-                            .on_click(move |_, _, cx| browse(browse_view.clone(), kind, programs_title, cx)),
+                            .on_click(move |_, _, cx| browse(kind, programs_title, cx)),
                     )
                     .child(
                         Button::new(("remove", kind.index()))
@@ -216,8 +218,9 @@ fn describe_missing(state: &mut ListsState, entries: &[String], cx: &mut Context
 }
 
 /// Programs chosen: added (those not in yet), then selected in the list, the new ones and those
-/// already in, as the .NET version
-fn add_programs(view: &Entity<SettingsView>, kind: ListKind, chosen: Vec<String>, cx: &mut App) {
+/// already in, as the .NET version. In the settings window open now: the one the picker was opened
+/// from may have been closed meanwhile.
+fn add_programs(kind: ListKind, chosen: Vec<String>, cx: &mut App) {
     if chosen.is_empty() {
         return;
     }
@@ -229,39 +232,39 @@ fn add_programs(view: &Entity<SettingsView>, kind: ListKind, chosen: Vec<String>
     if added_any {
         state.apply_change();
     }
-    view.update(cx, |view, cx| {
-        let selected = &mut view.lists.selected[kind.index()];
-        selected.clear();
-        selected.extend(chosen);
-        cx.notify();
-    });
+    if let Some(view) = current_view(cx) {
+        view.update(cx, |view, cx| {
+            let selected = &mut view.lists.selected[kind.index()];
+            selected.clear();
+            selected.extend(chosen);
+            cx.notify();
+        });
+    }
 }
 
-fn add_from_window(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &mut App) {
+fn add_from_window(kind: ListKind, title: &'static str, cx: &mut App) {
     let profile = cx.global::<AppState>().store.selected_profile().to_owned();
     cx.spawn(async move |cx| {
         let chosen = windows_picker::pick(cx, title).await;
         cx.update(|cx| {
             if same_profile(cx, &profile) {
-                add_programs(&view, kind, chosen, cx);
+                add_programs(kind, chosen, cx);
             }
         });
     })
     .detach();
 }
 
-fn browse(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &mut App) {
+fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
     let lang = cx.global::<AppState>().lang();
     let profile = cx.global::<AppState>().store.selected_profile().to_owned();
     // The programs only, as the .NET version: "Programs (*.exe)" is the only filter
     let filter_label = format!("{} (*.exe)", tr(lang, "Programs"));
-    let set_browsing = |view: &Entity<SettingsView>, browsing: bool, cx: &mut App| {
-        view.update(cx, |view, cx| {
-            view.lists.browsing = browsing;
-            cx.notify();
-        });
+    let set_browsing = |browsing: bool, cx: &mut App| {
+        BROWSING.set(browsing);
+        cx.refresh_windows();
     };
-    set_browsing(&view, true, cx);
+    set_browsing(true, cx);
     // A thread of its own (not of the pool of GPUI): the dialog runs its message loop there, in a
     // COM apartment of its own, as long as it is open
     let (sender, receiver) = async_channel::bounded(1);
@@ -271,7 +274,7 @@ fn browse(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &
     });
     cx.spawn(async move |cx| {
         let picked = receiver.recv().await.ok().flatten();
-        cx.update(|cx| set_browsing(&view, false, cx));
+        cx.update(|cx| set_browsing(false, cx));
         let Some((valid, rejected)) = picked else {
             return;
         };
@@ -286,7 +289,7 @@ fn browse(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &
         }
         cx.update(|cx| {
             if same_profile(cx, &profile) {
-                add_programs(&view, kind, valid, cx);
+                add_programs(kind, valid, cx);
             }
         });
     })

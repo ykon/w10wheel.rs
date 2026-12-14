@@ -214,6 +214,18 @@ thread_local! {
     static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The settings window open now (a question or a picker may outlive the window it was opened from)
+pub(crate) fn current_view(cx: &mut App) -> Option<Entity<SettingsView>> {
+    let handle = cx.global::<AppState>().settings?;
+    handle
+        .update(cx, |root, _, cx| {
+            let root = root.downcast::<gpui_kit::base::Root>().ok()?;
+            root.read(cx).view().clone().downcast::<SettingsView>().ok()
+        })
+        .ok()
+        .flatten()
+}
+
 /// The title of the settings window (as the .NET version: the program, then the dialog)
 fn window_title(lang: UiLanguage) -> String {
     format!("W10Wheel - {}", tr(lang, "Settings"))
