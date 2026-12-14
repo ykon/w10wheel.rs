@@ -242,7 +242,7 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
         )
         .buttons([
             tr(lang, "Restart as administrator"),
-            tr(lang, "Continue without administrator rights"),
+            tr(lang, "Continue anyway"),
         ])
         .check(tr(lang, "Do not ask again"), false);
         let answer = dialog::ask(cx, message).await;
