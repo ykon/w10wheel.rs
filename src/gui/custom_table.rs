@@ -5,7 +5,8 @@
 //! table (its numbers as read if it is not valid, to be fixed), else from the table chosen; one of
 //! the tables can be copied into it. The numbers are checked as they are typed: why they cannot be
 //! used is shown under the rows, the cells that are not numbers marked. OK sets it, chooses it and
-//! stores it. One at a time, closed with the settings window.
+//! stores it. One at a time, closed with the settings window, and as the properties are loaded
+//! (Reload, a switch...): the table edited may not be theirs any more.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -62,6 +63,7 @@ pub(crate) fn open(cx: &mut App) {
     let state = cx.global::<AppState>();
     let lang = state.lang();
     let profile = state.store.selected_profile().to_owned();
+    let loads = state.loads;
     let (thresholds, multipliers) = state.store.custom_table_texts().unwrap_or_else(|| {
         let preset = state.store.config().accel_multiplier;
         texts(&DEFAULT_ACCEL_THRESHOLD, preset.multipliers())
@@ -84,7 +86,9 @@ pub(crate) fn open(cx: &mut App) {
             let mut view = CustomTableView {
                 rows: Vec::new(),
                 current: None,
+                scroll: ScrollHandle::new(),
                 profile,
+                loads,
                 title_lang: Some(lang),
                 button_focus: std::array::from_fn(|_| cx.focus_handle()),
                 _appearance: appearance,
@@ -193,8 +197,13 @@ struct CustomTableView {
     rows: Vec<Row>,
     /// The row of the cell focused last (Insert Row, Delete Row)
     current: Option<usize>,
+    /// Of the rows (a row focused is shown)
+    scroll: ScrollHandle,
     /// The properties edited: OK does not set the table of others switched to meanwhile
     profile: String,
+    /// AppState::loads as it was opened: the properties loaded again since (Reload...), it is
+    /// closed, and OK does not set what was edited from the table before
+    loads: u64,
     /// The language of the title of the window
     title_lang: Option<UiLanguage>,
     /// Of the buttons (Insert Row, Delete Row, OK, Cancel): Enter on one of them is its own
@@ -213,7 +222,13 @@ impl CustomTableView {
             cx.subscribe_in(input, window, |view, input, event: &InputEvent, window, cx| {
                 let row = view.rows.iter().position(|r| &r.threshold == input || &r.multiplier == input);
                 match event {
-                    InputEvent::Focus => view.current = row,
+                    // Shown (Tab, a row focused out of the view)
+                    InputEvent::Focus => {
+                        view.current = row;
+                        if let Some(row) = row {
+                            view.scroll.scroll_to_item(row);
+                        }
+                    }
                     InputEvent::Change => view.keep_last_empty(window, cx),
                     _ => return,
                 }
@@ -297,12 +312,17 @@ impl CustomTableView {
         cx.notify();
     }
 
+    /// The properties are still those edited, not loaded again since
+    fn same_properties(&self, cx: &App) -> bool {
+        same_profile(cx, &self.profile) && cx.global::<AppState>().loads == self.loads
+    }
+
     /// Set, chosen and stored if it can be used (the properties still those edited), and closed
     fn ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((thresholds, multipliers)) = self.checked(cx).table else {
             return;
         };
-        if same_profile(cx, &self.profile) {
+        if self.same_properties(cx) {
             let state = cx.global_mut::<AppState>();
             state.store.set_custom_table(thresholds, multipliers);
             state.store.config_mut().custom_accel_table = true;
@@ -315,6 +335,10 @@ impl CustomTableView {
 
 impl Render for CustomTableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The properties loaded again (the windows are refreshed then)
+        if !self.same_properties(cx) {
+            window.remove_window();
+        }
         let lang = cx.global::<AppState>().lang();
         if self.title_lang != Some(lang) {
             self.title_lang = Some(lang);
@@ -386,6 +410,7 @@ impl Render for CustomTableView {
             .child(
                 div()
                     .id("rows")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
