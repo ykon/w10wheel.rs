@@ -1119,6 +1119,8 @@ fn add_profile(cx: &mut App) {
     let Some(dir) = state.store.dir().map(std::path::Path::to_path_buf) else {
         return;
     };
+    // A copy of these: not of others switched to meanwhile
+    let from = state.store.selected_profile().to_owned();
     cx.spawn(async move |cx| {
         let mut name = String::new();
         let mut error: Option<&'static str> = None;
@@ -1137,6 +1139,9 @@ fn add_profile(cx: &mut App) {
                 Ok(()) => break,
                 Err(e) => error = Some(profile_name_error_key(e)),
             }
+        }
+        if !cx.update(|cx| same_profile(cx, &from)) {
+            return;
         }
         cx.update(|cx| {
             let state = cx.global_mut::<AppState>();

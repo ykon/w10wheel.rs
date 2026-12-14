@@ -69,8 +69,8 @@ pub(crate) fn check_setting(
 
 /// A number of the properties in its range, the range under the box. Laid out here, not by
 /// gpui-component (SettingField::number_input): its text is held to 60% of the width, which wraps
-/// the Japanese explanations. Each change in the range is applied and stored at once; out of the
-/// range, it is clamped when the box loses the focus (an unfinished one, as "", shows the value).
+/// the Japanese explanations. Each number typed is applied and stored at once, clamped to the
+/// range (the text is left as typed until the box loses the focus; "" shows the value then).
 pub(crate) fn number(
     lang: UiLanguage,
     title: &'static str,
@@ -101,36 +101,23 @@ pub(crate) fn number(
                     .max(f64::from(high))
             });
             let subscription = cx.subscribe(&input, move |_: &mut NumberState, input, event: &InputEvent, cx| {
-                let parsed = input.read(cx).value().trim().parse::<i32>().ok();
-                match event {
-                    // Text out of the range or unfinished ("", "1") is left: clamped when the
-                    // box loses the focus
-                    InputEvent::Change => {
-                        if let Some(parsed) = parsed
-                            && (low..=high).contains(&parsed)
-                            && get(config(cx)) != parsed
-                        {
-                            mutate_config(cx, |c| set(c, parsed));
-                        }
+                // Stored as typed, clamped: what is stored is always what the text gives, even if
+                // the window is closed while it is being edited (no focus lost then). "1" of "15"
+                // is stored for a moment (clamped), as the box shows it.
+                if let InputEvent::Change = event
+                    && let Ok(parsed) = input.read(cx).value().trim().parse::<i32>()
+                {
+                    let clamped = parsed.clamp(low, high);
+                    if get(config(cx)) != clamped {
+                        mutate_config(cx, |c| set(c, clamped));
                     }
-                    // Stored here, even if the page is left or the window closed (the box is not
-                    // drawn again); the box shows it when drawn (below)
-                    InputEvent::Blur => {
-                        if let Some(parsed) = parsed {
-                            let clamped = parsed.clamp(low, high);
-                            if get(config(cx)) != clamped {
-                                mutate_config(cx, |c| set(c, clamped));
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             });
             NumberState { input, loads, _subscription: subscription }
         });
         // A load (Reload, switching) is shown, even in the box being edited. Else, out of the
-        // focus: a number out of the range (left by the edit) is clamped and stored, other text
-        // ("") shows the value, and so does a value changed elsewhere (other properties, Reset to
+        // focus: a number out of the range (left by the edit) is shown clamped, other text ("")
+        // shows the value, and so does a value changed elsewhere (other properties, Reset to
         // defaults); while being edited, "1" of "15" is not changed back.
         let input = state.read(cx).input.clone();
         let loaded = state.read(cx).loads != loads;
@@ -143,13 +130,8 @@ pub(crate) fn number(
             None
         } else {
             match parsed {
-                Some(parsed) if !(low..=high).contains(&parsed) => {
-                    let clamped = parsed.clamp(low, high);
-                    if clamped != value {
-                        cx.defer(move |cx| mutate_config(cx, |c| set(c, clamped)));
-                    }
-                    Some(clamped)
-                }
+                // Stored clamped already (as typed)
+                Some(parsed) if !(low..=high).contains(&parsed) => Some(parsed.clamp(low, high)),
                 _ => Some(value),
             }
         };
