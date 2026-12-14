@@ -152,7 +152,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "General" => "全般",
         "Trigger" => "トリガー",
         "Scroll" => "スクロール",
-        "Accel Table" => "加速テーブル",
+        "Accel Table" => "アクセルテーブル",
         "Real Wheel Mode" => "リアルホイールモード",
         "VH Adjuster" => "縦/横スクロール調整",
         "Excluded Programs" => "除外リスト",
@@ -289,7 +289,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Quick first response" => "初回の反応を速くする",
         "Quick turn response" => "折り返しの反応を速くする",
         "Scrolls as a real wheel does, a notch at a time (the accel table is not used)" => {
-            "実際のホイールのように一回分ずつスクロールします (加速テーブルは使われません)"
+            "実際のホイールのように一回分ずつスクロールします (アクセルテーブルは使われません)"
         }
         "The wheel value of a notch (a usual mouse sends 120)" => {
             "一回分のホイール値です (通常のマウスは 120)"
