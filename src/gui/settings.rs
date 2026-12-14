@@ -1086,7 +1086,7 @@ fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static st
         return (Note::Info, "Available when W10Wheel is running as administrator");
     }
     match status {
-        Some(Ok(Status::OtherW10Wheel(_))) => (Note::Warning, "Registered for another W10Wheel.exe"),
+        Some(Ok(Status::OtherW10Wheel(_))) => (Note::Warning, "Registered for another W10Wheel.exe (turned on, it is replaced)"),
         Some(Ok(Status::Disabled)) => (Note::Warning, "Disabled in Task Scheduler (turned on, it is enabled)"),
         Some(Ok(Status::Changed)) => (Note::Warning, "Changed in Task Scheduler (turned on, it is repaired)"),
         Some(Err(_)) => (Note::Warning, "The task could not be read"),
