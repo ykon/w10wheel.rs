@@ -68,6 +68,8 @@ thread_local! {
     /// The file dialog of Browse... is open: one at a time, even if the settings window is closed
     /// and opened again meanwhile
     static BROWSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Counts the file dialogs of Browse...: the one to close is not one opened after it
+    static BROWSE_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The thread of the file dialog of Browse... while it is open (0: none)
@@ -81,9 +83,10 @@ pub(crate) fn close_choosers(cx: &mut App) {
     if !BROWSING.get() {
         return;
     }
+    let generation = BROWSE_GENERATION.get();
     cx.spawn(async move |cx| {
         for _ in 0..50 {
-            if !BROWSING.get() {
+            if !BROWSING.get() || BROWSE_GENERATION.get() != generation {
                 break;
             }
             let thread = BROWSE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
@@ -290,6 +293,7 @@ fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
     if BROWSING.replace(true) {
         return;
     }
+    BROWSE_GENERATION.set(BROWSE_GENERATION.get() + 1);
     cx.refresh_windows();
     // A thread of its own (not of the pool of GPUI): the dialog runs its message loop there, in a
     // COM apartment of its own, as long as it is open
