@@ -1282,7 +1282,7 @@ fn reset_defaults(cx: &mut App) {
     let state = cx.global::<AppState>();
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
-    // As the .NET version: that the language is kept, and which properties
+    // That the language and the custom table are kept (as the Java version), and which properties
     let shown = if selected == DEFAULT_PROFILE {
         tr(lang, "Default").to_owned()
     } else {
@@ -1291,7 +1291,7 @@ fn reset_defaults(cx: &mut App) {
     let message = Message::new(
         Level::Warning,
         tr(lang, "Reset all the settings to their defaults?"),
-        format!("{}\n{}: {shown}", tr(lang, "The language is kept."), tr(lang, "Properties")),
+        format!("{}\n{}: {shown}", tr(lang, "The language and the custom table are kept."), tr(lang, "Properties")),
     )
     .buttons([tr(lang, "Reset to defaults"), tr(lang, "Cancel")]);
     cx.spawn(async move |cx| {

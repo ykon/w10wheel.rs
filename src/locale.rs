@@ -182,7 +182,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Programs" => "プログラム",
         // Reset to defaults (its confirmation, as the .NET version)
         "Reset all the settings to their defaults?" => "すべての設定を既定値に戻しますか？",
-        "The language is kept." => "言語は変わりません。",
+        "The language and the custom table are kept." => "言語とカスタムテーブルの内容は変わりません。",
         "Japanese" => "日本語",
         "Priority" => "プロセス優先度",
         "High" => "高",
