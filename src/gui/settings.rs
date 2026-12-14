@@ -5,7 +5,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
+use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingItem, SettingPage, Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,7 +25,7 @@ use super::dialog::{self, Level, Message};
 use super::fields::{Note, check, check_setting, choice, config, explanation, note, note_element, number, radios};
 use super::lists;
 use crate::app::{
-    AppState, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
+    AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
     show_error, unsaved_loss,
 };
 
@@ -40,8 +40,8 @@ const PAGE_TITLES: [&str; 8] = [
     "H-Scroll Compatibility",
 ];
 
-const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input first again, before other software that installs its hook again then (e.g. X-Mouse Button Control)\nUnchecked: the software started after W10Wheel stays first (e.g. PowerToys Grab and Move)";
-const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is (e.g. Alt + right drag of another tool)";
+const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nUnchecked: software started later stays first (e.g. Grab and Move of PowerToys)";
+const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)";
 const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nUnchecked: no mouse trigger (the keyboard trigger only)";
 const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
 
@@ -118,19 +118,44 @@ pub(crate) struct SettingsView {
     /// The mouse trigger turned on again by its check box: the last one chosen
     last_mouse_trigger: Trigger,
     pub(crate) lists: lists::ListsState,
+    /// The page shown (and the search), kept here to show a page (About from the tray)
+    state: Entity<SettingsState>,
     _appearance: Subscription,
 }
 
+/// The page of About (the last)
+pub(crate) const ABOUT_PAGE: usize = 8;
+
 /// Opens the settings window, or brings it to the front
 pub(crate) fn open(cx: &mut App) {
+    open_page(cx, None);
+}
+
+/// Opens the settings window at a page (None: as it is, or the first), or brings it to the front
+pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
+    let select = move |state: &mut SettingsState, cx: &mut Context<SettingsState>| {
+        if let Some(page_ix) = page {
+            state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx);
+        }
+    };
     if let Some(handle) = cx.global::<AppState>().settings
-        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        && handle
+            .update(cx, |root, window, cx| {
+                window.activate_window();
+                if let Ok(root) = root.downcast::<gpui_kit::base::Root>()
+                    && let Ok(view) = root.read(cx).view().clone().downcast::<SettingsView>()
+                {
+                    let state = view.read(cx).state.clone();
+                    state.update(cx, select);
+                }
+            })
+            .is_ok()
     {
         return;
     }
     let lang = cx.global::<AppState>().lang();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(680.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(720.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some(window_title(lang).into()),
             ..Default::default()
@@ -144,7 +169,10 @@ pub(crate) fn open(cx: &mut App) {
                 Theme::sync_system_appearance(Some(window), cx);
             });
             let trigger = config(cx).first_trigger;
+            let state = cx.new(|cx| SettingsState::new(window, cx));
+            state.update(cx, select);
             SettingsView {
+                state,
                 autostart: Some(autostart_status()),
                 autostart_busy: false,
                 last_mouse_trigger: if trigger.is_none() { Trigger::Lr } else { trigger },
@@ -184,13 +212,14 @@ impl Render for SettingsView {
             vh_adjuster_page(lang, cx),
             lists::page(lang, w10wheel::ListKind::Exclusions, &mut self.lists, view.clone(), cx),
             lists::page(lang, w10wheel::ListKind::HScroll, &mut self.lists, view, cx),
+            about_page(lang),
         ];
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(profile_bar(lang, cx))
-            .child(div().flex_1().min_h_0().child(Settings::new("settings").pages(pages)))
+            .child(div().flex_1().min_h_0().child(Settings::new("settings").state(&self.state).pages(pages)))
             .child(bottom_bar(lang, window, cx))
     }
 }
@@ -412,7 +441,7 @@ impl SettingsView {
                     .child(explanation(
                         tr(
                             lang,
-                            "A task of Task Scheduler: W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control",
+                            "W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control\nRegistered as a task of Task Scheduler",
                         ),
                         true,
                         cx,
@@ -639,7 +668,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     "horizontal",
                     lang,
                     "Horizontal Scroll",
-                    "Scrolls horizontally too\nDisable it if you do not use it",
+                    "Scrolls horizontally too (disable it if you do not use it)",
                     cx,
                     |c| c.horizontal_scroll,
                     |c, v| c.horizontal_scroll = v,
@@ -729,7 +758,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 "custom-accel",
                 lang,
                 "Custom Table",
-                "Uses customAccelThreshold and customAccelMultiplier of the properties file (only when they are valid)",
+                "Uses customAccelThreshold and customAccelMultiplier of the properties file\n(only when they are valid)",
                 cx,
                 |c| c.custom_accel_table,
                 |c, v| c.custom_accel_table = v,
@@ -757,7 +786,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     "real-wheel",
                     lang,
                     "Enabled",
-                    "Scrolls as a real wheel does, a notch at a time\nThe accel table is not used",
+                    "Scrolls as a real wheel does, a notch at a time (the accel table is not used)",
                     cx,
                     |c| c.real_wheel_mode,
                     |c, v| c.real_wheel_mode = v,
@@ -926,6 +955,29 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
             ))
             .item(note(Note::Info, tr(lang, "Used when Horizontal Scroll is enabled"))),
     )
+}
+
+/// About: the version, as administrator or not, and the architecture (a page here, not a dialog)
+fn about_page(lang: UiLanguage) -> SettingPage {
+    let admin = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
+    let rows: [(&'static str, String); 3] = [
+        ("Version", PROGRAM_VERSION.to_owned()),
+        ("Running as administrator", admin.to_owned()),
+        ("Architecture", "x64".to_owned()),
+    ];
+    let item = SettingItem::render(move |_, _, cx| {
+        v_flex()
+            .gap_2()
+            .child(div().text_lg().child("W10Wheel"))
+            .children(rows.iter().map(|(key, value)| {
+                h_flex()
+                    .gap_4()
+                    .text_sm()
+                    .child(div().w(px(160.)).text_color(cx.theme().muted_foreground).child(tr(lang, key)))
+                    .child(value.clone())
+            }))
+    });
+    SettingPage::new(tr(lang, "About")).group(SettingGroup::new().item(item))
 }
 
 fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static str) {

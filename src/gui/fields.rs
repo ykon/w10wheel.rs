@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::setting::{NumberFieldOptions, SettingField, SettingItem};
+use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
+use gpui_kit::component::setting::{SettingField, SettingItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -65,7 +66,9 @@ pub(crate) fn check_setting(
     })
 }
 
-/// A number of the properties in its range (shown after the explanation, as .NET: "(50 - 500 ms)")
+/// A number of the properties in its range, the range under the box. Laid out here, not by
+/// gpui-component (SettingField::number_input): its text is held to 60% of the width, which wraps
+/// the Japanese explanations. Each change in the range is applied and stored at once.
 pub(crate) fn number(
     lang: UiLanguage,
     title: &'static str,
@@ -76,29 +79,68 @@ pub(crate) fn number(
     enabled: bool,
 ) -> SettingItem {
     let (low, high, unit) = range;
-    let range_text = match unit {
-        Some(unit) => format!("({low} - {high} {unit})"),
-        None => format!("({low} - {high})"),
-    };
-    SettingItem::new(
-        tr(lang, title),
-        SettingField::number_input(
-            NumberFieldOptions {
-                min: f64::from(low),
-                max: f64::from(high),
-                step: 1.0,
-            },
-            move |cx| f64::from(get(config(cx))),
-            move |value, cx| {
-                let value = (value.round() as i32).clamp(low, high);
-                if get(config(cx)) != value {
-                    mutate_config(cx, |c| set(c, value));
+    let range_text: SharedString = match unit {
+        Some(unit) => format!("{low} - {high} {unit}"),
+        None => format!("{low} - {high}"),
+    }
+    .into();
+    let (title, tip) = (tr(lang, title), tr(lang, tip));
+    SettingItem::render(move |_, window, cx| {
+        let value = get(config(cx));
+        let state = window.use_keyed_state(SharedString::from(format!("number-{title}")), cx, |window, cx| {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(value.to_string())
+                    .step(1.0)
+                    .min(f64::from(low))
+                    .max(f64::from(high))
+            });
+            let subscription = cx.subscribe(&input, move |_: &mut NumberState, input, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    // Text out of the range or unfinished ("", "1") is left: clamped when the
+                    // box loses the focus
+                    let text = input.read(cx).value();
+                    if let Ok(parsed) = text.parse::<i32>()
+                        && (low..=high).contains(&parsed)
+                        && get(config(cx)) != parsed
+                    {
+                        mutate_config(cx, |c| set(c, parsed));
+                    }
                 }
-            },
-        ),
-    )
-    .description(format!("{}\n{range_text}", tr(lang, tip)))
-    .disabled(!enabled)
+            });
+            NumberState { input, _subscription: subscription }
+        });
+        // Changed elsewhere (Reload, other properties, Reset to defaults): shown
+        let input = state.read(cx).input.clone();
+        let shown = input.read(cx).value().parse::<i32>().ok();
+        if shown != Some(value) && !input.read(cx).focus_handle(cx).is_focused(window) {
+            input.update(cx, |input, cx| input.set_value(SharedString::from(value.to_string()), window, cx));
+        }
+        h_flex()
+            .gap_4()
+            .items_center()
+            .when(!enabled, |this| this.opacity(0.5))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(title))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip)),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(NumberInput::new(&input).accessibility_label(title).disabled(!enabled).w_32())
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(range_text.clone())),
+            )
+    })
+    .keywords([title, tip])
+}
+
+struct NumberState {
+    input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 /// A list to choose from: (its value, its text) and the value chosen
@@ -111,12 +153,13 @@ pub(crate) fn choice(
     set: impl Fn(SharedString, &mut App) + 'static,
     enabled: bool,
 ) -> SettingItem {
-    SettingItem::new(
+    let item = SettingItem::new(
         tr(lang, title),
         SettingField::scrollable_dropdown(options, get, set),
     )
-    .description(tr(lang, tip))
-    .disabled(!enabled)
+    .disabled(!enabled);
+    // None without a text: an empty one would leave a line under the title
+    if tip.is_empty() { item } else { item.description(tr(lang, tip)) }
 }
 
 /// One of a few (radio buttons), its explanation under them

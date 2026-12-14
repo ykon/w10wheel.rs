@@ -15,7 +15,6 @@ const CONTEXT: &str = "W10WheelDialog";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Level {
-    Info,
     Warning,
     Error,
     Question,
@@ -92,14 +91,15 @@ pub(crate) fn show(cx: &mut App, message: Message) {
 
 fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
     // A height for the text (no measure before the window is shown): the lines of the detail,
-    // and those the heading and the detail wrap to, roughly
+    // and those the heading and the detail wrap to, roughly; then made as tall as the content
+    // (fit_height)
     let lines = |s: &str| {
         s.lines()
             .map(|l| 1 + l.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() / 58)
             .sum::<usize>()
     };
     let text_lines = lines(&message.heading) + if message.detail.is_empty() { 0 } else { lines(&message.detail) };
-    let height = 120.
+    let height = 96.
         + 22. * text_lines as f32
         + if message.check.is_some() { 32. } else { 0. }
         + if message.input.is_some() { 44. } else { 0. };
@@ -141,6 +141,31 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
     .detach();
 }
 
+/// The content of a window that is as tall as its content: once laid out, the window is made as
+/// tall as it (GPUI does not size a window by its content). The content must not depend on the
+/// height of the window (no flex_1, no size_full).
+pub(crate) fn fit_height(content: impl IntoElement, cx: &App) -> Div {
+    div()
+        .size_full()
+        .bg(cx.theme().background)
+        .child(content)
+        .on_children_prepainted(|bounds, window, cx| {
+            let Some(content) = bounds.first() else {
+                return;
+            };
+            let viewport = window.viewport_size();
+            let height = content.size.height.ceil();
+            if (height - viewport.height).abs() > px(1.) {
+                // Not while drawing: resizing sends WM_SIZE at once
+                let handle = window.window_handle();
+                let size = size(viewport.width, height);
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| window.resize(size));
+                });
+            }
+        })
+}
+
 struct DialogView {
     message: Message,
     checked: bool,
@@ -169,7 +194,6 @@ impl DialogView {
 impl Render for DialogView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, color) = match self.message.level {
-            Level::Info => (IconName::Info, cx.theme().info),
             Level::Warning => (IconName::TriangleAlert, cx.theme().warning),
             Level::Error => (IconName::CircleX, cx.theme().danger),
             Level::Question => (IconName::Info, cx.theme().primary),
@@ -181,12 +205,12 @@ impl Render for DialogView {
                 .on_click(cx.listener(move |this, _, window, cx| this.answer(i, window, cx)));
             if i == 0 { button.primary() } else { button }
         });
-        v_flex()
+        let content = v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.answer(0, window, cx)))
             .on_action(cx.listener(|_, _: &Cancel, window, _| window.remove_window()))
-            .size_full()
+            .w_full()
             .p_4()
             .gap_3()
             .bg(cx.theme().background)
@@ -224,7 +248,7 @@ impl Render for DialogView {
                         })),
                 )
             })
-            .child(div().flex_1())
-            .child(h_flex().justify_end().gap_2().children(buttons))
+            .child(h_flex().justify_end().gap_2().pt_2().children(buttons));
+        fit_height(content, cx)
     }
 }

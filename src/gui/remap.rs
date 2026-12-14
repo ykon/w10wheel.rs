@@ -13,7 +13,7 @@ use w10wheel::locale::{remap_button_label, remap_error_text, remap_paused_text, 
 use w10wheel::remap::{RemapApplyError, RemapConfig, RemapLoadError, RemapState, RemapTarget};
 use w10wheel::{MouseButton, is_process_elevated};
 
-use super::dialog::{self, Level, Message};
+use super::dialog::{self, Level, Message, fit_height};
 use super::fields::{Note, note_element};
 use crate::app::{AppState, restart_admin, show_error};
 
@@ -62,7 +62,7 @@ pub(crate) fn open(cx: &mut App) {
     }
     let lang = cx.global::<AppState>().lang();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(480.), px(430.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(420.), px(400.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some(window_title(lang).into()),
             ..Default::default()
@@ -241,13 +241,13 @@ impl Render for RemapView {
             let view = cx.entity();
             h_flex()
                 .gap_4()
-                .child(div().w(px(140.)).child(remap_button_label(lang, button)))
+                .child(div().w(px(120.)).child(remap_button_label(lang, button)))
                 .child(
                     Button::new(("target", i))
                         .label(label)
                         .outline()
                         .dropdown_caret(true)
-                        .w(px(200.))
+                        .w(px(220.))
                         .disabled(!editable)
                         .dropdown_menu(move |mut menu, _, _| {
                             for target in choices_of(button) {
@@ -267,8 +267,8 @@ impl Render for RemapView {
                 )
         });
 
-        v_flex()
-            .size_full()
+        let content = v_flex()
+            .w_full()
             .p_4()
             .gap_3()
             .bg(cx.theme().background)
@@ -311,10 +311,10 @@ impl Render for RemapView {
                     .children(rows),
             )
             .child(note_element(if warn { Note::Warning } else { Note::Plain }, status.into(), cx))
-            .child(div().flex_1())
             .child(
                 h_flex()
                     .gap_2()
+                    .pt_2()
                     .child(
                         Button::new("clear")
                             .label(tr(lang, "Clear"))
@@ -344,6 +344,7 @@ impl Render for RemapView {
                                 }
                             })),
                     ),
-            )
+            );
+        fit_height(content, cx)
     }
 }

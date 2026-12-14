@@ -38,14 +38,14 @@ fn spec(kind: ListKind) -> Spec {
             heading: "Scrolling Disabled",
             windows_title: "Select windows to exclude",
             programs_title: "Select programs to exclude",
-            tip: "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)",
+            tip: "The programs whose windows have scrolling disabled\nJudged by the window under the cursor when a trigger is pressed",
         },
         ListKind::HScroll => Spec {
             title: "H-Scroll Compatibility",
             heading: "Horizontal Scroll by Scroll Bar",
             windows_title: "Select windows for H-Scroll Compatibility",
             programs_title: "Select programs for H-Scroll Compatibility",
-            tip: "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)\nJudged by the window under the cursor when scrolling starts\nUsed when Horizontal Scroll is enabled\nAdd from Window: a program or app of an open window (UWP apps too)\nBrowse: a program (.exe)\nA warning icon: not found (e.g. uninstalled, or updated to another folder)",
+            tip: "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)",
         },
     }
 }
@@ -87,6 +87,8 @@ pub(crate) fn page(
         .map(|e| (e.clone(), state.described.get(e).cloned(), selected.contains(e)))
         .collect();
     let any_selected = !selected.is_empty();
+    let any_missing = rows.iter().any(|(_, d, _)| d.as_ref().is_some_and(|d| !d.found));
+    let missing_note = tr(lang, "A warning icon: not found (e.g. uninstalled, or updated to another folder)");
     let tip = tr(lang, spec.tip);
     let windows_title = tr(lang, spec.windows_title);
     let programs_title = tr(lang, spec.programs_title);
@@ -163,6 +165,7 @@ pub(crate) fn page(
                             .on_click(move |_, _, cx| remove(remove_view.clone(), kind, cx)),
                     ),
             )
+            .when(any_missing, |this| this.child(explanation(missing_note, true, cx)))
     })
     .keywords([tip]);
     SettingPage::new(tr(lang, spec.title))

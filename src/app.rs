@@ -316,7 +316,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
             let paused = !cx.global::<AppState>().paused;
             set_paused(cx, paused);
         })
-        .on_action(|_: &About, cx| show_about(cx))
+        .on_action(|_: &About, cx| settings::open_page(cx, Some(settings::ABOUT_PAGE)))
         .on_action(|_: &Exit, cx| exit(cx));
 
     // Also at the end of the session: GPUI runs these at WM_ENDSESSION, then ends the process (its
@@ -599,19 +599,6 @@ pub(crate) fn show_error(cx: &mut App, heading: &str, detail: &str) {
     dialog::show(cx, Message::new(Level::Error, heading, detail).buttons([tr(lang, "OK")]));
 }
 
-fn show_about(cx: &mut App) {
-    let lang = cx.global::<AppState>().lang();
-    let admin = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
-    let detail = format!(
-        "{}: {}\n{}: {}\n{}: x64",
-        tr(lang, "Version"),
-        PROGRAM_VERSION,
-        tr(lang, "Running as administrator"),
-        admin,
-        tr(lang, "Architecture"),
-    );
-    dialog::show(cx, Message::new(Level::Info, "W10Wheel", detail).buttons([tr(lang, "OK")]));
-}
 
 /// Restarts W10Wheel as administrator from a window, which the new instance opens again
 /// (`open`): the properties are stored first, and their loss asked about if they cannot be. UAC
