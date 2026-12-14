@@ -62,6 +62,8 @@ pub(crate) struct ListsState {
     described: HashMap<String, Described>,
     pending: HashSet<String>,
     selected: [HashSet<String>; 2],
+    /// The file dialog of Browse... is open (one at a time)
+    browsing: bool,
 }
 
 pub(crate) fn page(
@@ -92,7 +94,9 @@ pub(crate) fn page(
     let tip = tr(lang, spec.tip);
     // Translated by the picker
     let windows_title = spec.windows_title;
-    let programs_title = tr(lang, spec.programs_title);
+    // Translated by browse
+    let programs_title = spec.programs_title;
+    let browsing = state.browsing;
     let item = SettingItem::render(move |_, _, cx| {
         let rows = rows.iter().enumerate().map(|(i, (entry, described, is_selected))| {
             let view = view.clone();
@@ -157,6 +161,7 @@ pub(crate) fn page(
                     .child(
                         Button::new(("browse", kind.index()))
                             .label(tr(lang, "Browse..."))
+                            .disabled(browsing)
                             .on_click(move |_, _, cx| browse(browse_view.clone(), kind, programs_title, cx)),
                     )
                     .child(
@@ -248,14 +253,25 @@ fn add_from_window(view: Entity<SettingsView>, kind: ListKind, title: &'static s
 fn browse(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &mut App) {
     let lang = cx.global::<AppState>().lang();
     let profile = cx.global::<AppState>().store.selected_profile().to_owned();
-    let owner = win::foreground_window();
     // The programs only, as the .NET version: "Programs (*.exe)" is the only filter
     let filter_label = format!("{} (*.exe)", tr(lang, "Programs"));
+    let set_browsing = |view: &Entity<SettingsView>, browsing: bool, cx: &mut App| {
+        view.update(cx, |view, cx| {
+            view.lists.browsing = browsing;
+            cx.notify();
+        });
+    };
+    set_browsing(&view, true, cx);
+    // A thread of its own (not of the pool of GPUI): the dialog runs its message loop there, in a
+    // COM apartment of its own, as long as it is open
+    let (sender, receiver) = async_channel::bounded(1);
+    let title = tr(lang, title);
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(win::pick_programs(title, &filter_label));
+    });
     cx.spawn(async move |cx| {
-        let picked = cx
-            .background_executor()
-            .spawn(async move { win::pick_programs(owner, title, &filter_label) })
-            .await;
+        let picked = receiver.recv().await.ok().flatten();
+        cx.update(|cx| set_browsing(&view, false, cx));
         let Some((valid, rejected)) = picked else {
             return;
         };

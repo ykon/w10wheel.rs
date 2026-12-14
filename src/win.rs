@@ -145,9 +145,10 @@ unsafe fn bitmap_bgra(bitmap: Handle) -> Option<(Vec<u8>, u32, u32)> {
 /// The programs chosen in the file dialog of Windows: only the programs (*.exe) are listed, as in
 /// the .NET version. A file that is not one (e.g. its name typed in the box) is returned apart
 /// (the second list), to be told and not added. None if canceled. Run on a thread of its own (the
-/// dialog runs its own message loop), over the window that asked (the foreground one).
-pub(crate) fn pick_programs(owner: usize, title: &str, exe_filter_label: &str) -> Option<(Vec<String>, Vec<String>)> {
-    use windows::Win32::Foundation::HWND;
+/// dialog runs its own message loop), without an owner: a window of the UI thread would be tied
+/// to this thread (and disabled) until the dialog is closed, even when W10Wheel ends. Not modal,
+/// as the other dialogs.
+pub(crate) fn pick_programs(title: &str, exe_filter_label: &str) -> Option<(Vec<String>, Vec<String>)> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
@@ -173,7 +174,7 @@ pub(crate) fn pick_programs(owner: usize, title: &str, exe_filter_label: &str) -
             | FOS_NODEREFERENCELINKS
             | FOS_FORCEFILESYSTEM;
         dialog.SetOptions(options).ok()?;
-        dialog.Show(Some(HWND(owner as Handle))).ok()?;
+        dialog.Show(None).ok()?;
         let items = dialog.GetResults().ok()?;
         (0..items.GetCount().ok()?)
             .filter_map(|i| {
@@ -224,11 +225,6 @@ pub(crate) fn filter_exe_selection(paths: &[std::path::PathBuf]) -> (Vec<String>
         }
     }
     (valid, rejected)
-}
-
-/// The window in front (the one whose button was pressed), as the owner of a dialog of Windows
-pub(crate) fn foreground_window() -> usize {
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize }
 }
 
 #[cfg(test)]

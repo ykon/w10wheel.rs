@@ -173,7 +173,10 @@ impl RemapView {
         if self.asking {
             return false;
         }
+        // The window is not changed while the question is open (it is not modal): the answer is
+        // for what was asked about
         self.asking = true;
+        cx.notify();
         let lang = cx.global::<AppState>().lang();
         let trigger = cx.global::<AppState>().store.config().first_trigger;
         let valid = self.draft().validate(trigger).is_ok();
@@ -196,6 +199,7 @@ impl RemapView {
             let answer = dialog::ask(cx, message).await.button;
             let _ = this.update(cx, |view, cx| {
                 view.asking = false;
+                cx.notify();
                 let close = match (valid, answer) {
                     (true, Some(0)) => view.try_apply(cx),
                     (true, Some(1)) | (false, Some(0)) => {
@@ -230,7 +234,9 @@ impl Render for RemapView {
         let applied = Self::applied(cx);
         let draft = self.draft();
         let dirty = draft != applied;
-        let editable = admin && draft.enabled;
+        // Nothing is changed while the question of the close box is open
+        let asking = self.asking;
+        let editable = admin && draft.enabled && !asking;
         let invalid = draft.validate(trigger).err();
 
         let (warn, status) = if !dirty && let RemapState::Paused(button) = applied.state(trigger) {
@@ -312,7 +318,7 @@ impl Render for RemapView {
                 Switch::new("enabled")
                     .label(tr(lang, "Enable button remapping"))
                     .checked(self.enabled)
-                    .disabled(!admin)
+                    .disabled(!admin || asking)
                     .on_click(cx.listener(|view, checked: &bool, _, cx| {
                         view.enabled = *checked;
                         cx.notify();
@@ -346,7 +352,7 @@ impl Render for RemapView {
                         Button::new("apply")
                             .primary()
                             .label(tr(lang, "Apply"))
-                            .disabled(!(admin && dirty && invalid.is_none()))
+                            .disabled(!(admin && dirty && invalid.is_none()) || asking)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.try_apply(cx);
                                 cx.notify();
@@ -355,6 +361,7 @@ impl Render for RemapView {
                     .child(
                         Button::new("close")
                             .label(tr(lang, "Close"))
+                            .disabled(asking)
                             .on_click(cx.listener(|view, _, window, cx| {
                                 if view.close(window, cx) {
                                     window.remove_window();
