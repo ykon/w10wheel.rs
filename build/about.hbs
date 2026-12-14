@@ -1,0 +1,16 @@
+{{#each overview}}{{/each}}W10Wheel.exe includes the following libraries. Each license is followed by the libraries under it.
+
+Rust (the standard library)
+https://www.rust-lang.org/
+MIT / Apache-2.0
+{{#each licenses}}
+
+================================================================================
+{{{name}}} ({{id}})
+
+{{#each used_by}}{{crate.name}} {{crate.version}}{{#if crate.repository}} {{crate.repository}}{{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+{{/each}}

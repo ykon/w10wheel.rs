@@ -96,7 +96,7 @@ cargo test --locked
 pwsh build/package.ps1 -Offline
 ```
 
-`artifacts\W10Wheel.rs-<バージョン>.zip`（`W10Wheel.exe` と `Readme.ja.txt` / `License.txt` / `Library.txt` / `AccelTable.txt`）と、同じファイルをインストールする `artifacts\W10Wheel.rs-<バージョン>-setup.exe`（`build/W10Wheel.iss`）が生成されます。インストーラーには [Inno Setup 6](https://jrsoftware.org/isinfo.php) が必要で（例: `winget install JRSoftware.InnoSetup`）、無い場合は zip だけを作ります。バージョンは `Cargo.toml` から読み、`dist/Readme.ja.txt` のバージョンと履歴の行が一致しない場合はエラーになります。`-Offline` は取得済みのクレートでビルドします（GitHub Actions では付けません）。PowerShell 7（`pwsh`）が必要です。
+`artifacts\W10Wheel.rs-<バージョン>.zip`（`W10Wheel.exe` と `Readme.ja.txt` / `License.txt` / `Library.txt` / `AccelTable.txt`）と、同じファイルをインストールする `artifacts\W10Wheel.rs-<バージョン>-setup.exe`（`build/W10Wheel.iss`）が生成されます。`Library.txt` は [cargo-about](https://github.com/EmbarkStudios/cargo-about) が `about.toml` と `build/about.hbs` から生成します（`cargo install cargo-about --locked --features cli`）。インストーラーには [Inno Setup 6](https://jrsoftware.org/isinfo.php) が必要で（例: `winget install JRSoftware.InnoSetup`）、無い場合は zip だけを作ります。バージョンは `Cargo.toml` から読み、`dist/Readme.ja.txt` のバージョンと履歴の行が一致しない場合はエラーになります。`-Offline` は取得済みのクレートでビルドします（GitHub Actions では付けません）。PowerShell 7（`pwsh`）が必要です。
 
 ## リリース
 
@@ -146,4 +146,4 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
 
 ## ライセンス
 
-The MIT License（`License.txt`）。使用しているライブラリは `Library.txt` を参照してください。
+The MIT License（`License.txt`）。使用しているライブラリとそのライセンスは、配布物の `Library.txt` を参照してください。
