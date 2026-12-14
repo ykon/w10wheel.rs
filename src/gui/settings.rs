@@ -22,7 +22,8 @@ use w10wheel::remap::RemapState;
 use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
 
 use super::dialog::{self, Level, Message};
-use super::fields::{Note, check, check_setting, choice, config, explanation, note, note_element, number, radios};
+use gpui_kit::component::group_box::GroupBoxVariant;
+use super::fields::{Cards, Note, check, check_setting, choice, config, explanation, note, note_element, number, radios};
 use super::lists;
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
@@ -219,7 +220,10 @@ impl Render for SettingsView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(profile_bar(lang, cx))
-            .child(div().flex_1().min_h_0().child(Settings::new("settings").state(&self.state).pages(pages)))
+            .child(div().flex_1().min_h_0().child(Settings::new("settings")
+                        .state(&self.state)
+                        .with_group_variant(GroupBoxVariant::Fill)
+                        .pages(pages)))
             .child(bottom_bar(lang, window, cx))
     }
 }
@@ -378,9 +382,9 @@ impl SettingsView {
         );
 
         let restarting = cx.global::<AppState>().restarting_admin;
-        let mut admin = SettingGroup::new();
+        let mut cards = Cards::new(tr(lang, PAGE_TITLES[0])).card(language).card(priority);
         if !is_process_elevated() {
-            admin = admin.item(SettingItem::render(move |_, _, cx| {
+            cards = cards.card(SettingItem::render(move |_, _, cx| {
                 v_flex()
                     .gap_2()
                     .child(note_element(
@@ -399,8 +403,8 @@ impl SettingsView {
                     )
             }));
         }
-        admin = admin
-            .item(check_setting(
+        cards = cards
+            .card(check_setting(
                 "admin-check",
                 lang,
                 "Ask to restart as administrator at startup",
@@ -410,7 +414,7 @@ impl SettingsView {
                 |c, v| c.admin_check = v,
                 true,
             ))
-            .item(check_setting(
+            .card(check_setting(
                 "reinstall-hooks",
                 lang,
                 "Install the hooks again after a resume or an unlock",
@@ -432,8 +436,7 @@ impl SettingsView {
         let (note_kind, note_text) = autostart_note(&self.autostart);
         let register_view = view.clone();
         let unregister_view = view;
-        let autostart = SettingGroup::new().title(tr(lang, "Auto start")).item(
-            SettingItem::render(move |_, _, cx| {
+        let autostart = SettingItem::render(move |_, _, cx| {
                 let register_view = register_view.clone();
                 let unregister_view = unregister_view.clone();
                 v_flex()
@@ -467,14 +470,10 @@ impl SettingsView {
                     .when(!note_text.trim().is_empty(), |this| {
                         this.child(note_element(note_kind, tr(lang, note_text).into(), cx))
                     })
-            }),
-        );
+            });
 
         let _ = cfg;
-        SettingPage::new(tr(lang, PAGE_TITLES[0]))
-            .group(SettingGroup::new().item(language).item(priority))
-            .group(admin)
-            .group(autostart)
+        cards.titled(tr(lang, "Auto start"), autostart).build()
     }
 
     fn trigger_page(&self, lang: UiLanguage, cx: &App) -> SettingPage {
@@ -482,8 +481,8 @@ impl SettingsView {
         let trigger = cfg.first_trigger;
         let mouse_on = !trigger.is_none();
         let last = self.last_mouse_trigger;
-        let mouse = SettingGroup::new()
-            .item(check("mouse", lang, "Mouse", MOUSE_TIP, mouse_on, true, move |on, cx| {
+        let mouse = Cards::default()
+            .card(check("mouse", lang, "Mouse", MOUSE_TIP, mouse_on, true, move |on, cx| {
                 let next = if on { last } else { Trigger::None };
                 mutate_config(cx, |c| c.first_trigger = next);
             }))
@@ -506,7 +505,7 @@ impl SettingsView {
                 },
                 mouse_on,
             ))
-            .item(check_setting(
+            .card(check_setting(
                 "send-middle",
                 lang,
                 "Send MiddleClick",
@@ -516,7 +515,7 @@ impl SettingsView {
                 |c, v| c.send_middle_click = v,
                 trigger.is_single(),
             ))
-            .item(check_setting(
+            .card(check_setting(
                 "dragged-lock",
                 lang,
                 "Dragged Lock",
@@ -526,11 +525,11 @@ impl SettingsView {
                 |c, v| c.dragged_lock = v,
                 trigger.is_drag(),
             ))
-            .item(ignore_drag_item(lang, cx));
+            .card(ignore_drag_item(lang, cx));
 
         let kb_active = cfg.keyboard_hook && cfg.target_vk_code != TriggerKey::None;
-        let keyboard = SettingGroup::new()
-            .item(check("keyboard", lang, "Keyboard", KEYBOARD_TIP, kb_active, true, |on, cx| {
+        let keyboard = Cards::default()
+            .card(check("keyboard", lang, "Keyboard", KEYBOARD_TIP, kb_active, true, |on, cx| {
                 mutate_config(cx, |c| {
                     c.keyboard_hook = on;
                     if on && c.target_vk_code == TriggerKey::None {
@@ -556,8 +555,8 @@ impl SettingsView {
             ));
 
         let double = trigger.is_double();
-        let times = SettingGroup::new()
-            .item(number(
+        let times = Cards::default()
+            .card(number(
                 lang,
                 "Simultaneous press time",
                 "How long the LR, Left and Right triggers wait for the other button",
@@ -566,7 +565,7 @@ impl SettingsView {
                 |c, v| c.poll_timeout = v,
                 double,
             ))
-            .item(number(
+            .card(number(
                 lang,
                 "Scroll mode lock time",
                 "A trigger released within this time locks scroll mode",
@@ -575,7 +574,7 @@ impl SettingsView {
                 |c, v| c.scroll_locktime = v,
                 trigger.is_single() || double || kb_active,
             ))
-            .item(number(
+            .card(number(
                 lang,
                 "Drag threshold",
                 "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
@@ -598,11 +597,11 @@ impl SettingsView {
             remap_paused.map(|button| remap_paused_text(lang, button))
         };
 
-        let mut page = SettingPage::new(tr(lang, PAGE_TITLES[1]));
+        let mut page = Cards::new(tr(lang, PAGE_TITLES[1]));
         if let Some(status) = status {
-            page = page.group(SettingGroup::new().item(note(Note::Warning, status)));
+            page = page.note(note(Note::Warning, status));
         }
-        page.group(mouse).group(keyboard).group(times)
+        page.group(mouse).group(keyboard).group(times).build()
     }
 }
 
@@ -651,10 +650,10 @@ fn ignore_drag_item(lang: UiLanguage, cx: &App) -> SettingItem {
 fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
     let cfg = config(cx);
     let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;
-    SettingPage::new(tr(lang, PAGE_TITLES[2]))
+    Cards::new(tr(lang, PAGE_TITLES[2]))
         .group(
-            SettingGroup::new()
-                .item(check_setting(
+            Cards::default()
+                .card(check_setting(
                     "cursor-change",
                     lang,
                     "Cursor Change",
@@ -664,7 +663,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.cursor_change = v,
                     true,
                 ))
-                .item(check_setting(
+                .card(check_setting(
                     "horizontal",
                     lang,
                     "Horizontal Scroll",
@@ -674,7 +673,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.horizontal_scroll = v,
                     true,
                 ))
-                .item(check_setting(
+                .card(check_setting(
                     "reverse",
                     lang,
                     "Reverse Scroll (Flip)",
@@ -684,7 +683,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.reverse_scroll = v,
                     true,
                 ))
-                .item(check_setting(
+                .card(check_setting(
                     "swap",
                     lang,
                     "Swap Scroll (V.H)",
@@ -696,8 +695,8 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 )),
         )
         .group(
-            SettingGroup::new()
-                .item(number(
+            Cards::default()
+                .card(number(
                     lang,
                     "Vertical scroll threshold",
                     "A vertical move up to this does not scroll",
@@ -706,7 +705,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.vertical_threshold = v,
                     !vha_active,
                 ))
-                .item(number(
+                .card(number(
                     lang,
                     "Horizontal scroll threshold",
                     "A horizontal move up to this does not scroll\nToo small, the vertical scroll becomes hard to use",
@@ -715,11 +714,12 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.horizontal_threshold = v,
                     cfg.horizontal_scroll && !vha_active,
                 ))
-                .item(note(
+                .note(note(
                     Note::Info,
                     tr(lang, "The thresholds are not used while VH Adjuster is enabled"),
                 )),
         )
+    .build()
 }
 
 fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
@@ -730,9 +730,9 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
     let custom_used = cfg.custom_accel_table && custom_loaded;
     let (custom_warn, custom_text) = format_custom_table_status(lang, store.custom_table());
     let selected = ACCEL_PRESETS.iter().position(|(p, _)| *p == cfg.accel_multiplier);
-    SettingPage::new(tr(lang, PAGE_TITLES[3])).group(
-        SettingGroup::new()
-            .item(check_setting(
+    Cards::new(tr(lang, PAGE_TITLES[3])).group(
+        Cards::default()
+            .card(check_setting(
                 "accel",
                 lang,
                 "Enabled",
@@ -742,7 +742,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 |c, v| c.accel_table = v,
                 accel_used,
             ))
-            .item(radios(
+            .card(radios(
                 "accel-preset",
                 lang,
                 ACCEL_PRESETS.iter().map(|(_, label)| (*label).into()).collect(),
@@ -754,7 +754,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     mutate_config(cx, |c| c.accel_multiplier = preset);
                 },
             ))
-            .item(check_setting(
+            .card(check_setting(
                 "custom-accel",
                 lang,
                 "Custom Table",
@@ -768,8 +768,9 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 if custom_warn { Note::Warning } else { Note::Plain },
                 custom_text,
             ))
-            .item(note(Note::Info, tr(lang, "Not used while Real Wheel Mode is enabled"))),
+            .note(note(Note::Info, tr(lang, "Not used while Real Wheel Mode is enabled"))),
     )
+    .build()
 }
 
 fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
@@ -779,10 +780,10 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
         let cfg = config(cx);
         notch_sound::preview(cfg.notch_sound_type, cfg.notch_sound_volume);
     };
-    SettingPage::new(tr(lang, PAGE_TITLES[4]))
+    Cards::new(tr(lang, PAGE_TITLES[4]))
         .group(
-            SettingGroup::new()
-                .item(check_setting(
+            Cards::default()
+                .card(check_setting(
                     "real-wheel",
                     lang,
                     "Enabled",
@@ -792,7 +793,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.real_wheel_mode = v,
                     true,
                 ))
-                .item(number(
+                .card(number(
                     lang,
                     "Wheel delta",
                     "The wheel value of a notch (a usual mouse sends 120)",
@@ -801,7 +802,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.wheel_delta = v,
                     rw,
                 ))
-                .item(number(
+                .card(number(
                     lang,
                     "Vertical move per notch",
                     "The vertical move made into a notch",
@@ -810,7 +811,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.v_wheel_move = v,
                     rw,
                 ))
-                .item(number(
+                .card(number(
                     lang,
                     "Horizontal move per notch",
                     "The horizontal move made into a notch",
@@ -819,7 +820,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.h_wheel_move = v,
                     rw && cfg.horizontal_scroll,
                 ))
-                .item(check_setting(
+                .card(check_setting(
                     "quick-first",
                     lang,
                     "Quick first response",
@@ -829,7 +830,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     |c, v| c.quick_first = v,
                     rw,
                 ))
-                .item(check_setting(
+                .card(check_setting(
                     "quick-turn",
                     lang,
                     "Quick turn response",
@@ -843,8 +844,8 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
         // The vertical wheel only. Checking it, choosing a sound or changing the volume plays a
         // click.
         .group(
-            SettingGroup::new()
-                .item(check(
+            Cards::default()
+                .card(check(
                     "notch-sound",
                     lang,
                     "Notch Sound",
@@ -888,6 +889,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     rw && cfg.notch_sound,
                 )),
         )
+    .build()
 }
 
 fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
@@ -897,9 +899,9 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
         VhAdjusterMethod::Fixed => 0,
         VhAdjusterMethod::Switching => 1,
     };
-    SettingPage::new(tr(lang, PAGE_TITLES[5])).group(
-        SettingGroup::new()
-            .item(check_setting(
+    Cards::new(tr(lang, PAGE_TITLES[5])).group(
+        Cards::default()
+            .card(check_setting(
                 "vha",
                 lang,
                 "Enabled",
@@ -909,7 +911,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 |c, v| c.vh_adjuster_mode = v,
                 cfg.horizontal_scroll,
             ))
-            .item(radios(
+            .card(radios(
                 "vha-method",
                 lang,
                 vec![tr(lang, "Fixed").into(), tr(lang, "Switching").into()],
@@ -925,7 +927,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     mutate_config(cx, |c| c.vh_adjuster_method = method);
                 },
             ))
-            .item(check_setting(
+            .card(check_setting(
                 "first-prefer-v",
                 lang,
                 "Prefer vertical first",
@@ -935,7 +937,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 |c, v| c.first_prefer_vertical = v,
                 vha_active,
             ))
-            .item(number(
+            .card(number(
                 lang,
                 "First direction threshold",
                 "The first direction is decided by a move above this (smaller moves are ignored)",
@@ -944,7 +946,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 |c, v| c.first_min_threshold = v,
                 vha_active,
             ))
-            .item(number(
+            .card(number(
                 lang,
                 "Switching threshold",
                 "A move above this switches the direction (Switching)",
@@ -953,8 +955,9 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 |c, v| c.switching_threshold = v,
                 vha_active && cfg.vh_adjuster_method == VhAdjusterMethod::Switching,
             ))
-            .item(note(Note::Info, tr(lang, "Used when Horizontal Scroll is enabled"))),
+            .note(note(Note::Info, tr(lang, "Used when Horizontal Scroll is enabled"))),
     )
+    .build()
 }
 
 /// About: the version, as administrator or not, and the architecture (a page here, not a dialog)

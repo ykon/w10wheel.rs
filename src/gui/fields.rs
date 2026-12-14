@@ -7,7 +7,8 @@ use std::rc::Rc;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
-use gpui_kit::component::setting::{SettingField, SettingItem};
+use gpui_kit::component::group_box::GroupBoxVariant;
+use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -225,4 +226,74 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .when(!enabled, |this| this.opacity(0.5))
         .child(text)
+}
+
+/// The groups of a page as cards: each setting in a card of its own (Fill, set in Settings), with
+/// the items that belong to it (e.g. Mouse and its trigger), so that it is clear which text is of
+/// which setting; the notes of the page out of the cards
+pub(crate) struct Cards {
+    title: Option<SharedString>,
+    groups: Vec<SettingGroup>,
+    card: Option<SettingGroup>,
+}
+
+impl Default for Cards {
+    fn default() -> Self {
+        Self { title: None, groups: Vec::new(), card: None }
+    }
+}
+
+impl Cards {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: Some(title.into()),
+            ..Default::default()
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(card) = self.card.take() {
+            self.groups.push(card);
+        }
+    }
+
+    /// A card of a setting, starting with this item
+    pub fn card(mut self, item: SettingItem) -> Self {
+        self.flush();
+        self.card = Some(SettingGroup::new().item(item));
+        self
+    }
+
+    /// A card with a title (e.g. Auto start, which the list of the pages also shows)
+    pub fn titled(mut self, title: impl Into<SharedString>, item: SettingItem) -> Self {
+        self.flush();
+        self.card = Some(SettingGroup::new().title(title).item(item));
+        self
+    }
+
+    /// An item of the setting of the card (an option of it)
+    pub fn item(mut self, item: SettingItem) -> Self {
+        self.card = Some(self.card.take().unwrap_or_else(SettingGroup::new).item(item));
+        self
+    }
+
+    /// A note of the page, out of the cards
+    pub fn note(mut self, item: SettingItem) -> Self {
+        self.flush();
+        self.groups.push(SettingGroup::new().variant(GroupBoxVariant::Normal).item(item));
+        self
+    }
+
+    /// The cards of another part of the page, after these
+    pub fn group(mut self, mut other: Cards) -> Self {
+        self.flush();
+        other.flush();
+        self.groups.extend(other.groups);
+        self
+    }
+
+    pub fn build(mut self) -> SettingPage {
+        self.flush();
+        SettingPage::new(self.title.unwrap_or_default()).groups(self.groups)
+    }
 }
