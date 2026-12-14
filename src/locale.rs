@@ -45,8 +45,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "W10Wheel が管理者として実行されていない場合に確認します"
         }
         "Install the hooks again after a resume or an unlock" => "スリープ復帰とロック解除の後にフックを登録し直す",
-        "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nUnchecked: software started later stays first (e.g. Grab and Move of PowerToys)" => {
-            "他のソフト (X-Mouse Button Control など) より先にマウスの入力を受け取ります\nチェックを外すと、後から起動したソフト (PowerToys のつかんで移動など) が先になります"
+        "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nOff: software started later stays first (e.g. Grab and Move of PowerToys)" => {
+            "他のソフト (X-Mouse Button Control など) より先にマウスの入力を受け取ります\nオフにすると、後から起動したソフト (PowerToys のつかんで移動など) が先になります"
         }
         "Auto start" => "自動起動",
         "Registered for another W10Wheel.exe" => "別の W10Wheel.exe で登録済み",
@@ -208,8 +208,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",
         "Scrolling is disabled" => "スクロール機能が無効になっています",
-        "The mouse buttons that start scroll mode\nUnchecked: no mouse trigger (the keyboard trigger only)" => {
-            "スクロールモードを始めるマウスのボタンです\nチェックを外すとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
+        "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)" => {
+            "スクロールモードを始めるマウスのボタンです\nオフにするとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
         }
         "The trigger pressed with Shift, Ctrl or Alt sends a middle click (Middle, X1, X2 only)" => {
             "Shift、Ctrl、Alt キーを押しながらトリガーを押すと中クリックを送ります (Middle、X1、X2 のみ)"

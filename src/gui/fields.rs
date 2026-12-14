@@ -1,10 +1,10 @@
-//! The items of the pages of the settings: a check box with its text, a number with its range, a
+//! The items of the pages of the settings: a switch with its text, a number with its range, a
 //! list to choose from, a note. Each reads the settings as they are, and a change is applied and
 //! stored at once (mutate_config).
 
 use std::rc::Rc;
 
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::group_box::GroupBoxVariant;
@@ -21,8 +21,9 @@ pub(crate) fn config(cx: &App) -> &Config {
     cx.global::<AppState>().store.config()
 }
 
-/// A check box, its title on its right and its explanation under it, the whole width (not in the
-/// narrow column of the titles: a long Japanese text would wrap)
+/// A switch on the right, as the numbers and the lists to choose from: its title and its
+/// explanation on the left, the whole width (not in the narrow column of the titles of
+/// gpui-component: a long Japanese text would wrap)
 pub(crate) fn check(
     id: &'static str,
     lang: UiLanguage,
@@ -36,16 +37,26 @@ pub(crate) fn check(
     let (title, tip) = (tr(lang, title), tr(lang, tip));
     SettingItem::render(move |_, _, cx| {
         let on = on.clone();
-        v_flex()
-            .gap_1()
+        h_flex()
+            .gap_4()
+            .items_center()
             .child(
-                Checkbox::new(id)
-                    .label(title)
+                v_flex()
+                    .when(!enabled, |this| this.opacity(0.5))
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(title))
+                    .when(!tip.is_empty(), |this| {
+                        this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
+                    }),
+            )
+            .child(
+                Switch::new(id)
+                    .accessibility_label(title)
                     .checked(value)
                     .disabled(!enabled)
                     .on_click(move |checked, _, cx| on(*checked, cx)),
             )
-            .when(!tip.is_empty(), |this| this.child(explanation(tip, enabled, cx).pl(px(24.))))
     })
     .keywords([title, tip])
 }

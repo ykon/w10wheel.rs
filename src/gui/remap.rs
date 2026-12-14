@@ -2,7 +2,7 @@
 //! settings, the changes are saved and applied only by Apply, and asked about when closed.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -309,7 +309,7 @@ impl Render for RemapView {
                 )
             })
             .child(
-                Checkbox::new("enabled")
+                Switch::new("enabled")
                     .label(tr(lang, "Enable button remapping"))
                     .checked(self.enabled)
                     .disabled(!admin)

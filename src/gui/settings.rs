@@ -41,9 +41,9 @@ const PAGE_TITLES: [&str; 8] = [
     "H-Scroll Compatibility",
 ];
 
-const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nUnchecked: software started later stays first (e.g. Grab and Move of PowerToys)";
+const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nOff: software started later stays first (e.g. Grab and Move of PowerToys)";
 const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)";
-const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nUnchecked: no mouse trigger (the keyboard trigger only)";
+const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)";
 const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
 
 const ACTIVE_MOUSE_TRIGGERS: [Trigger; 11] = [
