@@ -5,7 +5,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingItem, SettingPage, Settings, SettingsState};
+use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage, Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -963,10 +963,11 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
 /// About: the version, as administrator or not, and the architecture (a page here, not a dialog)
 fn about_page(lang: UiLanguage) -> SettingPage {
     let admin = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
-    let rows: [(&'static str, String); 3] = [
+    let rows: [(&'static str, String); 4] = [
         ("Version", PROGRAM_VERSION.to_owned()),
         ("Running as administrator", admin.to_owned()),
         ("Architecture", "x64".to_owned()),
+        ("License", "MIT".to_owned()),
     ];
     let item = SettingItem::render(move |_, _, cx| {
         v_flex()
@@ -980,8 +981,38 @@ fn about_page(lang: UiLanguage) -> SettingPage {
                     .child(value.clone())
             }))
     });
-    SettingPage::new(tr(lang, "About")).group(SettingGroup::new().item(item))
+    // The main libraries and their licenses (the texts are in Library.txt)
+    let libraries = SettingItem::render(move |_, _, cx| {
+        v_flex()
+            .gap_3()
+            .children(LIBRARIES.iter().map(|(name, license)| {
+                v_flex()
+                    .child(*name)
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(*license))
+            }))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr(lang, "The license texts are in Library.txt")),
+            )
+    });
+    Cards::new(tr(lang, "About"))
+        .card(item)
+        .titled(tr(lang, "Libraries"), libraries)
+        .build()
 }
+
+const LIBRARIES: [(&str, &str); 8] = [
+    ("GPUI", "Apache-2.0"),
+    ("GPUI Kit (gpui-kit, gpui-component)", "Apache-2.0"),
+    ("gpui-tray", "Apache-2.0"),
+    ("Lucide icons", "ISC"),
+    ("windows-rs", "MIT / Apache-2.0"),
+    ("time, indexmap, image, async-channel", "MIT / Apache-2.0"),
+    ("strum", "MIT"),
+    ("Rust", "MIT / Apache-2.0"),
+];
 
 fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static str) {
     if !is_process_elevated() {
