@@ -180,20 +180,6 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
             state.update(cx, select);
-            // Read off the UI thread (Task Scheduler): the switch waits for it. If it is being
-            // registered or unregistered (from a window closed), that tells the state when done.
-            let busy = AUTOSTART_BUSY.get();
-            cx.spawn(async move |this, cx| {
-                let status = cx.background_executor().spawn(async { autostart_status() }).await;
-                let _ = this.update(cx, |view: &mut SettingsView, cx| {
-                    if !busy {
-                        view.autostart = Some(status);
-                    }
-                    view.autostart_reading = false;
-                    cx.notify();
-                });
-            })
-            .detach();
             SettingsView {
                 state,
                 autostart: None,
@@ -208,9 +194,39 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
     });
     cx.spawn(async move |cx| {
         if let Ok((handle, _)) = task.await {
-            cx.update(|cx| cx.global_mut::<AppState>().settings = Some(handle));
+            cx.update(|cx| {
+                cx.global_mut::<AppState>().settings = Some(handle);
+                read_autostart(cx);
+            });
         }
         OPENING.set(false);
+    })
+    .detach();
+}
+
+/// The auto start read for the settings window just opened (once it is the one open now), off the
+/// UI thread (Task Scheduler): the switch waits for it. If it is being registered or unregistered
+/// (from a window closed), it is not read: that shows the state in this window when done.
+fn read_autostart(cx: &mut App) {
+    let Some(view) = current_view(cx) else {
+        return;
+    };
+    if AUTOSTART_BUSY.get() {
+        view.update(cx, |view, cx| {
+            view.autostart_reading = false;
+            cx.notify();
+        });
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let status = cx.background_executor().spawn(async { autostart_status() }).await;
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.autostart = Some(status);
+                view.autostart_reading = false;
+                cx.notify();
+            })
+        });
     })
     .detach();
 }
