@@ -90,9 +90,7 @@ pub(crate) fn open(cx: &mut App) {
                 _appearance: appearance,
             };
             view.set_rows(&thresholds, &multipliers, window, cx);
-            if let Some(row) = view.rows.first() {
-                row.threshold.update(cx, |input, cx| input.focus(window, cx));
-            }
+            view.focus_row(0, window, cx);
             view
         })
     });
@@ -263,24 +261,40 @@ impl CustomTableView {
     fn insert_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.current_row().unwrap_or(self.rows.len() - 1);
         let row = Self::new_row("", "", window, cx);
-        row.threshold.update(cx, |input, cx| input.focus(window, cx));
         self.rows.insert(index, row);
-        self.current = Some(index);
-        cx.notify();
+        self.focus_row(index, window, cx);
     }
 
-    /// The current row deleted: the one after it is the current one (deleted next)
-    fn delete_row(&mut self, cx: &mut Context<Self>) {
+    /// The current row deleted: the one after it is the current one (deleted next). The focus on
+    /// it (the cell focused is gone with its row: Esc, Enter would go nowhere), not if it is on
+    /// Delete Row (Enter again deletes the next).
+    fn delete_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.current_row() {
             self.rows.remove(index);
-            self.current = Some(index);
-            cx.notify();
+            if self.button_focus[1].is_focused(window) {
+                self.current = Some(index);
+                cx.notify();
+            } else {
+                self.focus_row(index, window, cx);
+            }
         }
     }
 
+    /// The rows of a table, the first focused: the cells focused are gone (and so the menu does not
+    /// give the focus back to one of them as it closes)
     fn copy(&mut self, thresholds: &[i32], multipliers: &[f64], window: &mut Window, cx: &mut Context<Self>) {
         let (t, m) = texts(thresholds, multipliers);
         self.set_rows(&t, &m, window, cx);
+        self.focus_row(0, window, cx);
+    }
+
+    /// The threshold of a row focused: the current row
+    fn focus_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(index) {
+            row.threshold.update(cx, |input, cx| input.focus(window, cx));
+            self.current = Some(index);
+        }
+        cx.notify();
     }
 
     /// Set, chosen and stored if it can be used (the properties still those edited), and closed
@@ -343,7 +357,7 @@ impl Render for CustomTableView {
             .on_action(cx.listener(|view, _: &Confirm, window, cx| {
                 match view.button_focus.iter().position(|focus| focus.is_focused(window)) {
                     Some(0) => view.insert_row(window, cx),
-                    Some(1) => view.delete_row(cx),
+                    Some(1) => view.delete_row(window, cx),
                     Some(3) => window.remove_window(),
                     _ => view.ok(window, cx),
                 }
@@ -395,7 +409,7 @@ impl Render for CustomTableView {
                             .track_focus(&self.button_focus[1])
                             .label(tr(lang, "Delete Row"))
                             .disabled(current.is_none())
-                            .on_click(cx.listener(|view, _, _, cx| view.delete_row(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| view.delete_row(window, cx))),
                     )
                     .child(div().flex_1())
                     .child(copy_menu),

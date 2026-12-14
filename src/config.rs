@@ -721,7 +721,8 @@ pub fn check_custom_table(thresholds: &[i32], multipliers: &[f64]) -> Option<Cus
 /// A multiplier of an accel table as it is shown and written in the properties: with its decimal
 /// point (1.0, as the tables in the Readme), read back as the same number
 pub fn multiplier_text(d: f64) -> String {
-    let s = d.to_string();
+    // -0 as 0 (a multiplier of 0 or more)
+    let s = if d == 0.0 { 0.0 } else { d }.to_string();
     if s.contains(['.', 'e', 'E']) || !d.is_finite() { s } else { s + ".0" }
 }
 
@@ -1121,6 +1122,7 @@ mod tests {
             }
         );
         assert_eq!(multiplier_text(1e21), "1000000000000000000000.0");
+        assert_eq!(multiplier_text(-0.0), "0.0");
         assert_eq!(check_custom_table(&[1, 2], &[1.0]), Some(CustomTableError::LengthMismatch));
         assert_eq!(check_custom_table(&[], &[]), None);
     }

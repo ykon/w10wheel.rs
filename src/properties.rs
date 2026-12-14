@@ -897,7 +897,7 @@ impl ConfigStore {
     /// The custom table made in the settings (valid: checked there), as a load of its lines
     /// applies it: stored with the settings (current_map)
     pub fn set_custom_table(&mut self, thresholds: Vec<i32>, multipliers: Vec<f64>) {
-        debug_assert!(crate::config::check_custom_table(&thresholds, &multipliers).is_none());
+        debug_assert!(!thresholds.is_empty() && crate::config::check_custom_table(&thresholds, &multipliers).is_none());
         self.custom_table = CustomTableState::Loaded { thresholds, multipliers };
     }
 

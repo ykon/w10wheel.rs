@@ -866,7 +866,15 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                             .disabled(!table_used || editing)
                             .on_click(|_, _, cx| custom_table::open(cx)),
                     )
-            }))
+            })
+            // Found by the search as the custom table, and by what Edit... makes
+            .keywords([
+                tr(lang, "Custom Table"),
+                tr(lang, "Edit..."),
+                tr(lang, "Makes the custom table: the multiplier of each threshold of the move"),
+                tr(lang, "Threshold"),
+                tr(lang, "Multiplier"),
+            ]))
             .note(note(Note::Info, tr(lang, "Not used while Real Wheel Mode is enabled"))),
     )
     .build()
