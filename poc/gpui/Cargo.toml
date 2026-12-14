@@ -1,0 +1,28 @@
+# A trial of the GUI on GPUI (gpui-kit, with gpui-tray for the tray): not part of the release.
+# A crate of its own (its own workspace), on the library of W10Wheel.
+[package]
+name = "w10wheel-gpui-poc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "W10WheelGpui"
+path = "src/main.rs"
+
+[dependencies]
+w10wheel = { path = "../.." }
+gpui-kit = "0.13"
+gpui-tray = { version = "0.3", default-features = false, features = ["gpui-kit", "menu-state"] }
+async-channel = "2"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[workspace]
