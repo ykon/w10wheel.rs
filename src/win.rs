@@ -46,7 +46,7 @@ impl IconHandle {
             if GetIconInfo(self.0, &mut info) == 0 {
                 return None;
             }
-            let result = bitmap_bgra(info.hbmColor);
+            let result = icon_bgra(info.hbmColor, info.hbmMask);
             if !info.hbmColor.is_null() {
                 DeleteObject(info.hbmColor);
             }
@@ -74,7 +74,23 @@ impl Drop for IconHandle {
     }
 }
 
-/// The pixels of a color bitmap, top-down BGRA. An icon without alpha (all 0) is made opaque.
+/// The pixels of an icon, top-down BGRA. One without alpha (all 0, an old icon of 24 bits or
+/// less) is transparent where its mask is set, else opaque. A monochrome icon (no color bitmap)
+/// has none.
+unsafe fn icon_bgra(color: Handle, mask: Handle) -> Option<(Vec<u8>, u32, u32)> {
+    let (mut pixels, width, height) = unsafe { bitmap_bgra(color) }?;
+    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        // The mask: white (1) where transparent, as large as the color bitmap
+        let mask = unsafe { bitmap_bgra(mask) }.filter(|(_, w, h)| (*w, *h) == (width, height));
+        for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let transparent = mask.as_ref().is_some_and(|(mask, _, _)| mask[i * 4] != 0);
+            p[3] = if transparent { 0 } else { 255 };
+        }
+    }
+    Some((pixels, width, height))
+}
+
+/// The pixels of a bitmap, top-down BGRA (32 bits, as GetDIBits gives them)
 unsafe fn bitmap_bgra(bitmap: Handle) -> Option<(Vec<u8>, u32, u32)> {
     if bitmap.is_null() {
         return None;
@@ -84,6 +100,9 @@ unsafe fn bitmap_bgra(bitmap: Handle) -> Option<(Vec<u8>, u32, u32)> {
         return None;
     }
     let (width, height) = (bm.bmWidth, bm.bmHeight);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
     let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -97,6 +116,9 @@ unsafe fn bitmap_bgra(bitmap: Handle) -> Option<(Vec<u8>, u32, u32)> {
     };
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     let dc = unsafe { GetDC(null_mut()) };
+    if dc.is_null() {
+        return None;
+    }
     let lines = unsafe {
         GetDIBits(
             dc,
@@ -111,11 +133,6 @@ unsafe fn bitmap_bgra(bitmap: Handle) -> Option<(Vec<u8>, u32, u32)> {
     unsafe { ReleaseDC(null_mut(), dc) };
     if lines == 0 {
         return None;
-    }
-    if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        for p in pixels.as_chunks_mut::<4>().0 {
-            p[3] = 255;
-        }
     }
     Some((pixels, width as u32, height as u32))
 }

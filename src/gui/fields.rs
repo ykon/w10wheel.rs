@@ -86,11 +86,13 @@ pub(crate) fn number(
         None => format!("{low} - {high}"),
     }
     .into();
+    // Of the property (not of its text, which changes with the language)
+    let key = SharedString::from(format!("number-{title}"));
     let (title, tip) = (tr(lang, title), tr(lang, tip));
     SettingItem::render(move |_, window, cx| {
         let value = get(config(cx));
         let loads = cx.global::<AppState>().loads;
-        let state = window.use_keyed_state(SharedString::from(format!("number-{title}")), cx, |window, cx| {
+        let state = window.use_keyed_state(key.clone(), cx, |window, cx| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value.to_string())
@@ -99,16 +101,29 @@ pub(crate) fn number(
                     .max(f64::from(high))
             });
             let subscription = cx.subscribe(&input, move |_: &mut NumberState, input, event: &InputEvent, cx| {
-                if let InputEvent::Change = event {
+                let parsed = input.read(cx).value().trim().parse::<i32>().ok();
+                match event {
                     // Text out of the range or unfinished ("", "1") is left: clamped when the
-                    // box loses the focus (below)
-                    let text = input.read(cx).value();
-                    if let Ok(parsed) = text.trim().parse::<i32>()
-                        && (low..=high).contains(&parsed)
-                        && get(config(cx)) != parsed
-                    {
-                        mutate_config(cx, |c| set(c, parsed));
+                    // box loses the focus
+                    InputEvent::Change => {
+                        if let Some(parsed) = parsed
+                            && (low..=high).contains(&parsed)
+                            && get(config(cx)) != parsed
+                        {
+                            mutate_config(cx, |c| set(c, parsed));
+                        }
                     }
+                    // Stored here, even if the page is left or the window closed (the box is not
+                    // drawn again); the box shows it when drawn (below)
+                    InputEvent::Blur => {
+                        if let Some(parsed) = parsed {
+                            let clamped = parsed.clamp(low, high);
+                            if get(config(cx)) != clamped {
+                                mutate_config(cx, |c| set(c, clamped));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             });
             NumberState { input, loads, _subscription: subscription }
@@ -146,9 +161,10 @@ pub(crate) fn number(
         h_flex()
             .gap_4()
             .items_center()
-            .when(!enabled, |this| this.opacity(0.5))
             .child(
+                // The box is dimmed by itself (disabled)
                 v_flex()
+                    .when(!enabled, |this| this.opacity(0.5))
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().child(title))
@@ -159,7 +175,13 @@ pub(crate) fn number(
                     .items_center()
                     .gap_0p5()
                     .child(NumberInput::new(&input).accessibility_label(title).disabled(!enabled).w_32())
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(range_text.clone())),
+                    .child(
+                        div()
+                            .when(!enabled, |this| this.opacity(0.5))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(range_text.clone()),
+                    ),
             )
     })
     .keywords([title, tip])
@@ -203,6 +225,8 @@ pub(crate) fn radios(
 ) -> SettingItem {
     let on = Rc::new(on);
     let tip = tr(lang, tip);
+    // Found by the search: the choices and the explanation
+    let keywords: Vec<SharedString> = labels.iter().cloned().chain([tip.into()]).collect();
     SettingItem::render(move |_, _, cx| {
         let on = on.clone();
         v_flex()
@@ -216,6 +240,7 @@ pub(crate) fn radios(
             )
             .child(explanation(tip, enabled, cx))
     })
+    .keywords(keywords)
 }
 
 /// The kind of a note, as the .NET version: an explanation (Info), a setting that does not work as

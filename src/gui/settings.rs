@@ -116,6 +116,8 @@ pub(crate) struct SettingsView {
     autostart: Option<Result<Status, String>>,
     /// Registering or unregistering: the buttons disabled meanwhile
     autostart_busy: bool,
+    /// The language of the title of the window
+    title_lang: Option<UiLanguage>,
     /// The mouse trigger turned on again by its check box: the last one chosen
     last_mouse_trigger: Trigger,
     pub(crate) lists: lists::ListsState,
@@ -154,6 +156,10 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
     {
         return;
     }
+    // Being opened (asked twice at once): one window
+    if OPENING.replace(true) {
+        return;
+    }
     let lang = cx.global::<AppState>().lang();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(720.)), cx)),
@@ -179,6 +185,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                 // As before: Right Drag when the mouse trigger is turned on from off
                 last_mouse_trigger: if trigger.is_none() { Trigger::RightDrag } else { trigger },
                 lists: lists::ListsState::default(),
+                title_lang: None,
                 _appearance: appearance,
             }
         })
@@ -187,8 +194,14 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
         if let Ok((handle, _)) = task.await {
             cx.update(|cx| cx.global_mut::<AppState>().settings = Some(handle));
         }
+        OPENING.set(false);
     })
     .detach();
+}
+
+thread_local! {
+    /// The settings window is being opened (its handle is kept once it is open)
+    static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The title of the settings window (as the .NET version: the program, then the dialog)
@@ -199,7 +212,11 @@ fn window_title(lang: UiLanguage) -> String {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = cx.global::<AppState>().lang();
-        window.set_window_title(&window_title(lang));
+        // When the language changes only (each call sets the text of the window)
+        if self.title_lang != Some(lang) {
+            self.title_lang = Some(lang);
+            window.set_window_title(&window_title(lang));
+        }
         let trigger = config(cx).first_trigger;
         if !trigger.is_none() {
             self.last_mouse_trigger = trigger;
@@ -402,7 +419,11 @@ impl SettingsView {
                                 .on_click(|_, _, cx| restart_admin(cx, OpenDialog::Settings)),
                         ),
                     )
-            }));
+            })
+            .keywords([
+                tr(lang, "W10Wheel is not running as administrator"),
+                tr(lang, "Restart as administrator"),
+            ]));
         }
         cards = cards
             .card(check_setting(
@@ -471,7 +492,16 @@ impl SettingsView {
                     .when(!note_text.trim().is_empty(), |this| {
                         this.child(note_element(note_kind, tr(lang, note_text).into(), cx))
                     })
-            });
+            })
+            .keywords([
+                tr(lang, "Auto start"),
+                tr(
+                    lang,
+                    "W10Wheel starts as administrator when you sign in, without the confirmation of User Account Control\nRegistered as a task of Task Scheduler",
+                ),
+                tr(lang, "Register"),
+                tr(lang, "Unregister"),
+            ]);
 
         let _ = cfg;
         cards.titled(tr(lang, "Auto start"), autostart).build()
@@ -970,6 +1000,7 @@ fn about_page(lang: UiLanguage) -> SettingPage {
         ("Architecture", "x64".to_owned()),
         ("License", "MIT".to_owned()),
     ];
+    let rows_keys: Vec<&'static str> = rows.iter().map(|(key, _)| *key).collect();
     let item = SettingItem::render(move |_, _, cx| {
         v_flex()
             .gap_2()
@@ -998,6 +1029,16 @@ fn about_page(lang: UiLanguage) -> SettingPage {
                     .child(tr(lang, "The license texts are in Library.txt")),
             )
     });
+    let item = item.keywords(
+        [tr(lang, "About"), "W10Wheel"]
+            .into_iter()
+            .chain(rows_keys.iter().map(|key| tr(lang, key))),
+    );
+    let libraries = libraries.keywords(
+        [tr(lang, "Libraries"), tr(lang, "License")]
+            .into_iter()
+            .chain(LIBRARIES.iter().map(|(name, _)| *name)),
+    );
     Cards::new(tr(lang, "About"))
         .card(item)
         .titled(tr(lang, "Libraries"), libraries)
@@ -1037,11 +1078,12 @@ fn switch_profile(cx: &mut App, target: String) {
     }
     let _ = state.store.store();
     let lang = state.lang();
+    let from = state.store.selected_profile().to_owned();
     let unsaved = unsaved_loss(state, "Switching loses the changes that could not be saved.");
     cx.spawn(async move |cx| {
         if let Some(message) = unsaved {
             let answer = dialog::ask(cx, message.buttons([tr(lang, "Switch"), tr(lang, "Cancel")])).await;
-            if answer.button != Some(0) {
+            if answer.button != Some(0) || !cx.update(|cx| same_profile(cx, &from)) {
                 return;
             }
         }
@@ -1230,8 +1272,9 @@ fn register_autostart(view: Entity<SettingsView>, cx: &mut App) {
             Ok(Status::Registered) => return done(cx, Ok(Status::Registered)),
             Ok(status) => status,
         };
-        if !others.is_empty() && !delete_existing_autostarts(cx, lang, &others).await {
-            return done(cx, autostart_status());
+        if !others.is_empty() && !delete_existing_autostarts(cx, lang, others).await {
+            let status = cx.background_executor().spawn(async { autostart_status() }).await;
+            return done(cx, status);
         }
         let exe = exe_path();
         let replaced = match &status {
@@ -1274,20 +1317,27 @@ fn register_autostart(view: Entity<SettingsView>, cx: &mut App) {
         };
         let message = Message::new(Level::Question, tr(lang, heading), text)
             .buttons([tr(lang, action), tr(lang, "Cancel")]);
-        if dialog::ask(cx, message).await.button == Some(0)
-            && let Err(e) = autostart::register(&exe)
-        {
+        let register = dialog::ask(cx, message).await.button == Some(0);
+        // Task Scheduler, off the UI thread
+        let (result, status) = cx
+            .background_executor()
+            .spawn(async move {
+                let result = if register { autostart::register(&exe) } else { Ok(()) };
+                (result, autostart_status())
+            })
+            .await;
+        if let Err(e) = result {
             let detail = autostart::error_message(&e);
             cx.update(|cx| show_error(cx, tr(lang, "The auto start could not be registered"), &detail));
         }
-        done(cx, autostart_status());
+        done(cx, status);
     })
     .detach();
 }
 
 /// The other auto starts of W10Wheel found, deleted once Delete is pressed. True if they are all
 /// deleted: not registered without it, W10Wheel would be started twice at sign-in.
-async fn delete_existing_autostarts(cx: &mut AsyncApp, lang: UiLanguage, others: &[Found]) -> bool {
+async fn delete_existing_autostarts(cx: &mut AsyncApp, lang: UiLanguage, others: Vec<Found>) -> bool {
     let kind = |found: &Found| match (found, found.is_for_all_users()) {
         (Found::ScheduledTask { .. }, true) => "Task Scheduler (all users)",
         (Found::ScheduledTask { .. }, false) => "Task Scheduler",
@@ -1310,14 +1360,20 @@ async fn delete_existing_autostarts(cx: &mut AsyncApp, lang: UiLanguage, others:
     if dialog::ask(cx, message).await.button != Some(0) {
         return false;
     }
-    let failed: Vec<String> = others
-        .iter()
-        .filter_map(|f| {
-            autostart::delete(f)
-                .err()
-                .map(|e| format!("{}: {}", f.location(), autostart::error_message(&e)))
+    // Off the UI thread
+    let failed: Vec<String> = cx
+        .background_executor()
+        .spawn(async move {
+            others
+                .iter()
+                .filter_map(|f| {
+                    autostart::delete(f)
+                        .err()
+                        .map(|e| format!("{}: {}", f.location(), autostart::error_message(&e)))
+                })
+                .collect()
         })
-        .collect();
+        .await;
     if !failed.is_empty() {
         let detail = failed.join("\n");
         cx.update(|cx| show_error(cx, tr(lang, "Some auto starts could not be deleted"), &detail));
@@ -1337,18 +1393,29 @@ fn unregister_autostart(view: Entity<SettingsView>, cx: &mut App) {
         ),
     )
     .buttons([tr(lang, "Unregister"), tr(lang, "Cancel")]);
+    // Register and Unregister are disabled until it is done (the question is not modal)
+    view.update(cx, |view, cx| {
+        view.autostart_busy = true;
+        cx.notify();
+    });
     cx.spawn(async move |cx| {
-        if dialog::ask(cx, message).await.button != Some(0) {
-            return;
-        }
-        if let Err(e) = autostart::unregister() {
+        let unregister = dialog::ask(cx, message).await.button == Some(0);
+        // Task Scheduler, off the UI thread
+        let (result, status) = cx
+            .background_executor()
+            .spawn(async move {
+                let result = if unregister { autostart::unregister() } else { Ok(()) };
+                (result, autostart_status())
+            })
+            .await;
+        if let Err(e) = result {
             let detail = autostart::error_message(&e);
             cx.update(|cx| show_error(cx, tr(lang, "The auto start could not be unregistered"), &detail));
         }
-        let status = autostart_status();
         cx.update(|cx| {
             view.update(cx, |view, cx| {
                 view.autostart = Some(status);
+                view.autostart_busy = false;
                 cx.notify();
             })
         });

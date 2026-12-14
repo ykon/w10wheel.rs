@@ -24,6 +24,8 @@ struct RemapView {
     save_failed: bool,
     /// Closing asked about the changes: not asked twice
     asking: bool,
+    /// The language of the title of the window
+    title_lang: Option<UiLanguage>,
     _appearance: Subscription,
 }
 
@@ -60,6 +62,10 @@ pub(crate) fn open(cx: &mut App) {
     {
         return;
     }
+    // Being opened (asked twice at once): one window
+    if OPENING.replace(true) {
+        return;
+    }
     let lang = cx.global::<AppState>().lang();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(420.), px(400.)), cx)),
@@ -82,6 +88,7 @@ pub(crate) fn open(cx: &mut App) {
                 targets: [RemapTarget::NoChange; MouseButton::COUNT],
                 save_failed: false,
                 asking: false,
+                title_lang: None,
                 _appearance: appearance,
             };
             view.load_from_applied(cx);
@@ -98,8 +105,14 @@ pub(crate) fn open(cx: &mut App) {
         if let Ok((handle, _)) = task.await {
             cx.update(|cx| cx.global_mut::<AppState>().remap_window = Some(handle));
         }
+        OPENING.set(false);
     })
     .detach();
+}
+
+thread_local! {
+    /// The remap window is being opened (its handle is kept once it is open)
+    static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl RemapView {
@@ -205,7 +218,11 @@ impl Render for RemapView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = cx.global::<AppState>();
         let lang = state.lang();
-        window.set_window_title(&window_title(lang));
+        // When the language changes only (each call sets the text of the window)
+        if self.title_lang != Some(lang) {
+            self.title_lang = Some(lang);
+            window.set_window_title(&window_title(lang));
+        }
         let admin = is_process_elevated();
         let restarting = state.restarting_admin;
         let trigger = state.store.config().first_trigger;
@@ -345,6 +362,6 @@ impl Render for RemapView {
                             })),
                     ),
             );
-        fit_height(content, cx)
+        fit_height(content, window, cx)
     }
 }

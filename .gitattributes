@@ -1,0 +1,4 @@
+# The sources in LF, as they are in the repository (an editor on Windows may write CRLF)
+*.rs text eol=lf
+*.toml text eol=lf
+*.rc text eol=lf

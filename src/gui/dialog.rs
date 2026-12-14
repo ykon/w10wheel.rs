@@ -100,7 +100,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
     };
     let text_lines = lines(&message.heading) + if message.detail.is_empty() { 0 } else { lines(&message.detail) };
     let height = 96.
-        + 22. * text_lines as f32
+        + 22. * text_lines.min(20) as f32
         + if message.check.is_some() { 32. } else { 0. }
         + if message.input.is_some() { 44. } else { 0. };
     let options = WindowOptions {
@@ -129,6 +129,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
                 crate::gui::sync_theme(Some(window), cx);
             });
             DialogView {
+                button_focus: message.buttons.iter().map(|_| cx.focus_handle()).collect(),
                 checked: message.check.as_ref().is_some_and(|(_, checked)| *checked),
                 message,
                 input,
@@ -143,19 +144,22 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
 
 /// The content of a window that is as tall as its content: once laid out, the window is made as
 /// tall as it (GPUI does not size a window by its content). The content must not depend on the
-/// height of the window (no flex_1, no size_full).
-pub(crate) fn fit_height(content: impl IntoElement, cx: &App) -> Div {
+/// height of the window (no flex_1, no size_full). A height is asked for once: if Windows gives
+/// another (e.g. held to the screen), it is not asked for again and again.
+pub(crate) fn fit_height(content: impl IntoElement, window: &mut Window, cx: &mut App) -> Div {
+    let asked = window.use_keyed_state("fit-height", cx, |_, _| Pixels::ZERO);
     div()
         .size_full()
         .bg(cx.theme().background)
         .child(content)
-        .on_children_prepainted(|bounds, window, cx| {
+        .on_children_prepainted(move |bounds, window, cx| {
             let Some(content) = bounds.first() else {
                 return;
             };
             let viewport = window.viewport_size();
             let height = content.size.height.ceil();
-            if (height - viewport.height).abs() > px(1.) {
+            if (height - viewport.height).abs() > px(1.) && (height - *asked.read(cx)).abs() > px(1.) {
+                asked.update(cx, |asked, _| *asked = height);
                 // Not while drawing: resizing sends WM_SIZE at once
                 let handle = window.window_handle();
                 let size = size(viewport.width, height);
@@ -172,6 +176,8 @@ struct DialogView {
     input: Option<Entity<InputState>>,
     sender: async_channel::Sender<Answer>,
     focus: FocusHandle,
+    /// Of each button
+    button_focus: Vec<FocusHandle>,
     _appearance: Subscription,
 }
 
@@ -192,7 +198,7 @@ impl DialogView {
 }
 
 impl Render for DialogView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, color) = match self.message.level {
             Level::Warning => (IconName::TriangleAlert, cx.theme().warning),
             Level::Error => (IconName::CircleX, cx.theme().danger),
@@ -200,6 +206,7 @@ impl Render for DialogView {
         };
         let buttons = self.message.buttons.iter().enumerate().map(|(i, label)| {
             let button = Button::new(("dialog-button", i))
+                .track_focus(&self.button_focus[i])
                 .label(label.clone())
                 .min_w(px(88.))
                 .on_click(cx.listener(move |this, _, window, cx| this.answer(i, window, cx)));
@@ -208,7 +215,12 @@ impl Render for DialogView {
         let content = v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.answer(0, window, cx)))
+            // Enter: the button that has the focus (Tab), else the first (the binding comes before
+            // the button)
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                let button = this.button_focus.iter().position(|focus| focus.is_focused(window)).unwrap_or(0);
+                this.answer(button, window, cx)
+            }))
             .on_action(cx.listener(|_, _: &Cancel, window, _| window.remove_window()))
             .w_full()
             .p_4()
@@ -227,8 +239,13 @@ impl Render for DialogView {
                             .gap_1()
                             .child(div().font_semibold().child(self.message.heading.clone()))
                             .when(!self.message.detail.is_empty(), |this| {
+                                // A long one (a list of tasks or files) scrolls: the window and
+                                // its buttons stay on the screen
                                 this.child(
                                     div()
+                                        .id("dialog-detail")
+                                        .max_h(px(360.))
+                                        .overflow_y_scroll()
                                         .text_sm()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(self.message.detail.clone()),
@@ -249,6 +266,6 @@ impl Render for DialogView {
                 )
             })
             .child(h_flex().justify_end().gap_2().pt_2().children(buttons));
-        fit_height(content, cx)
+        fit_height(content, window, cx)
     }
 }

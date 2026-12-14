@@ -28,7 +28,7 @@ struct PickerView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The programs of the windows chosen: none if canceled or closed
+/// The programs of the windows chosen: none if canceled or closed. The title is a key of tr.
 pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> {
     let (sender, receiver) = async_channel::bounded(1);
     cx.update(|cx| {
@@ -36,7 +36,7 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(640.), px(520.)), cx)),
             titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
+                title: Some(tr(lang, title).into()),
                 ..Default::default()
             }),
             is_minimizable: false,
@@ -189,6 +189,15 @@ impl Render for PickerView {
                     }))
             });
         v_flex()
+            // Enter chooses, Esc cancels, as the dialogs (before the filter box takes them)
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => view.choose(window, cx),
+                    "escape" => window.remove_window(),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .size_full()
             .p_4()
             .gap_2()

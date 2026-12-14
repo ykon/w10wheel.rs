@@ -90,7 +90,8 @@ pub(crate) fn page(
     let any_missing = rows.iter().any(|(_, d, _)| d.as_ref().is_some_and(|d| !d.found));
     let missing_note = tr(lang, "A warning icon: not found (e.g. uninstalled, or updated to another folder)");
     let tip = tr(lang, spec.tip);
-    let windows_title = tr(lang, spec.windows_title);
+    // Translated by the picker
+    let windows_title = spec.windows_title;
     let programs_title = tr(lang, spec.programs_title);
     let item = SettingItem::render(move |_, _, cx| {
         let rows = rows.iter().enumerate().map(|(i, (entry, described, is_selected))| {
@@ -167,7 +168,7 @@ pub(crate) fn page(
             )
             .when(any_missing, |this| this.child(explanation(missing_note, true, cx)))
     })
-    .keywords([tip]);
+    .keywords([tr(lang, spec.title), tr(lang, spec.heading), tip]);
     SettingPage::new(tr(lang, spec.title))
         .group(SettingGroup::new().title(tr(lang, spec.heading)).item(item))
 }

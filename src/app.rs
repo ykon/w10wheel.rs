@@ -2,6 +2,7 @@
 //! of their own (InputEngine, in the library); the GUI is GPUI's, on the main thread, with a hidden
 //! Win32 window beside it (host) for what Windows and the hook thread send.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,8 @@ use w10wheel::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LoadImageW, SM_CXSMICON};
+use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
+use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
 use crate::gui::dialog::{self, Level, Message};
 use crate::gui::{remap, settings};
@@ -151,7 +153,11 @@ pub(crate) fn main() -> ExitCode {
             })
             .detach();
         });
-    ExitCode::SUCCESS
+    if FAILED.load(Ordering::Relaxed) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// The language of the messages before the properties are read: of the default properties, else
@@ -169,12 +175,20 @@ async fn command_error(cx: &mut AsyncApp, heading: &'static str, detail: String)
     gpui_kit::component::set_locale(locale_of(lang));
     let message = Message::new(Level::Error, tr(lang, heading), detail);
     dialog::ask(cx, message).await;
-    cx.update(|cx| cx.quit());
+    cx.update(quit_failed);
 }
 
 async fn show_and_quit(cx: &mut AsyncApp, lang: UiLanguage, heading: &str, detail: String) {
     dialog::ask(cx, Message::new(Level::Error, heading, detail).buttons([tr(lang, "OK")])).await;
-    cx.update(|cx| cx.quit());
+    cx.update(quit_failed);
+}
+
+/// Set when W10Wheel ends on an error: the exit code is 1 then, as before
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+fn quit_failed(cx: &mut App) {
+    FAILED.store(true, Ordering::Relaxed);
+    cx.quit();
 }
 
 async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
@@ -366,7 +380,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
             .buttons([tr(lang, "OK")]);
             cx.spawn(async move |cx| {
                 dialog::ask(cx, message).await;
-                cx.update(|cx| cx.quit());
+                cx.update(quit_failed);
             })
             .detach();
             return;
@@ -686,8 +700,13 @@ pub(crate) fn autostart_status() -> Result<autostart::Status, String> {
 fn tray_icon(id: u16) -> Option<Icon> {
     let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
     let module = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
-    // Not shared (LR_SHARED): destroyed with the handle
-    let raw = unsafe { LoadImageW(module, id as usize as *const u16, IMAGE_ICON, size, size, 0) };
+    // Scaled down from a larger size if the icon has not this one (as before); destroyed with the
+    // handle
+    let mut raw = std::ptr::null_mut();
+    let result = unsafe { LoadIconWithScaleDown(module, id as usize as *const u16, size, size, &mut raw) };
+    if result != 0 {
+        return None;
+    }
     let (bgra, width, height) = IconHandle::from_raw(raw)?.to_bgra()?;
     let rgba: Vec<u8> = bgra
         .as_chunks::<4>()
