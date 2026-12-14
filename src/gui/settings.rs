@@ -178,6 +178,9 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
             state.update(cx, select);
+            // What was opened from this window goes with it (else a new settings window and a
+            // dialog of the closed one would be open together)
+            cx.on_release(|_, cx| lists::close_choosers(cx)).detach();
             // Read off the UI thread (Task Scheduler): the buttons wait for it
             cx.spawn(async move |this, cx| {
                 let status = cx.background_executor().spawn(async { autostart_status() }).await;

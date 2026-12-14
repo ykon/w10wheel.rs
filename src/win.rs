@@ -209,6 +209,22 @@ fn resolve_exe_target(path: &std::path::Path) -> Option<String> {
     (is_exe && current.is_file()).then(|| current.to_string_lossy().into_owned())
 }
 
+/// The id of the thread that calls it (e.g. to close the dialogs it shows later)
+pub(crate) fn current_thread_id() -> u32 {
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Closes the windows of a thread (as their close box: a dialog is canceled)
+pub(crate) fn close_thread_windows(thread_id: u32) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, PostMessageW, WM_CLOSE};
+    unsafe extern "system" fn close(hwnd: HWND, _: LPARAM) -> i32 {
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+        1
+    }
+    unsafe { EnumThreadWindows(thread_id, Some(close), 0) };
+}
+
 /// The programs (each once) and the files that are not
 pub(crate) fn filter_exe_selection(paths: &[std::path::PathBuf]) -> (Vec<String>, Vec<String>) {
     let _com = w10wheel::ComApartment::init();

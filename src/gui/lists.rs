@@ -70,6 +70,19 @@ thread_local! {
     static BROWSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The thread of the file dialog of Browse... while it is open (0: none)
+static BROWSE_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Closes the file dialog of Browse... and the picker of Add from Window... (canceled), as the
+/// settings window they were opened from is closed
+pub(crate) fn close_choosers(cx: &mut App) {
+    let thread = BROWSE_THREAD.load(std::sync::atomic::Ordering::SeqCst);
+    if thread != 0 {
+        win::close_thread_windows(thread);
+    }
+    windows_picker::close(cx);
+}
+
 pub(crate) fn page(
     lang: UiLanguage,
     kind: ListKind,
@@ -270,7 +283,11 @@ fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
     let (sender, receiver) = async_channel::bounded(1);
     let title = tr(lang, title);
     std::thread::spawn(move || {
-        let _ = sender.send_blocking(win::pick_programs(title, &filter_label));
+        use std::sync::atomic::Ordering;
+        BROWSE_THREAD.store(win::current_thread_id(), Ordering::SeqCst);
+        let picked = win::pick_programs(title, &filter_label);
+        BROWSE_THREAD.store(0, Ordering::SeqCst);
+        let _ = sender.send_blocking(picked);
     });
     cx.spawn(async move |cx| {
         let picked = receiver.recv().await.ok().flatten();

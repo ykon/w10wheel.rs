@@ -30,10 +30,22 @@ struct PickerView {
     _subscriptions: Vec<Subscription>,
 }
 
+thread_local! {
+    /// The picker open now
+    static OPEN: std::cell::Cell<Option<AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
+/// Closes the picker if it is open (nothing chosen)
+pub(crate) fn close(cx: &mut App) {
+    if let Some(handle) = OPEN.take() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
 /// The programs of the windows chosen: none if canceled or closed. The title is a key of tr.
 pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> {
     let (sender, receiver) = async_channel::bounded(1);
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         let lang = cx.global::<AppState>().lang();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(640.), px(520.)), cx)),
@@ -70,9 +82,13 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
                 view
             })
         })
-        .detach();
     });
-    receiver.recv().await.unwrap_or_default()
+    if let Ok((handle, _)) = task.await {
+        OPEN.set(Some(handle));
+    }
+    let chosen = receiver.recv().await.unwrap_or_default();
+    OPEN.set(None);
+    chosen
 }
 
 /// Whether a window is kept by the filter (lowercase): its title, program or entry has it, in any
