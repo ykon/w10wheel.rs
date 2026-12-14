@@ -11,7 +11,8 @@ use gpui_kit::*;
 
 actions!(w10wheel_dialog, [Confirm, Cancel]);
 
-const CONTEXT: &str = "W10WheelDialog";
+/// Of the dialogs, and of the windows answered as them (Enter, Esc)
+pub(crate) const CONTEXT: &str = "W10WheelDialog";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Level {

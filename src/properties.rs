@@ -813,6 +813,9 @@ pub struct ConfigStore {
     selected: String,
     config: Config,
     custom_table: CustomTableState,
+    /// The values of the custom table as read (customAccelThreshold, customAccelMultiplier): an
+    /// invalid one is edited from them
+    custom_read: [Option<String>; 2],
     /// The lists of programs, in the order of ListKind::ALL
     lists: [ListState; 2],
     system_lang: UiLanguage,
@@ -835,6 +838,7 @@ impl ConfigStore {
             selected: DEFAULT_PROFILE.to_owned(),
             config,
             custom_table: CustomTableState::NotWritten,
+            custom_read: Default::default(),
             lists: Default::default(),
             system_lang,
             properties_file: FileState::default(),
@@ -850,6 +854,7 @@ impl ConfigStore {
             selected: DEFAULT_PROFILE.to_owned(),
             config,
             custom_table: CustomTableState::NotWritten,
+            custom_read: Default::default(),
             system_lang,
             properties_file: FileState::unreadable(error),
             lists: ListKind::ALL.map(ListState::defaults),
@@ -894,6 +899,26 @@ impl ConfigStore {
     pub fn set_custom_table(&mut self, thresholds: Vec<i32>, multipliers: Vec<f64>) {
         debug_assert!(crate::config::check_custom_table(&thresholds, &multipliers).is_none());
         self.custom_table = CustomTableState::Loaded { thresholds, multipliers };
+    }
+
+    /// The custom table as texts (the thresholds, the multipliers), to be edited: as it is used,
+    /// or its numbers as read if it is not valid (to be fixed). None if not written.
+    pub fn custom_table_texts(&self) -> Option<(Vec<String>, Vec<String>)> {
+        match &self.custom_table {
+            CustomTableState::NotWritten => None,
+            CustomTableState::Loaded { thresholds, multipliers } => Some((
+                thresholds.iter().map(i32::to_string).collect(),
+                multipliers.iter().map(|&d| crate::config::multiplier_text(d)).collect(),
+            )),
+            CustomTableState::Invalid(_) => {
+                let split = |value: &Option<String>| -> Vec<String> {
+                    value.as_deref().map_or_else(Vec::new, |v| {
+                        v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+                    })
+                };
+                Some((split(&self.custom_read[0]), split(&self.custom_read[1])))
+            }
+        }
     }
 
     /// The settings as they are written in the properties: the custom table too, if it is valid.
@@ -1028,6 +1053,7 @@ impl ConfigStore {
                 self.stored_map = config.to_property_map();
                 self.config = config;
                 self.custom_table = CustomTableState::NotWritten;
+                self.custom_read = Default::default();
                 self.properties_file = FileState::unreadable(err.to_string());
             }
         }
@@ -1283,6 +1309,7 @@ impl ConfigStore {
         let (config, custom_table) = Config::from_property_map(map, self.system_lang);
         self.config = config;
         self.custom_table = custom_table;
+        self.custom_read = CUSTOM_TABLE_KEYS.map(|k| map.get(k).cloned());
         self.stored_map = self.current_map();
         self.properties_file = FileState::loaded();
     }
@@ -2221,6 +2248,19 @@ mod tests {
         fs::write(&path, "customAccelThreshold=1,3\r\ncustomAccelMultiplier=1.0,2.0\r\n")?;
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
+        // Invalid: edited from its numbers as read
+        fs::write(&path, "customAccelThreshold=3, 1\r\ncustomAccelMultiplier=1.0, x\r\n")?;
+        store.reload()?;
+        assert_eq!(
+            store.custom_table_texts(),
+            Some((vec!["3".into(), "1".into()], vec!["1.0".into(), "x".into()]))
+        );
+        fs::write(&path, "customAccelThreshold=1,3\r\ncustomAccelMultiplier=1,2\r\n")?;
+        store.reload()?;
+        assert_eq!(
+            store.custom_table_texts(),
+            Some((vec!["1".into(), "3".into()], vec!["1.0".into(), "2.0".into()]))
+        );
         // A row added in the file, then the multipliers only changed in W10Wheel
         fs::write(&path, "customAccelThreshold=1,3,5\r\ncustomAccelMultiplier=1.0,2.0\r\n")?;
         store.set_custom_table(vec![1, 3], vec![1.0, 4.0]);

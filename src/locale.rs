@@ -1,4 +1,4 @@
-use crate::config::{CustomTableError, CustomTableState, UiLanguage};
+use crate::config::{CustomTableError, CustomTableState, UiLanguage, multiplier_text};
 use crate::program_list::ListKind;
 use crate::properties::{ProfileNameError, StoreStatus};
 use crate::remap::{RemapError, RemapTarget};
@@ -264,10 +264,24 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "移動の速さに応じて、テーブルの倍率でスクロールを加速します"
         }
         "The multipliers of the table" => "テーブルの倍率です",
-        "Uses customAccelThreshold and customAccelMultiplier of the properties file\n(only when they are valid)" => {
-            "設定ファイルの customAccelThreshold と customAccelMultiplier を使います\n(正しい値が存在する場合だけ選択可能)"
+        "Not made yet" => "まだ作成されていません",
+        "Edit..." => "編集...",
+        "Makes the custom table: the multiplier of each threshold of the move" => {
+            "カスタムテーブルを作成します (移動量の閾値ごとの倍率)"
         }
-        "Not in the properties file" => "設定ファイルに存在しません",
+        "A move is multiplied by the multiplier of the nearest threshold" => {
+            "移動量に最も近い閾値の倍率を、移動量に掛けます"
+        }
+        "Threshold" => "閾値",
+        "Multiplier" => "倍率",
+        "Insert Row" => "行を挿入",
+        "Delete Row" => "行を削除",
+        "Copy from" => "コピー元",
+        "The thresholds must be whole numbers" => "閾値は整数にしてください",
+        "The multipliers must be numbers" => "倍率は数値にしてください",
+        "Enter at least one row" => "1 行以上入力してください",
+        "The thresholds must be ascending numbers of 0 or more" => "閾値は 0 以上の昇順にしてください",
+        "The multipliers must be numbers of 0 or more" => "倍率は 0 以上の数にしてください",
         "Not used: the numbers of thresholds and multipliers differ" => {
             "使われていません: 閾値と倍率の個数が違います"
         }
@@ -542,18 +556,9 @@ pub fn format_tray_tooltip(lang: UiLanguage, paused: bool, profile: &str) -> Str
     full
 }
 
-fn format_multiplier(val: f64) -> String {
-    let rounded = (val * 1_000_000.0).round() / 1_000_000.0;
-    if (rounded - rounded.round()).abs() < 1e-9 {
-        format!("{}", rounded.round() as i64)
-    } else {
-        format!("{rounded:.6}").trim_end_matches('0').trim_end_matches('.').to_owned()
-    }
-}
-
 pub fn format_custom_table_status(lang: UiLanguage, state: &CustomTableState) -> (bool, String) {
     match state {
-        CustomTableState::NotWritten => (false, tr(lang, "Not in the properties file").to_owned()),
+        CustomTableState::NotWritten => (false, tr(lang, "Not made yet").to_owned()),
         CustomTableState::Invalid(err) => {
             let key = match err {
                 CustomTableError::MissingPair => {
@@ -579,8 +584,9 @@ pub fn format_custom_table_status(lang: UiLanguage, state: &CustomTableState) ->
             let count = thresholds.len();
             let t_first = thresholds.first().copied().unwrap_or(0);
             let t_last = thresholds.last().copied().unwrap_or(0);
-            let m_first = format_multiplier(multipliers.first().copied().unwrap_or(0.0));
-            let m_last = format_multiplier(multipliers.last().copied().unwrap_or(0.0));
+            // As the tables show them (1.0)
+            let m_first = multiplier_text(multipliers.first().copied().unwrap_or(0.0));
+            let m_last = multiplier_text(multipliers.last().copied().unwrap_or(0.0));
             let text = match lang {
                 UiLanguage::En => format!(
                     "Loaded: {count} steps (thresholds {t_first} ... {t_last}, multipliers {m_first} ... {m_last})"
@@ -630,10 +636,10 @@ mod tests {
     }
 
     #[test]
-    fn custom_table_status_formats_all_states_without_trailing_zero() {
+    fn custom_table_status_formats_all_states_with_the_multipliers_as_the_tables() {
         assert_eq!(
             format_custom_table_status(UiLanguage::En, &CustomTableState::NotWritten),
-            (false, "Not in the properties file".to_owned())
+            (false, "Not made yet".to_owned())
         );
         assert_eq!(
             format_custom_table_status(
@@ -655,7 +661,7 @@ mod tests {
             ),
             (
                 false,
-                "Loaded: 3 steps (thresholds 1 ... 20, multipliers 1 ... 4)".to_owned()
+                "Loaded: 3 steps (thresholds 1 ... 20, multipliers 1.0 ... 4.0)".to_owned()
             )
         );
     }
