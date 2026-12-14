@@ -69,7 +69,8 @@ pub(crate) fn check_setting(
 
 /// A number of the properties in its range, the range under the box. Laid out here, not by
 /// gpui-component (SettingField::number_input): its text is held to 60% of the width, which wraps
-/// the Japanese explanations. Each change in the range is applied and stored at once.
+/// the Japanese explanations. Each change in the range is applied and stored at once; out of the
+/// range, it is clamped when the box loses the focus (an unfinished one, as "", shows the value).
 pub(crate) fn number(
     lang: UiLanguage,
     title: &'static str,
@@ -88,6 +89,7 @@ pub(crate) fn number(
     let (title, tip) = (tr(lang, title), tr(lang, tip));
     SettingItem::render(move |_, window, cx| {
         let value = get(config(cx));
+        let loads = cx.global::<AppState>().loads;
         let state = window.use_keyed_state(SharedString::from(format!("number-{title}")), cx, |window, cx| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -99,9 +101,9 @@ pub(crate) fn number(
             let subscription = cx.subscribe(&input, move |_: &mut NumberState, input, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
                     // Text out of the range or unfinished ("", "1") is left: clamped when the
-                    // box loses the focus
+                    // box loses the focus (below)
                     let text = input.read(cx).value();
-                    if let Ok(parsed) = text.parse::<i32>()
+                    if let Ok(parsed) = text.trim().parse::<i32>()
                         && (low..=high).contains(&parsed)
                         && get(config(cx)) != parsed
                     {
@@ -109,13 +111,37 @@ pub(crate) fn number(
                     }
                 }
             });
-            NumberState { input, _subscription: subscription }
+            NumberState { input, loads, _subscription: subscription }
         });
-        // Changed elsewhere (Reload, other properties, Reset to defaults): shown
+        // A load (Reload, switching) is shown, even in the box being edited. Else, out of the
+        // focus: a number out of the range (left by the edit) is clamped and stored, other text
+        // ("") shows the value, and so does a value changed elsewhere (other properties, Reset to
+        // defaults); while being edited, "1" of "15" is not changed back.
         let input = state.read(cx).input.clone();
-        let shown = input.read(cx).value().parse::<i32>().ok();
-        if shown != Some(value) && !input.read(cx).focus_handle(cx).is_focused(window) {
-            input.update(cx, |input, cx| input.set_value(SharedString::from(value.to_string()), window, cx));
+        let loaded = state.read(cx).loads != loads;
+        let parsed = input.read(cx).value().trim().parse::<i32>().ok();
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let shown = if loaded {
+            state.update(cx, |state, _| state.loads = loads);
+            Some(value)
+        } else if focused || parsed == Some(value) {
+            None
+        } else {
+            match parsed {
+                Some(parsed) if !(low..=high).contains(&parsed) => {
+                    let clamped = parsed.clamp(low, high);
+                    if clamped != value {
+                        cx.defer(move |cx| mutate_config(cx, |c| set(c, clamped)));
+                    }
+                    Some(clamped)
+                }
+                _ => Some(value),
+            }
+        };
+        if let Some(shown) = shown
+            && parsed != Some(shown)
+        {
+            input.update(cx, |input, cx| input.set_value(SharedString::from(shown.to_string()), window, cx));
         }
         h_flex()
             .gap_4()
@@ -141,6 +167,8 @@ pub(crate) fn number(
 
 struct NumberState {
     input: Entity<InputState>,
+    /// AppState::loads when the value was last shown
+    loads: u64,
     _subscription: Subscription,
 }
 

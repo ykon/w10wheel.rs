@@ -17,7 +17,7 @@ use w10wheel::locale::{format_non_exe_warning, tr};
 
 use super::dialog::{self, Level, Message};
 use super::fields::explanation;
-use super::settings::SettingsView;
+use super::settings::{SettingsView, same_profile};
 use super::windows_picker;
 use crate::app::AppState;
 use crate::apps;
@@ -232,15 +232,21 @@ fn add_programs(view: &Entity<SettingsView>, kind: ListKind, chosen: Vec<String>
 }
 
 fn add_from_window(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &mut App) {
+    let profile = cx.global::<AppState>().store.selected_profile().to_owned();
     cx.spawn(async move |cx| {
         let chosen = windows_picker::pick(cx, title).await;
-        cx.update(|cx| add_programs(&view, kind, chosen, cx));
+        cx.update(|cx| {
+            if same_profile(cx, &profile) {
+                add_programs(&view, kind, chosen, cx);
+            }
+        });
     })
     .detach();
 }
 
 fn browse(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &mut App) {
     let lang = cx.global::<AppState>().lang();
+    let profile = cx.global::<AppState>().store.selected_profile().to_owned();
     let owner = win::foreground_window();
     // The programs only, as the .NET version: "Programs (*.exe)" is the only filter
     let filter_label = format!("{} (*.exe)", tr(lang, "Programs"));
@@ -261,7 +267,11 @@ fn browse(view: Entity<SettingsView>, kind: ListKind, title: &'static str, cx: &
             .buttons([tr(lang, "OK")]);
             dialog::ask(cx, message).await;
         }
-        cx.update(|cx| add_programs(&view, kind, valid, cx));
+        cx.update(|cx| {
+            if same_profile(cx, &profile) {
+                add_programs(&view, kind, valid, cx);
+            }
+        });
     })
     .detach();
 }

@@ -176,7 +176,8 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                 state,
                 autostart: Some(autostart_status()),
                 autostart_busy: false,
-                last_mouse_trigger: if trigger.is_none() { Trigger::Lr } else { trigger },
+                // As before: Right Drag when the mouse trigger is turned on from off
+                last_mouse_trigger: if trigger.is_none() { Trigger::RightDrag } else { trigger },
                 lists: lists::ListsState::default(),
                 _appearance: appearance,
             }
@@ -1115,7 +1116,7 @@ fn delete_profile(cx: &mut App) {
     )
     .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
     cx.spawn(async move |cx| {
-        if dialog::ask(cx, message).await.button != Some(0) {
+        if dialog::ask(cx, message).await.button != Some(0) || !cx.update(|cx| same_profile(cx, &selected)) {
             return;
         }
         cx.update(|cx| {
@@ -1148,15 +1149,21 @@ fn reload(cx: &mut App) {
     }
 }
 
+/// The properties are still those of before a question or a picker (the windows are not modal:
+/// they can be switched meanwhile). Else what was asked for them is not done to others.
+pub(crate) fn same_profile(cx: &App, profile: &str) -> bool {
+    cx.global::<AppState>().store.selected_profile() == profile
+}
+
 fn reset_defaults(cx: &mut App) {
     let state = cx.global::<AppState>();
     let lang = state.lang();
-    let selected = state.store.selected_profile();
+    let selected = state.store.selected_profile().to_owned();
     // As the .NET version: that the language is kept, and which properties
     let shown = if selected == DEFAULT_PROFILE {
         tr(lang, "Default").to_owned()
     } else {
-        selected.to_owned()
+        selected.clone()
     };
     let message = Message::new(
         Level::Warning,
@@ -1165,7 +1172,7 @@ fn reset_defaults(cx: &mut App) {
     )
     .buttons([tr(lang, "Reset to defaults"), tr(lang, "Cancel")]);
     cx.spawn(async move |cx| {
-        if dialog::ask(cx, message).await.button != Some(0) {
+        if dialog::ask(cx, message).await.button != Some(0) || !cx.update(|cx| same_profile(cx, &selected)) {
             return;
         }
         cx.update(|cx| {

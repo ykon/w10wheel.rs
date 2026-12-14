@@ -39,6 +39,9 @@ pub(crate) const PROGRAM_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (R
 /// The state of W10Wheel, shared by the tray, the windows and the commands
 pub(crate) struct AppState {
     pub store: ConfigStore,
+    /// Counted at each load (apply_load): the number boxes show the loaded values, even one being
+    /// edited
+    pub loads: u64,
     pub control: EngineControl,
     engine: Option<InputEngine>,
     /// Shared by all the properties: loaded at startup only, as .NET
@@ -76,7 +79,8 @@ impl AppState {
 
     /// The properties loaded (Reload, switching, deleting or resetting them): the priority set,
     /// and the triggers given the settings (the keyboard hook installed again, a scroll ended)
-    pub fn apply_load(&self) {
+    pub fn apply_load(&mut self) {
+        self.loads += 1;
         let _ = set_process_priority(self.store.config().process_priority);
         self.load_engine_config();
     }
@@ -297,6 +301,7 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
             last_activate: None,
             resume_seen: false,
             reinstall_generation: 0,
+            loads: 0,
             session_tries: 0,
             host,
             _lock: lock,
@@ -550,12 +555,17 @@ fn schedule_reinstall_hooks(cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     state.reinstall_generation += 1;
     let generation = state.reinstall_generation;
+    // Off now: not scheduled (turned on later, it waits for the next resume or unlock)
+    if !state.store.config().reinstall_hooks {
+        return;
+    }
     cx.spawn(async move |cx| {
         for delay in REINSTALL_HOOKS_DELAYS {
             cx.background_executor().timer(delay).await;
             let current = cx.update(|cx| {
                 let state = cx.global::<AppState>();
-                if state.reinstall_generation != generation {
+                // Turned off since: the rest is not done either
+                if state.reinstall_generation != generation || !state.store.config().reinstall_hooks {
                     return false;
                 }
                 if !state.paused && state.store.config().reinstall_hooks {

@@ -118,17 +118,23 @@ impl PickerView {
         .detach();
     }
 
-    fn choose(&mut self, window: &mut Window) {
-        if self.selected.is_empty() {
+    /// The entries chosen and shown (those hidden by the filter are not added), once each, in the
+    /// order of the list
+    fn chosen(&self, cx: &App) -> Vec<String> {
+        let filter = self.filter.read(cx).value().to_lowercase();
+        let mut seen = HashSet::new();
+        self.windows
+            .iter()
+            .filter(|w| is_kept(w, &filter) && self.selected.contains(&w.entry) && seen.insert(w.entry.clone()))
+            .map(|w| w.entry.clone())
+            .collect()
+    }
+
+    fn choose(&mut self, window: &mut Window, cx: &App) {
+        let chosen = self.chosen(cx);
+        if chosen.is_empty() {
             return;
         }
-        let mut seen = HashSet::new();
-        let chosen: Vec<String> = self
-            .windows
-            .iter()
-            .filter(|w| self.selected.contains(&w.entry) && seen.insert(w.entry.clone()))
-            .map(|w| w.entry.clone())
-            .collect();
         let _ = self.sender.try_send(chosen);
         window.remove_window();
     }
@@ -138,6 +144,7 @@ impl Render for PickerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
         let filter = self.filter.read(cx).value().to_lowercase();
+        let chosen = self.chosen(cx);
         let rows = self
             .windows
             .iter()
@@ -172,7 +179,7 @@ impl Render for PickerView {
                         // A double click chooses it at once
                         if event.click_count() >= 2 {
                             view.selected.insert(entry.clone());
-                            view.choose(window);
+                            view.choose(window, cx);
                             return;
                         }
                         if !view.selected.remove(&entry) {
@@ -206,8 +213,15 @@ impl Render for PickerView {
                     .border_1()
                     .rounded_md()
                     .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary)
+                    .bg(cx.theme().background)
                     .children(rows),
+            )
+            // Where the chosen are added from (the path or the AUMID), as the Readme tells
+            .child(
+                div()
+                    .text_sm()
+                    .truncate()
+                    .child(if chosen.is_empty() { " ".to_owned() } else { chosen.join(", ") }),
             )
             .child(
                 div()
@@ -229,8 +243,8 @@ impl Render for PickerView {
                         Button::new("ok")
                             .primary()
                             .label(tr(lang, "OK"))
-                            .disabled(self.selected.is_empty())
-                            .on_click(cx.listener(|view, _, window, _| view.choose(window))),
+                            .disabled(chosen.is_empty())
+                            .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx))),
                     )
                     .child(
                         Button::new("cancel")
