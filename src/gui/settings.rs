@@ -162,8 +162,10 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
         return;
     }
     let lang = cx.global::<AppState>().lang();
+    // As wide as each sentence of the Japanese explanations is on a line (the longest beside a
+    // number: that of the drag threshold)
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(720.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(720.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some(window_title(lang).into()),
             ..Default::default()
