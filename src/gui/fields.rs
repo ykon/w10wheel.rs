@@ -4,11 +4,14 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::group_box::GroupBoxVariant;
-use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,11 +24,31 @@ pub(crate) fn config(cx: &App) -> &Config {
     cx.global::<AppState>().store.config()
 }
 
+/// The name of the setting in the properties file (key), shown over its item (dimmed too): to find
+/// it in the file and the Readme, as W10Wheel.NET
+pub(crate) fn keyed(key: &'static str, mut item: SettingItem) -> SettingItem {
+    if let SettingItem::Element { render, .. } = &mut item {
+        let inner = render.clone();
+        *render = Rc::new(move |options, window, cx| {
+            key_tooltip(key, true, inner(options, window, cx)).into_any_element()
+        });
+    }
+    item
+}
+
+fn key_tooltip(key: &'static str, shown: bool, row: impl IntoElement) -> impl IntoElement {
+    div()
+        .id(key)
+        .w_full()
+        .when(shown, |this| this.tooltip(move |window, cx| Tooltip::new(key).build(window, cx)))
+        .child(row)
+}
+
 /// A switch on the right, as the numbers and the lists to choose from: its title and its
 /// explanation on the left, the whole width (not in the narrow column of the titles of
-/// gpui-component: a long Japanese text would wrap)
+/// gpui-component: a long Japanese text would wrap). key: its name in the properties file (keyed)
 pub(crate) fn check(
-    id: &'static str,
+    key: &'static str,
     lang: UiLanguage,
     title: &'static str,
     tip: &'static str,
@@ -35,7 +58,7 @@ pub(crate) fn check(
 ) -> SettingItem {
     let on = Rc::new(on);
     let (title, tip) = (tr(lang, title), tr(lang, tip));
-    SettingItem::render(move |_, _, cx| {
+    let item = SettingItem::render(move |_, _, cx| {
         let on = on.clone();
         h_flex()
             .gap_4()
@@ -51,20 +74,21 @@ pub(crate) fn check(
                     }),
             )
             .child(
-                Switch::new(id)
+                Switch::new(key)
                     .accessibility_label(title)
                     .checked(value)
                     .disabled(!enabled)
                     .on_click(move |checked, _, cx| on(*checked, cx)),
             )
     })
-    .keywords([title, tip])
+    .keywords([title, tip]);
+    keyed(key, item)
 }
 
 /// A check box of a setting of the properties (most of them)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_setting(
-    id: &'static str,
+    key: &'static str,
     lang: UiLanguage,
     title: &'static str,
     tip: &'static str,
@@ -73,7 +97,7 @@ pub(crate) fn check_setting(
     set: fn(&mut Config, bool),
     enabled: bool,
 ) -> SettingItem {
-    check(id, lang, title, tip, get(config(cx)), enabled, move |v, cx| {
+    check(key, lang, title, tip, get(config(cx)), enabled, move |v, cx| {
         mutate_config(cx, |c| set(c, v))
     })
 }
@@ -82,7 +106,9 @@ pub(crate) fn check_setting(
 /// gpui-component (SettingField::number_input): its text is held to 60% of the width, which wraps
 /// the Japanese explanations. Each number typed is applied and stored at once, clamped to the
 /// range (the text is left as typed until the box loses the focus; "" shows the value then).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn number(
+    key: &'static str,
     lang: UiLanguage,
     title: &'static str,
     tip: &'static str,
@@ -97,13 +123,11 @@ pub(crate) fn number(
         None => format!("{low} - {high}"),
     }
     .into();
-    // Of the property (not of its text, which changes with the language)
-    let key = SharedString::from(format!("number-{title}"));
     let (title, tip) = (tr(lang, title), tr(lang, tip));
-    SettingItem::render(move |_, window, cx| {
+    let item = SettingItem::render(move |_, window, cx| {
         let value = get(config(cx));
         let loads = cx.global::<AppState>().loads;
-        let state = window.use_keyed_state(key.clone(), cx, |window, cx| {
+        let state = window.use_keyed_state(key, cx, |window, cx| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(value.to_string())
@@ -177,7 +201,8 @@ pub(crate) fn number(
                     ),
             )
     })
-    .keywords([title, tip])
+    .keywords([title, tip]);
+    keyed(key, item)
 }
 
 struct NumberState {
@@ -187,8 +212,12 @@ struct NumberState {
     _subscription: Subscription,
 }
 
-/// A list to choose from: (its value, its text) and the value chosen
+/// A list to choose from: (its value, its text) and the value chosen. Laid out here as the others
+/// (check, number): the name in the properties file is shown over it, not while its menu is open
+/// (it would cover the first choices).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn choice(
+    key: &'static str,
     lang: UiLanguage,
     title: &'static str,
     tip: &'static str,
@@ -197,19 +226,67 @@ pub(crate) fn choice(
     set: impl Fn(SharedString, &mut App) + 'static,
     enabled: bool,
 ) -> SettingItem {
-    let item = SettingItem::new(
-        tr(lang, title),
-        SettingField::scrollable_dropdown(options, get, set),
-    )
-    .disabled(!enabled);
-    // None without a text: an empty one would leave a line under the title
-    if tip.is_empty() { item } else { item.description(tr(lang, tip)) }
+    let set = Rc::new(set);
+    let options = Rc::new(options);
+    let (title, tip) = (tr(lang, title), if tip.is_empty() { "" } else { tr(lang, tip) });
+    SettingItem::render(move |_, window, cx| {
+        let menu_open = window.use_keyed_state(key, cx, |_, _| false);
+        let tooltip = !*menu_open.read(cx);
+        let chosen = get(cx);
+        let label = match options.iter().find(|(value, _)| *value == chosen) {
+            Some((_, label)) => label.clone(),
+            None => chosen.clone(),
+        };
+        let (set, options) = (set.clone(), options.clone());
+        let row = h_flex()
+            .gap_4()
+            .items_center()
+            .child(
+                v_flex()
+                    .when(!enabled, |this| this.opacity(0.5))
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(title))
+                    .when(!tip.is_empty(), |this| {
+                        this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
+                    }),
+            )
+            .child(
+                Button::new("choice")
+                    .accessibility_label(format!("{title}: {label}"))
+                    .label(label)
+                    .dropdown_caret(true)
+                    .outline()
+                    .disabled(!enabled)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        options
+                            .iter()
+                            .fold(menu, |menu, (value, label)| {
+                                let (value, set) = (value.clone(), set.clone());
+                                menu.item(
+                                    PopupMenuItem::new(label.clone())
+                                        .checked(value == chosen)
+                                        .on_click(move |_, _, cx| set(value.clone(), cx)),
+                                )
+                            })
+                            .scrollable(true)
+                    })
+                    .on_open_change(move |open, _, cx| {
+                        menu_open.update(cx, |menu_open, cx| {
+                            *menu_open = *open;
+                            cx.notify();
+                        });
+                    }),
+            );
+        key_tooltip(key, tooltip, row)
+    })
+    .keywords([title, tip])
 }
 
 /// One of a few (radio buttons: each its text, and whether it can be chosen), its explanation
-/// under them
+/// under them. key: its name in the properties file (keyed)
 pub(crate) fn radios(
-    id: &'static str,
+    key: &'static str,
     lang: UiLanguage,
     labels: Vec<(SharedString, bool)>,
     tip: &'static str,
@@ -221,12 +298,12 @@ pub(crate) fn radios(
     let tip = tr(lang, tip);
     // Found by the search: the choices and the explanation
     let keywords: Vec<SharedString> = labels.iter().map(|(label, _)| label.clone()).chain([tip.into()]).collect();
-    SettingItem::render(move |_, _, cx| {
+    let item = SettingItem::render(move |_, _, cx| {
         let on = on.clone();
         v_flex()
             .gap_1()
             .child(
-                RadioGroup::vertical(id)
+                RadioGroup::vertical(key)
                     .children(labels.iter().map(|(label, can)| {
                         Radio::new(label.clone()).label(label.clone()).disabled(!can)
                     }))
@@ -236,7 +313,8 @@ pub(crate) fn radios(
             )
             .child(explanation(tip, enabled, cx))
     })
-    .keywords(keywords)
+    .keywords(keywords);
+    keyed(key, item)
 }
 
 /// The kind of a note, as the .NET version: an explanation (Info), a setting that does not work as
