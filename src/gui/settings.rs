@@ -42,7 +42,6 @@ const PAGE_TITLES: [&str; 8] = [
     "H-Scroll Compatibility",
 ];
 
-const REINSTALL_HOOKS_TIP: &str = "W10Wheel gets the mouse input before other software that installs its hook again (e.g. X-Mouse Button Control)\nOff: software started later stays first (e.g. Grab and Move of PowerToys)";
 const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)";
 const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)";
 const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
@@ -163,8 +162,10 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
         return;
     }
     let lang = cx.global::<AppState>().lang();
+    // As wide as each sentence of the Japanese explanations is on a line (the longest beside a
+    // number: that of the drag threshold)
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(720.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(720.)), cx)),
         titlebar: Some(TitlebarOptions {
             title: Some(window_title(lang).into()),
             ..Default::default()
@@ -495,7 +496,7 @@ impl SettingsView {
                 "reinstall-hooks",
                 lang,
                 "Install the hooks again after a resume or an unlock",
-                REINSTALL_HOOKS_TIP,
+                "Helps prevent the triggers from stopping working after them",
                 cx,
                 |c| c.reinstall_hooks,
                 |c, v| c.reinstall_hooks = v,
