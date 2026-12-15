@@ -24,7 +24,7 @@ use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
 
 use super::dialog::{self, Level, Message};
 use gpui_kit::component::group_box::GroupBoxVariant;
-use super::fields::{Cards, Note, check, check_setting, choice, config, explanation, note, note_element, number, radios};
+use super::fields::{Cards, Note, check, check_setting, choice, config, explanation, keyed, note, note_element, number, radios};
 use super::{custom_table, lists};
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
@@ -420,6 +420,7 @@ impl SettingsView {
     fn general_page(&self, lang: UiLanguage, cx: &App) -> SettingPage {
         let cfg = config(cx);
         let language = choice(
+            "uiLanguage",
             lang,
             "Language",
             "The language of the menu and the dialogs",
@@ -435,6 +436,7 @@ impl SettingsView {
             true,
         );
         let priority = choice(
+            "processPriority",
             lang,
             "Priority",
             "The priority of the process of W10Wheel",
@@ -483,7 +485,7 @@ impl SettingsView {
         }
         cards = cards
             .card(check_setting(
-                "admin-check",
+                "adminCheck",
                 lang,
                 "Ask to restart as administrator at startup",
                 "Asked when W10Wheel is not running as administrator",
@@ -493,7 +495,7 @@ impl SettingsView {
                 true,
             ))
             .card(check_setting(
-                "reinstall-hooks",
+                "reinstallHooks",
                 lang,
                 "Install the hooks again after a resume or an unlock",
                 "Helps prevent the triggers from stopping working after them",
@@ -561,11 +563,12 @@ impl SettingsView {
         let mouse_on = !trigger.is_none();
         let last = self.last_mouse_trigger;
         let mouse = Cards::default()
-            .card(check("mouse", lang, "Mouse", MOUSE_TIP, mouse_on, true, move |on, cx| {
+            .card(check("firstTrigger", lang, "Mouse", MOUSE_TIP, mouse_on, true, move |on, cx| {
                 let next = if on { last } else { Trigger::None };
                 mutate_config(cx, |c| c.first_trigger = next);
             }))
             .item(choice(
+                "firstTrigger",
                 lang,
                 "Mouse trigger",
                 "",
@@ -585,7 +588,7 @@ impl SettingsView {
                 mouse_on,
             ))
             .card(check_setting(
-                "send-middle",
+                "sendMiddleClick",
                 lang,
                 "Send MiddleClick",
                 "The trigger pressed with Shift, Ctrl or Alt sends a middle click (Middle, X1, X2 only)",
@@ -595,7 +598,7 @@ impl SettingsView {
                 trigger.is_single(),
             ))
             .card(check_setting(
-                "dragged-lock",
+                "draggedLock",
                 lang,
                 "Dragged Lock",
                 "After a drag with a Drag trigger, scroll mode stays locked",
@@ -608,7 +611,7 @@ impl SettingsView {
 
         let kb_active = cfg.keyboard_hook && cfg.target_vk_code != TriggerKey::None;
         let keyboard = Cards::default()
-            .card(check("keyboard", lang, "Keyboard", KEYBOARD_TIP, kb_active, true, |on, cx| {
+            .card(check("keyboardHook", lang, "Keyboard", KEYBOARD_TIP, kb_active, true, |on, cx| {
                 mutate_config(cx, |c| {
                     c.keyboard_hook = on;
                     if on && c.target_vk_code == TriggerKey::None {
@@ -617,6 +620,7 @@ impl SettingsView {
                 })
             }))
             .item(choice(
+                "targetVKCode",
                 lang,
                 "Trigger key",
                 "",
@@ -636,6 +640,7 @@ impl SettingsView {
         let double = trigger.is_double();
         let times = Cards::default()
             .card(number(
+                "pollTimeout",
                 lang,
                 "Simultaneous press time",
                 "How long the LR, Left and Right triggers wait for the other button",
@@ -645,6 +650,7 @@ impl SettingsView {
                 double,
             ))
             .card(number(
+                "scrollLocktime",
                 lang,
                 "Scroll mode lock time",
                 "A trigger released within this time locks scroll mode",
@@ -654,6 +660,7 @@ impl SettingsView {
                 trigger.is_single() || double || kb_active,
             ))
             .card(number(
+                "dragThreshold",
                 lang,
                 "Drag threshold",
                 "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
@@ -697,7 +704,7 @@ fn ignore_drag_item(lang: UiLanguage, cx: &App) -> SettingItem {
     ];
     let title = tr(lang, "Not with");
     let tip = tr(lang, IGNORE_DRAG_TIP);
-    SettingItem::render(move |_, _, cx| {
+    let item = SettingItem::render(move |_, _, cx| {
         let boxes = ["Shift", "Ctrl", "Alt", "Win"].into_iter().enumerate().map(|(i, key)| {
             Checkbox::new(("ignore-drag", i))
                 .label(key)
@@ -723,7 +730,8 @@ fn ignore_drag_item(lang: UiLanguage, cx: &App) -> SettingItem {
             )
             .child(explanation(tip, enabled, cx))
     })
-    .keywords([title, tip])
+    .keywords([title, tip]);
+    keyed("ignoreDragWithShift, ignoreDragWithCtrl, ignoreDragWithAlt, ignoreDragWithWin", item)
 }
 
 fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
@@ -733,7 +741,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
         .group(
             Cards::default()
                 .card(check_setting(
-                    "cursor-change",
+                    "cursorChange",
                     lang,
                     "Cursor Change",
                     "Changes the cursor in scroll mode",
@@ -743,7 +751,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     true,
                 ))
                 .card(check_setting(
-                    "horizontal",
+                    "horizontalScroll",
                     lang,
                     "Horizontal Scroll",
                     "Scrolls horizontally too (disable it if you do not use it)",
@@ -753,7 +761,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     true,
                 ))
                 .card(check_setting(
-                    "reverse",
+                    "reverseScroll",
                     lang,
                     "Reverse Scroll (Flip)",
                     "Reverses the direction of the scroll",
@@ -763,7 +771,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     true,
                 ))
                 .card(check_setting(
-                    "swap",
+                    "swapScroll",
                     lang,
                     "Swap Scroll (V.H)",
                     "Swaps the vertical and the horizontal scroll",
@@ -776,6 +784,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
         .group(
             Cards::default()
                 .card(number(
+                    "verticalThreshold",
                     lang,
                     "Vertical scroll threshold",
                     "A vertical move up to this does not scroll",
@@ -785,6 +794,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     !vha_active,
                 ))
                 .card(number(
+                    "horizontalThreshold",
                     lang,
                     "Horizontal scroll threshold",
                     "A horizontal move up to this does not scroll\nToo small, the vertical scroll becomes hard to use",
@@ -828,7 +838,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
     Cards::new(tr(lang, PAGE_TITLES[3])).group(
         Cards::default()
             .card(check_setting(
-                "accel",
+                "accelTable",
                 lang,
                 "Enabled",
                 "Accelerates the scroll by the speed of the move, with the multipliers of the table",
@@ -838,7 +848,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 accel_used,
             ))
             .card(radios(
-                "accel-preset",
+                "accelMultiplier, customAccelTable",
                 lang,
                 labels,
                 "The multipliers of the table",
@@ -855,7 +865,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 },
             ))
             // The custom table as read or made: why it cannot be chosen, or its range; and Edit...
-            .item(SettingItem::render(move |_, _, cx| {
+            .item(keyed("customAccelThreshold, customAccelMultiplier", SettingItem::render(move |_, _, cx| {
                 h_flex()
                     .gap_4()
                     .items_center()
@@ -889,7 +899,7 @@ fn accel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 tr(lang, "Makes the custom table: the multiplier of each threshold of the move"),
                 tr(lang, "Threshold"),
                 tr(lang, "Multiplier"),
-            ]))
+            ])))
             .note(note(Note::Info, tr(lang, "Not used while Real Wheel Mode is enabled"))),
     )
     .build()
@@ -906,7 +916,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
         .group(
             Cards::default()
                 .card(check_setting(
-                    "real-wheel",
+                    "realWheelMode",
                     lang,
                     "Enabled",
                     "Scrolls as a real wheel does, a notch at a time (the accel table is not used)",
@@ -916,6 +926,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     true,
                 ))
                 .card(number(
+                    "wheelDelta",
                     lang,
                     "Wheel delta",
                     "The wheel value of a notch (a usual mouse sends 120)",
@@ -925,6 +936,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     rw,
                 ))
                 .card(number(
+                    "vWheelMove",
                     lang,
                     "Vertical move per notch",
                     "The vertical move made into a notch",
@@ -934,6 +946,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     rw,
                 ))
                 .card(number(
+                    "hWheelMove",
                     lang,
                     "Horizontal move per notch",
                     "The horizontal move made into a notch",
@@ -943,7 +956,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     rw && cfg.horizontal_scroll,
                 ))
                 .card(check_setting(
-                    "quick-first",
+                    "quickFirst",
                     lang,
                     "Quick first response",
                     "Sends the first notch whatever the move (else after half of the move)",
@@ -953,7 +966,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     rw,
                 ))
                 .card(check_setting(
-                    "quick-turn",
+                    "quickTurn",
                     lang,
                     "Quick turn response",
                     "Sends a notch at once when the move turns back, whatever the move",
@@ -968,7 +981,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
         .group(
             Cards::default()
                 .card(check(
-                    "notch-sound",
+                    "notchSound",
                     lang,
                     "Notch Sound",
                     "Plays a click for each notch of the vertical wheel",
@@ -982,6 +995,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     },
                 ))
                 .item(choice(
+                    "notchSoundType",
                     lang,
                     "Sound",
                     "",
@@ -999,6 +1013,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> SettingPage {
                     rw && cfg.notch_sound,
                 ))
                 .item(number(
+                    "notchSoundVolume",
                     lang,
                     "Notch sound volume",
                     "The volume of the notch sound (the volume mixer of Windows also sets it)",
@@ -1024,7 +1039,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
     Cards::new(tr(lang, PAGE_TITLES[5])).group(
         Cards::default()
             .card(check_setting(
-                "vha",
+                "vhAdjusterMode",
                 lang,
                 "Enabled",
                 "Scrolls in one direction at a time, vertical or horizontal",
@@ -1034,7 +1049,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 cfg.horizontal_scroll,
             ))
             .card(radios(
-                "vha-method",
+                "vhAdjusterMethod",
                 lang,
                 vec![(tr(lang, "Fixed").into(), true), (tr(lang, "Switching").into(), true)],
                 "Fixed: the direction of the larger first move\nSwitching: also switched by a move above the switching threshold",
@@ -1050,7 +1065,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 },
             ))
             .card(check_setting(
-                "first-prefer-v",
+                "firstPreferVertical",
                 lang,
                 "Prefer vertical first",
                 "The first direction prefers vertical",
@@ -1060,6 +1075,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 vha_active,
             ))
             .card(number(
+                "firstMinThreshold",
                 lang,
                 "First direction threshold",
                 "The first direction is decided by a move above this (smaller moves are ignored)",
@@ -1069,6 +1085,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> SettingPage {
                 vha_active,
             ))
             .card(number(
+                "switchingThreshold",
                 lang,
                 "Switching threshold",
                 "A move above this switches the direction (Switching)",

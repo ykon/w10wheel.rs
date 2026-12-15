@@ -7211,7 +7211,7 @@ dependencies = [
 
 [[package]]
 name = "w10wheel"
-version = "2.18.0"
+version = "2.19.0"
 dependencies = [
  "async-channel",
  "embed-resource",
