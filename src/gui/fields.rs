@@ -25,9 +25,11 @@ pub(crate) fn config(cx: &App) -> &Config {
 }
 
 /// The name of the setting in the properties file (key), shown over its item (dimmed too): to find
-/// it in the file and the Readme, as W10Wheel.NET
+/// it in the file and the Readme, as W10Wheel.NET; and found by the search
 pub(crate) fn keyed(key: &'static str, mut item: SettingItem) -> SettingItem {
-    if let SettingItem::Element { render, .. } = &mut item {
+    if let SettingItem::Element { render, keywords, .. } = &mut item {
+        // Added here: SettingItem::keywords replaces those of the item
+        keywords.push(key.into());
         let inner = render.clone();
         *render = Rc::new(move |options, window, cx| {
             key_tooltip(key, true, inner(options, window, cx)).into_any_element()
@@ -280,7 +282,7 @@ pub(crate) fn choice(
             );
         key_tooltip(key, tooltip, row)
     })
-    .keywords([title, tip])
+    .keywords([title, tip, key])
 }
 
 /// One of a few (radio buttons: each its text, and whether it can be chosen), its explanation
