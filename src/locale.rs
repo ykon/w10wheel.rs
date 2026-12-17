@@ -160,7 +160,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
 
         // General Page
         "Language" => "言語",
-        "English" => "英語",
         // The mouse triggers with how their buttons are pressed (as the .NET version)
         "LR (Left <<-->> Right)" => "LR (左 <<-->> 右)",
         "Left (Left -->> Right)" => "Left (左 -->> 右)",
@@ -183,7 +182,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         // Reset to defaults (its confirmation, as the .NET version)
         "Reset all the settings to their defaults?" => "すべての設定を既定値に戻しますか？",
         "The language and the custom table are kept." => "言語とカスタムテーブルの内容は変わりません。",
-        "Japanese" => "日本語",
         "Priority" => "プロセス優先度",
         "High" => "高",
         "Above Normal" => "通常以上",

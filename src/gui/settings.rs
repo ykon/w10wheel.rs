@@ -425,8 +425,9 @@ impl SettingsView {
             "Language",
             "The language of the menu and the dialogs",
             vec![
-                ("en".into(), tr(lang, "English").into()),
-                ("ja".into(), tr(lang, "Japanese").into()),
+                // Each in its own language: found by those who cannot read the one shown
+                ("en".into(), "English".into()),
+                ("ja".into(), "日本語".into()),
             ],
             |cx| config(cx).ui_language.as_property_value().into(),
             |value, cx| {
