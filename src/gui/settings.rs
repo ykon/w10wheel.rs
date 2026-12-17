@@ -279,18 +279,17 @@ impl Render for SettingsView {
             self.last_mouse_trigger = trigger;
         }
         let view = cx.entity();
-        // The settings without a use are shown then too (Cards)
-        let searching = !self.state.read(cx).query(cx).is_empty();
+        let query = self.state.read(cx).query(cx);
         let pages = vec![
-            self.general_page(lang, cx).build(searching),
-            self.trigger_page(lang, cx).build(searching),
-            scroll_page(lang, cx).build(searching),
-            accel_page(lang, cx).build(searching),
-            real_wheel_page(lang, cx).build(searching),
-            vh_adjuster_page(lang, cx).build(searching),
+            self.general_page(lang, cx).build(&query),
+            self.trigger_page(lang, cx).build(&query),
+            scroll_page(lang, cx).build(&query),
+            accel_page(lang, cx).build(&query),
+            real_wheel_page(lang, cx).build(&query),
+            vh_adjuster_page(lang, cx).build(&query),
             lists::page(lang, w10wheel::ListKind::Exclusions, &mut self.lists, view.clone(), cx),
             lists::page(lang, w10wheel::ListKind::HScroll, &mut self.lists, view, cx),
-            about_page(lang).build(searching),
+            about_page(lang).build(&query),
         ];
         v_flex()
             .size_full()
@@ -700,11 +699,11 @@ impl SettingsView {
             remap_paused.map(|button| remap_paused_text(lang, button))
         };
 
-        let mut page = Cards::new(tr(lang, PAGE_TITLES[1]));
-        if let Some(status) = status {
-            page = page.note(note(Note::Warning, status));
-        }
-        page.group(mouse).group(keyboard).group(times)
+        Cards::new(tr(lang, PAGE_TITLES[1]))
+            .note_if(status.is_some(), note(Note::Warning, status.unwrap_or_default()))
+            .group(mouse)
+            .group(keyboard)
+            .group(times)
     }
 }
 
