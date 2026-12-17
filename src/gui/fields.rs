@@ -483,16 +483,21 @@ impl Cards {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
-            sections: vec![Section::default()],
+            ..Default::default()
         }
     }
 
-    fn push(mut self, filled: bool, used: bool, item: SettingItem) -> Self {
-        let card = Card { filled, items: vec![CardItem { used, item }] };
-        match self.sections.last_mut() {
-            Some(section) => section.cards.push(card),
-            None => self.sections.push(Section { title: None, cards: vec![card] }),
+    /// The section the cards are added to: the last one, without a title if there is none yet
+    fn section(&mut self) -> &mut Section {
+        if self.sections.is_empty() {
+            self.sections.push(Section::default());
         }
+        let last = self.sections.len() - 1;
+        &mut self.sections[last]
+    }
+
+    fn push(mut self, filled: bool, used: bool, item: SettingItem) -> Self {
+        self.section().cards.push(Card { filled, items: vec![CardItem { used, item }] });
         self
     }
 
@@ -532,10 +537,7 @@ impl Cards {
 
     /// The cards of another part of the page, after these
     pub fn group(mut self, other: Cards) -> Self {
-        let cards = other.sections.into_iter().flat_map(|section| section.cards);
-        if let Some(section) = self.sections.last_mut() {
-            section.cards.extend(cards);
-        }
+        self.section().cards.extend(other.sections.into_iter().flat_map(|section| section.cards));
         self
     }
 
