@@ -359,11 +359,46 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
 /// The groups of a page as cards: each setting in a card of its own (Fill, set in Settings), with
 /// the items that belong to it (e.g. Mouse and its trigger), so that it is clear which text is of
 /// which setting; the notes of the page out of the cards
+///
+/// A setting without a use is not shown if it depends on a setting of its page (card_if, item_if:
+/// used), which shows it when it is turned on or chosen; it is disabled if it depends on something
+/// else (a setting of another page), which a text of the page tells. The search shows it also without
+/// a use, disabled: it was looked for.
 #[derive(Default)]
 pub(crate) struct Cards {
     title: Option<SharedString>,
-    groups: Vec<SettingGroup>,
-    card: Option<SettingGroup>,
+    cards: Vec<Card>,
+}
+
+/// A group of the page, and its items, each with whether it has a use now
+struct Card {
+    group: SettingGroup,
+    items: Vec<(bool, SettingItem)>,
+}
+
+impl Card {
+    fn build(self, searching: bool) -> SettingGroup {
+        let items = shown_items(self.items, searching);
+        if items.is_empty() {
+            return Self::hidden();
+        }
+        // Closer: gpui-component puts 16 px above and under each, which is wide between cards
+        self.group.items(items).my(px(-10.))
+    }
+
+    /// In the place of a card not shown, without a height: if the groups after it had other indexes,
+    /// the page would be scrolled to its top, and the box being edited would lose the focus
+    fn hidden() -> SettingGroup {
+        SettingGroup::new()
+            .variant(GroupBoxVariant::Normal)
+            .item(SettingItem::render(|_, _, _| div()))
+            .my(px(-16.))
+    }
+}
+
+/// The items that have a use, all of them while searching (those not found are hidden by the search)
+fn shown_items<T>(items: Vec<(bool, T)>, searching: bool) -> Vec<T> {
+    items.into_iter().filter(|(used, _)| *used || searching).map(|(_, item)| item).collect()
 }
 
 impl Cards {
@@ -374,55 +409,60 @@ impl Cards {
         }
     }
 
-    fn flush(&mut self) {
-        if let Some(card) = self.card.take() {
-            self.groups.push(card);
-        }
-    }
-
-    /// The groups of the page closer: gpui-component puts 16 px above and under each, which is
-    /// wide between cards
-    fn closer(group: SettingGroup) -> SettingGroup {
-        group.my(px(-10.))
+    fn push(mut self, group: SettingGroup, used: bool, item: SettingItem) -> Self {
+        self.cards.push(Card { group, items: vec![(used, item)] });
+        self
     }
 
     /// A card of a setting, starting with this item
-    pub fn card(mut self, item: SettingItem) -> Self {
-        self.flush();
-        self.card = Some(SettingGroup::new().item(item));
-        self
+    pub fn card(self, item: SettingItem) -> Self {
+        self.card_if(true, item)
+    }
+
+    /// As card, shown only while the setting has a use with the others of its page
+    pub fn card_if(self, used: bool, item: SettingItem) -> Self {
+        self.push(SettingGroup::new(), used, item)
     }
 
     /// A card with a title (e.g. Auto start, which the list of the pages also shows)
-    pub fn titled(mut self, title: impl Into<SharedString>, item: SettingItem) -> Self {
-        self.flush();
-        self.card = Some(SettingGroup::new().title(title).item(item));
-        self
+    pub fn titled(self, title: impl Into<SharedString>, item: SettingItem) -> Self {
+        self.push(SettingGroup::new().title(title), true, item)
     }
 
-    /// An item of the setting of the card (an option of it)
-    pub fn item(mut self, item: SettingItem) -> Self {
-        self.card = Some(self.card.take().unwrap_or_else(SettingGroup::new).item(item));
+    /// An item of the setting of the card just added (an option of it), shown only while it has a use
+    pub fn item_if(mut self, used: bool, item: SettingItem) -> Self {
+        if let Some(card) = self.cards.last_mut() {
+            card.items.push((used, item));
+        }
         self
     }
 
     /// A note of the page, out of the cards
-    pub fn note(mut self, item: SettingItem) -> Self {
-        self.flush();
-        self.groups.push(SettingGroup::new().variant(GroupBoxVariant::Normal).item(item));
-        self
+    pub fn note(self, item: SettingItem) -> Self {
+        self.push(SettingGroup::new().variant(GroupBoxVariant::Normal), true, item)
     }
 
     /// The cards of another part of the page, after these
-    pub fn group(mut self, mut other: Cards) -> Self {
-        self.flush();
-        other.flush();
-        self.groups.extend(other.groups);
+    pub fn group(mut self, other: Cards) -> Self {
+        self.cards.extend(other.cards);
         self
     }
 
-    pub fn build(mut self) -> SettingPage {
-        self.flush();
-        SettingPage::new(self.title.unwrap_or_default()).groups(self.groups.into_iter().map(Self::closer))
+    /// searching: the search box is not empty
+    pub fn build(self, searching: bool) -> SettingPage {
+        SettingPage::new(self.title.unwrap_or_default())
+            .groups(self.cards.into_iter().map(|card| card.build(searching)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_items;
+
+    #[test]
+    fn an_item_without_a_use_is_shown_only_while_searching() {
+        let items = || vec![(true, "switch"), (false, "option"), (true, "other")];
+        assert_eq!(shown_items(items(), false), ["switch", "other"]);
+        assert_eq!(shown_items(items(), true), ["switch", "option", "other"]);
     }
 }
