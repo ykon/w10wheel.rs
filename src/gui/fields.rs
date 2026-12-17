@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
@@ -18,6 +17,7 @@ use gpui_kit::*;
 use w10wheel::config::{Config, UiLanguage};
 use w10wheel::locale::tr;
 
+use super::switch::Switch;
 use crate::app::{AppState, mutate_config};
 
 pub(crate) fn config(cx: &App) -> &Config {
@@ -76,8 +76,7 @@ pub(crate) fn check(
                     }),
             )
             .child(
-                Switch::new(key)
-                    .accessibility_label(title)
+                Switch::new(key, title)
                     .checked(value)
                     .disabled(!enabled)
                     .on_click(move |checked, _, cx| on(*checked, cx)),

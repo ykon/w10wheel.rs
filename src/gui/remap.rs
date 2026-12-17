@@ -2,7 +2,6 @@
 //! settings, the changes are saved and applied only by Apply, and asked about when closed.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +14,7 @@ use w10wheel::{MouseButton, is_process_elevated};
 
 use super::dialog::{self, Level, Message, fit_height};
 use super::fields::{Note, note_element};
+use super::switch::Switch;
 use crate::app::{AppState, restart_admin, show_error};
 
 struct RemapView {
@@ -294,7 +294,7 @@ impl Render for RemapView {
             .w_full()
             .p_4()
             .gap_3()
-            .bg(cx.theme().background)
+            .bg(super::theme::window_background(cx))
             .text_color(cx.theme().foreground)
             .when(!admin, |this| {
                 this.child(
@@ -315,8 +315,8 @@ impl Render for RemapView {
                 )
             })
             .child(
-                Switch::new("enabled")
-                    .label(tr(lang, "Enable button remapping"))
+                Switch::new("enabled", tr(lang, "Enable button remapping"))
+                    .labeled()
                     .checked(self.enabled)
                     .disabled(!admin || asking)
                     .on_click(cx.listener(|view, checked: &bool, _, cx| {

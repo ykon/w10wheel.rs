@@ -151,7 +151,7 @@ pub(crate) fn fit_height(content: impl IntoElement, window: &mut Window, cx: &mu
     let asked = window.use_keyed_state("fit-height", cx, |_, _| Pixels::ZERO);
     div()
         .size_full()
-        .bg(cx.theme().background)
+        .bg(super::theme::window_background(cx))
         .child(content)
         .on_children_prepainted(move |bounds, window, cx| {
             let Some(content) = bounds.first() else {
@@ -226,7 +226,7 @@ impl Render for DialogView {
             .w_full()
             .p_4()
             .gap_3()
-            .bg(cx.theme().background)
+            .bg(super::theme::window_background(cx))
             .text_color(cx.theme().foreground)
             .child(
                 h_flex()
