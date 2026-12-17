@@ -55,11 +55,15 @@ impl Switch {
     }
 }
 
+fn by_mode(dark: u32, light: u32, cx: &App) -> Hsla {
+    rgba(if cx.theme().is_dark() { dark } else { light }).into()
+}
+
 /// The colors of the track, its outline and the thumb (ToggleSwitch_themeresources.xaml of WinUI)
 fn colors(checked: bool, disabled: bool, cx: &App) -> (Hsla, Hsla, Hsla) {
     let theme = cx.theme();
     let none = transparent_black();
-    let by_mode = |dark: u32, light: u32| Hsla::from(rgba(if theme.is_dark() { dark } else { light }));
+    let by_mode = |dark, light| by_mode(dark, light, cx);
     match (checked, disabled) {
         (true, false) => (theme.primary, none, theme.primary_foreground),
         (true, true) => (by_mode(0xffffff28, 0x00000037), none, by_mode(0xffffff87, 0xffffffff)),
@@ -72,6 +76,15 @@ fn colors(checked: bool, disabled: bool, cx: &App) -> (Hsla, Hsla, Hsla) {
     }
 }
 
+/// The colors of the track under the mouse, and pressed
+fn track_feedback(checked: bool, cx: &App) -> (Hsla, Hsla) {
+    if checked {
+        (cx.theme().primary_hover, cx.theme().primary_active)
+    } else {
+        (by_mode(0xffffff0b, 0x0000000f, cx), by_mode(0xffffff12, 0x00000018, cx))
+    }
+}
+
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_handle = window
@@ -80,6 +93,7 @@ impl RenderOnce for Switch {
             .clone();
         let focus_visible = focus_handle.is_focused(window) && window.last_input_was_keyboard();
         let (track, outline, thumb) = colors(self.checked, self.disabled, cx);
+        let (hover, active) = track_feedback(self.checked, cx);
         // The thumb, 4 px from the edges of the track (its outline included)
         let x = spring(
             (self.id.clone(), "thumb"),
@@ -100,6 +114,7 @@ impl RenderOnce for Switch {
             .flex()
             .items_center()
             .gap_2()
+            .when(self.disabled, |this| this.cursor_not_allowed())
             .child(
                 SwitchTrack::new((self.id, "track"))
                     .checked(self.checked)
@@ -115,11 +130,14 @@ impl RenderOnce for Switch {
                     .border_1()
                     .border_color(outline)
                     .bg(track)
+                    .when(!self.disabled, |this| {
+                        this.hover(|style| style.bg(hover)).active(|style| style.bg(active))
+                    })
                     .when(focus_visible, |this| this.focus_ring_style(window, cx))
                     .child(SwitchThumb::new(self.checked).relative().left(x).size(px(12.)).rounded(px(6.)).bg(thumb)),
             )
             .when(self.labeled, |this| {
-                this.child(div().min_w_0().text_color(text_color).child(self.name))
+                this.child(div().min_w_0().text_sm().text_color(text_color).child(self.name))
             })
     }
 }

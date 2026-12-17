@@ -133,7 +133,8 @@ fn set_colors(theme: &mut Theme, p: &Palette, accent: Hsla) {
     theme.button_active = p.control_active;
     theme.button_foreground = p.text;
     theme.secondary_foreground = p.text;
-    theme.accent = p.subtle;
+    // In dark, the ghost buttons under the mouse take half of it (gpui-component)
+    theme.accent = if theme.is_dark() { p.subtle.alpha(p.subtle.a * 2.) } else { p.subtle };
     theme.accent_foreground = p.text;
 
     // As AccentFillColorSecondary (hover) and Tertiary (pressed)
@@ -147,6 +148,7 @@ fn set_colors(theme: &mut Theme, p: &Palette, accent: Hsla) {
     theme.button_primary_active = active;
     theme.button_primary_foreground = p.on_accent;
     theme.ring = accent;
+    theme.drag_border = accent;
     theme.caret = p.text;
     theme.selection = accent.opacity(0.4);
     theme.link = accent;
