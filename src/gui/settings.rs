@@ -6,7 +6,6 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingItem, SettingPage, Settings, SettingsState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,6 +24,7 @@ use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
 use super::dialog::{self, Level, Message};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use super::fields::{Cards, Note, check, check_setting, choice, config, explanation, keyed, note, note_element, number, radios};
+use super::switch::Switch;
 use super::{custom_table, lists};
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
@@ -291,7 +291,7 @@ impl Render for SettingsView {
         ];
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(super::theme::window_background(cx))
             .text_color(cx.theme().foreground)
             .child(profile_bar(lang, cx))
             .child(div().flex_1().min_h_0().child(Settings::new("settings")
@@ -425,8 +425,9 @@ impl SettingsView {
             "Language",
             "The language of the menu and the dialogs",
             vec![
-                ("en".into(), tr(lang, "English").into()),
-                ("ja".into(), tr(lang, "Japanese").into()),
+                // Each in its own language: found by those who cannot read the one shown
+                ("en".into(), "English".into()),
+                ("ja".into(), "日本語".into()),
             ],
             |cx| config(cx).ui_language.as_property_value().into(),
             |value, cx| {
@@ -538,8 +539,7 @@ impl SettingsView {
                         }),
                 )
                 .child(
-                    Switch::new("autostart")
-                        .accessibility_label(title)
+                    Switch::new("autostart", title)
                         .checked(registered)
                         .disabled(!can_change)
                         .on_click(move |on, _, cx| {

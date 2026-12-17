@@ -390,7 +390,7 @@ impl Render for CustomTableView {
             .size_full()
             .p_4()
             .gap_2()
-            .bg(cx.theme().background)
+            .bg(super::theme::window_background(cx))
             .text_color(cx.theme().foreground)
             .child(
                 div()
