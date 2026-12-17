@@ -206,6 +206,9 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",
         "Scrolling is disabled" => "スクロール機能が無効になっています",
+        "A left click is lost if the mouse moves even slightly (Drag threshold: 3 or more is recommended)" => {
+            "わずかに動いただけで左クリックが効かなくなります (ドラッグ閾値は 3 以上を推奨)"
+        }
         "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)" => {
             "スクロールモードを始めるマウスのボタンです\nオフにするとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
         }
@@ -307,7 +310,9 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "一回分のホイール値です (通常のマウスは 120)"
         }
         "The vertical move made into a notch" => "一回分の縦スクロールに変換する移動量です",
-        "The horizontal move made into a notch" => "一回分の横スクロールに変換する移動量です",
+        "The horizontal move made into a notch\nUsed when Horizontal Scroll is enabled" => {
+            "一回分の横スクロールに変換する移動量です\n横スクロールが有効な場合に使われます"
+        }
         "Sends the first notch whatever the move (else after half of the move)" => {
             "移動量に関係なく最初の一回分を送ります (無効の場合は半分の移動量)"
         }

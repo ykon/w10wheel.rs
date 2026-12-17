@@ -2,6 +2,7 @@
 //! list to choose from, a note. Each reads the settings as they are, and a change is applied and
 //! stored at once (mutate_config).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
@@ -9,8 +10,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
-use gpui_kit::component::group_box::GroupBoxVariant;
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _};
+use gpui_kit::component::setting::{RenderOptions, SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -356,73 +357,209 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
         .child(text)
 }
 
-/// The groups of a page as cards: each setting in a card of its own (Fill, set in Settings), with
-/// the items that belong to it (e.g. Mouse and its trigger), so that it is clear which text is of
-/// which setting; the notes of the page out of the cards
+/// A page as cards: each setting in a card of its own (filled), with the items that belong to it
+/// (e.g. Mouse and its trigger), so that it is clear which text is of which setting; the notes of the
+/// page out of the cards
+///
+/// A setting without a use is not shown if it depends on a setting of its page (card_if, item_if:
+/// used), which shows it when it is turned on or chosen; it is disabled if it depends on something
+/// else (a setting of another page), which a text of the page tells. The search shows it also without
+/// a use, disabled: it was looked for.
+///
+/// All the cards are drawn here as one item of gpui-component. Its page is a list of the groups, which
+/// keeps the height of those out of the window: one not shown before, then shown under the window,
+/// could not be scrolled to. And with a group more or less the page is scrolled to its top.
 #[derive(Default)]
 pub(crate) struct Cards {
+    title: SharedString,
+    sections: Vec<Section>,
+}
+
+/// Cards with a title or not (e.g. Libraries, which the list of the pages also shows)
+#[derive(Default)]
+struct Section {
     title: Option<SharedString>,
-    groups: Vec<SettingGroup>,
-    card: Option<SettingGroup>,
+    cards: Vec<Card>,
+}
+
+struct Card {
+    filled: bool,
+    items: Vec<CardItem>,
+}
+
+struct CardItem {
+    /// Whether it has a use now
+    used: bool,
+    item: SettingItem,
+}
+
+impl CardItem {
+    fn is_shown(&self, query: &str) -> bool {
+        match &self.item {
+            SettingItem::Element { keywords, .. } => is_shown(self.used, keywords, query),
+            SettingItem::Item { .. } => unreachable!("the items are all SettingItem::render"),
+        }
+    }
+
+    fn render(&self, options: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
+        match &self.item {
+            SettingItem::Element { render, .. } => render(options, window, cx),
+            SettingItem::Item { .. } => unreachable!("the items are all SettingItem::render"),
+        }
+    }
+}
+
+/// An item is shown while it has a use; while searching (query), if it is found
+fn is_shown(used: bool, keywords: &[SharedString], query: &str) -> bool {
+    if query.is_empty() {
+        return used;
+    }
+    let query = query.to_lowercase();
+    keywords.iter().any(|keyword| keyword.to_lowercase().contains(&query))
+}
+
+impl Section {
+    fn build(self, query: &SharedString) -> SettingGroup {
+        let Self { title, cards } = self;
+        // Closer: gpui-component puts 16 px above and under each group
+        let mut group = SettingGroup::new().variant(GroupBoxVariant::Normal).gap_3().my(px(-10.));
+        if let Some(title) = title {
+            group = group.title(title);
+        }
+        // Without an item, the group is not shown
+        if !cards.iter().flat_map(|card| &card.items).any(|item| item.is_shown(query)) {
+            return group;
+        }
+        let searched = query.clone();
+        let item = SettingItem::render(move |options, window, cx| {
+            // The item that Tab has moved to (its card, its index), to be scrolled to: it may be out of
+            // the window
+            let to_show = window.use_keyed_state("to-show", cx, |_, _| Rc::new(Cell::new(None::<(usize, usize)>)));
+            let to_show = to_show.read(cx).clone();
+            // Those not shown keep their index: the box being edited would lose the focus if that of its
+            // card changed
+            let cards = cards.iter().enumerate().filter_map(|(card_ix, card)| {
+                let items: Vec<_> = card
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.is_shown(&searched))
+                    .map(|(ix, item)| {
+                        let at = (card_ix, ix);
+                        let (tabbed_to, scroll_to) = (to_show.clone(), to_show.clone());
+                        div()
+                            .on_children_prepainted(move |bounds, window, _| {
+                                if scroll_to.get() == Some(at)
+                                    && let Some(bounds) = bounds.first()
+                                {
+                                    scroll_to.set(None);
+                                    // With the padding of the card
+                                    window.request_autoscroll(bounds.dilate(px(16.)));
+                                }
+                            })
+                            .id(("item", ix))
+                            .w_full()
+                            .on_key_up(move |event, window, _| {
+                                if event.keystroke.key == "tab" {
+                                    tabbed_to.set(Some(at));
+                                    window.refresh();
+                                }
+                            })
+                            .child(item.render(options, window, cx))
+                    })
+                    .collect();
+                let variant = if card.filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
+                (!items.is_empty())
+                    .then(|| GroupBox::new().id(("card", card_ix)).with_variant(variant).children(items))
+            });
+            v_flex().gap_3().children(cards.collect::<Vec<_>>())
+        });
+        // What is found is chosen here: found by gpui-component whatever is searched
+        group.item(item.keywords([query.clone()]))
+    }
 }
 
 impl Cards {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
-            title: Some(title.into()),
+            title: title.into(),
             ..Default::default()
         }
     }
 
-    fn flush(&mut self) {
-        if let Some(card) = self.card.take() {
-            self.groups.push(card);
+    /// The section the cards are added to: the last one, without a title if there is none yet
+    fn section(&mut self) -> &mut Section {
+        if self.sections.is_empty() {
+            self.sections.push(Section::default());
         }
+        let last = self.sections.len() - 1;
+        &mut self.sections[last]
     }
 
-    /// The groups of the page closer: gpui-component puts 16 px above and under each, which is
-    /// wide between cards
-    fn closer(group: SettingGroup) -> SettingGroup {
-        group.my(px(-10.))
+    fn push(mut self, filled: bool, used: bool, item: SettingItem) -> Self {
+        self.section().cards.push(Card { filled, items: vec![CardItem { used, item }] });
+        self
     }
 
     /// A card of a setting, starting with this item
-    pub fn card(mut self, item: SettingItem) -> Self {
-        self.flush();
-        self.card = Some(SettingGroup::new().item(item));
-        self
+    pub fn card(self, item: SettingItem) -> Self {
+        self.card_if(true, item)
     }
 
-    /// A card with a title (e.g. Auto start, which the list of the pages also shows)
+    /// As card, shown only while the setting has a use with the others of its page
+    pub fn card_if(self, used: bool, item: SettingItem) -> Self {
+        self.push(true, used, item)
+    }
+
+    /// A card with a title (e.g. Libraries, which the list of the pages also shows)
     pub fn titled(mut self, title: impl Into<SharedString>, item: SettingItem) -> Self {
-        self.flush();
-        self.card = Some(SettingGroup::new().title(title).item(item));
-        self
+        self.sections.push(Section { title: Some(title.into()), cards: Vec::new() });
+        self.card(item)
     }
 
-    /// An item of the setting of the card (an option of it)
-    pub fn item(mut self, item: SettingItem) -> Self {
-        self.card = Some(self.card.take().unwrap_or_else(SettingGroup::new).item(item));
+    /// An item of the setting of the card just added (an option of it), shown only while it has a use
+    pub fn item_if(mut self, used: bool, item: SettingItem) -> Self {
+        if let Some(card) = self.sections.last_mut().and_then(|section| section.cards.last_mut()) {
+            card.items.push(CardItem { used, item });
+        }
         self
     }
 
     /// A note of the page, out of the cards
-    pub fn note(mut self, item: SettingItem) -> Self {
-        self.flush();
-        self.groups.push(SettingGroup::new().variant(GroupBoxVariant::Normal).item(item));
-        self
+    pub fn note(self, item: SettingItem) -> Self {
+        self.note_if(true, item)
+    }
+
+    /// As note, shown only while it applies
+    pub fn note_if(self, used: bool, item: SettingItem) -> Self {
+        self.push(false, used, item)
     }
 
     /// The cards of another part of the page, after these
-    pub fn group(mut self, mut other: Cards) -> Self {
-        self.flush();
-        other.flush();
-        self.groups.extend(other.groups);
+    pub fn group(mut self, other: Cards) -> Self {
+        self.section().cards.extend(other.sections.into_iter().flat_map(|section| section.cards));
         self
     }
 
-    pub fn build(mut self) -> SettingPage {
-        self.flush();
-        SettingPage::new(self.title.unwrap_or_default()).groups(self.groups.into_iter().map(Self::closer))
+    /// query: the text of the search box
+    pub fn build(self, query: &SharedString) -> SettingPage {
+        SettingPage::new(self.title).groups(self.sections.into_iter().map(|section| section.build(query)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_shown;
+
+    #[test]
+    fn an_item_without_a_use_is_shown_only_if_searched_for() {
+        let keywords = ["Dragged Lock".into(), "draggedLock".into()];
+        assert!(is_shown(true, &keywords, ""));
+        assert!(!is_shown(false, &keywords, ""));
+        assert!(is_shown(false, &keywords, "dragged l"));
+        assert!(!is_shown(true, &keywords, "wheel"));
+        // A note: not found
+        assert!(is_shown(true, &[], ""));
+        assert!(!is_shown(true, &[], "wheel"));
     }
 }
