@@ -20,7 +20,7 @@ pub enum ResendKind {
     /// Nothing to tell of it: the click of the waiting button released at another point than its
     /// down (send_diff_point_click)
     Plain = 0,
-    /// A down sent alone: resent (the LR wait ended with no pair), or sent as another button
+    /// A down sent alone: resent (the pair wait ended with no pair), or sent as another button
     /// (remapped)
     Down = 1,
     /// The up of such a down: resent as its physical up was dropped as a lone up, or sent as
