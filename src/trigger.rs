@@ -897,7 +897,7 @@ impl TriggerEngine {
         if let Some(wait) = self.lr_wait {
             if btn == wait.button {
                 self.end_lr_wait(host);
-            } else if self.is_second_double_button(btn, wait.button) {
+            } else if self.is_pair_button(btn) {
                 self.end_lr_wait(host);
                 self.up_owners.set(wait.button, UpOwner::Trigger);
                 self.up_owners.set(btn, UpOwner::Trigger);
@@ -933,7 +933,7 @@ impl TriggerEngine {
         // is still suppressed. Not a button of the pair pressed again after its up was seen (the
         // other button still holds the scroll): that press passes below.
         let held = self.is_single_scroll_owner(btn)
-            || (self.config.trigger.first_trigger.is_double() && btn.is_lr() && up_of_trigger);
+            || (self.is_pair_button(btn) && up_of_trigger);
         if held
             && self.is_pressed_mouse_scroll()
             && let Some(scroll) = &mut self.scroll
@@ -953,7 +953,7 @@ impl TriggerEngine {
         }
 
         if trigger.is_double() {
-            if self.is_first_double_button(btn) {
+            if self.starts_pair_wait(btn) {
                 if self.is_mouse_scroll() {
                     // The pressed scroll mode of the pair (a released one has ended above): a
                     // button of it pressed again after its up passes, and so does its up, as in
@@ -1108,6 +1108,7 @@ impl TriggerEngine {
         time: u32,
         host: &mut impl TriggerHost,
     ) {
+        let of_pair = self.is_pair_button(btn);
         let Some(scroll) = &mut self.scroll else {
             return;
         };
@@ -1117,7 +1118,7 @@ impl TriggerEngine {
         let within_locktime =
             time.wrapping_sub(scroll.started_at) <= self.config.trigger.scroll_locktime_ms;
         match &mut scroll.kind {
-            ScrollKind::Double { first_up_seen } if btn.is_lr() => {
+            ScrollKind::Double { first_up_seen } if of_pair => {
                 if !*first_up_seen {
                     *first_up_seen = true;
                 } else if within_locktime {
@@ -1589,21 +1590,19 @@ impl TriggerEngine {
         self.scroll.as_ref().is_some_and(|s| !s.released && !s.is_keyboard())
     }
 
-    fn is_first_double_button(&self, btn: MouseButton) -> bool {
-        match self.config.trigger.first_trigger {
-            Trigger::Lr => btn.is_lr(),
-            Trigger::Left => btn == MouseButton::Left,
-            Trigger::Right => btn == MouseButton::Right,
-            _ => false,
-        }
+    /// One of the two buttons of the double trigger
+    fn is_pair_button(&self, btn: MouseButton) -> bool {
+        MouseButton::pair_from_trigger(self.config.trigger.first_trigger)
+            .is_some_and(|pair| pair.contains(&btn))
     }
 
-    fn is_second_double_button(&self, btn: MouseButton, first_btn: MouseButton) -> bool {
+    /// A press of the button alone starts the wait for the other one: either of the pair, but only
+    /// the trigger's own button for Left and Right
+    fn starts_pair_wait(&self, btn: MouseButton) -> bool {
         match self.config.trigger.first_trigger {
-            Trigger::Lr => first_btn.other_lr() == Some(btn),
-            Trigger::Left => first_btn == MouseButton::Left && btn == MouseButton::Right,
-            Trigger::Right => first_btn == MouseButton::Right && btn == MouseButton::Left,
-            _ => false,
+            Trigger::Left => btn == MouseButton::Left,
+            Trigger::Right => btn == MouseButton::Right,
+            _ => self.is_pair_button(btn),
         }
     }
 }

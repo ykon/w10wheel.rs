@@ -73,14 +73,10 @@ impl MouseButton {
         self as usize
     }
 
-    pub const fn is_lr(self) -> bool {
-        matches!(self, Self::Left | Self::Right)
-    }
-
-    pub const fn other_lr(self) -> Option<Self> {
-        match self {
-            Self::Left => Some(Self::Right),
-            Self::Right => Some(Self::Left),
+    /// The two buttons of a double trigger, pressed together
+    pub const fn pair_from_trigger(trigger: Trigger) -> Option<[Self; 2]> {
+        match trigger {
+            Trigger::Lr | Trigger::Left | Trigger::Right => Some([Self::Left, Self::Right]),
             _ => None,
         }
     }
