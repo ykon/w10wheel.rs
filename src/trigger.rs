@@ -1612,6 +1612,8 @@ impl TriggerEngine {
 mod tests {
     use super::*;
 
+    mod pairs;
+
     const VK_PAUSE: u32 = 0x13;
 
     #[derive(Debug, PartialEq)]
