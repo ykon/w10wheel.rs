@@ -137,7 +137,7 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
 - **トリガー・入力**:
   - **マウスのトリガー（12 種類）**: `LR` / `Left` / `Right`（`pollTimeout` の同時押し判定）、`Middle` / `X1` / `X2`（`scrollLocktime` による固定、`sendMiddleClick`）、`LeftDrag` / `RightDrag` / `MiddleDrag` / `X1Drag` / `X2Drag`（`draggedLock`、`dragThreshold`、動かさずに離したらクリックを再送、`ignoreDragWithShift` / `Ctrl` / `Alt` / `Win` で選んだ修飾キーが押下時に押されていれば、除外ウィンドウと同じく押下も離したときもそのまま通す）、`None`。
   - **キーボードトリガー**: `WH_KEYBOARD_LL` による 23 キーから選択（押し続けた時のリピートは抑止。`VK_PAUSE` も他のキーと同じ）、マウスとキーボードのトリガーの相互キャンセル。他のソフトが送ったキーは扱いません。
-  - **ボタンのリマップ**: `%USERPROFILE%\.W10Wheel.remap`（.NET 版と共通、すべてのプロファイルで共通、起動時だけ読み込み）の設定で、トリガーを通ったボタンを別のボタン（または無効）として送ります。トリガーは物理的なボタンで判定し、LR トリガーなどが再送するボタンやクリックも置き換えます（`sendMiddleClick` の中クリックは除く）。送ったボタンは `dwExtraInfo` のタグに元の物理ボタンを持ち、押下をそのボタンで追跡します。管理者として実行しているときだけ有効で、設定は専用のダイアログの「適用」で保存・反映します。設定の適用やトリガーによる停止、入力の喪失、終了のときは、押したままの置き換え先を離します。
+  - **ボタンのリマップ**: `%USERPROFILE%\.W10Wheel.remap`（.NET 版と共通、すべてのプロファイルで共通、起動時だけ読み込み）の設定で、トリガーを通ったボタンを別のボタン（または無効）として送ります。トリガーは物理的なボタンで判定し、LR トリガーなどが再送するボタンやクリックも置き換えます（`sendMiddleClick` の中クリックは除く）。送ったボタンは `dwExtraInfo` のタグに元の物理ボタンを持ち、押下をそのボタンで追跡します。管理者として実行しているときだけ有効で、設定は専用のダイアログの「適用」で保存・反映します。設定の適用やトリガーによる停止、Esc や `--sendInitState` による初期化、入力の喪失、終了のときは、押したままの置き換え先を離します。
   - **入力の送信**: `dwExtraInfo` にタグを付けた送信（クリックの間隔、送れなかった Up の再送、重複や単独の Up の抑止）、Escape を押しながらのクリックで状態を初期化。
 - **スクロール**:
   - **通常のモードとアクセルテーブル**: `accelTable`, `accelMultiplier`（`M5`〜`M9`）, `customAccelTable` / `customAccelThreshold` / `customAccelMultiplier`, `verticalThreshold`, `horizontalThreshold`
