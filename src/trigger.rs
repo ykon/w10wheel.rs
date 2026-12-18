@@ -545,6 +545,9 @@ enum MouseRecords {
     /// The LR wait is ended, and the triggers' records of the buttons (UpOwners) are reset. The
     /// presses are still known (ButtonTracker): the up of a suppressed down is still suppressed.
     Reset,
+    /// As Reset, and the buttons held as others are released, as Apply releases them: their
+    /// physical ups, still to come, are dropped (release_all_remapped)
+    Release,
     /// As Reset, and the presses are forgotten too (ButtonTracker::forget_presses): their ups may
     /// have been missed.
     Forget,
@@ -562,14 +565,15 @@ enum KeyRecords {
 
 /// What an event ends and forgets, all in one place:
 ///
-/// | Reset              | scroll   | mouse  | keys   |
-/// |--------------------|----------|--------|--------|
-/// | INIT_STATE         | Any      | Reset  | LoneUp |
-/// | INPUT_LOST         | Any      | Forget | Clear  |
-/// | PAUSE              | Any      | Forget | Clear  |
-/// | MOUSE_HOOK_LOST    | Mouse    | Forget | Keep   |
-/// | KEYBOARD_HOOK_GONE | Keyboard | Keep   | Clear  |
-/// | LOAD               | Any      | Keep   | Keep   |
+/// | Reset              | scroll   | mouse   | keys   |
+/// |--------------------|----------|---------|--------|
+/// | INIT_STATE         | Any      | Release | LoneUp |
+/// | TRIGGER_CHANGED    | Any      | Reset   | LoneUp |
+/// | INPUT_LOST         | Any      | Forget  | Clear  |
+/// | PAUSE              | Any      | Forget  | Clear  |
+/// | MOUSE_HOOK_LOST    | Mouse    | Forget  | Keep   |
+/// | KEYBOARD_HOOK_GONE | Keyboard | Keep    | Clear  |
+/// | LOAD               | Any      | Keep    | Keep   |
 #[derive(Clone, Copy, Debug)]
 struct Reset {
     scroll: EndScroll,
@@ -578,8 +582,17 @@ struct Reset {
 }
 
 impl Reset {
-    /// init_state: all is ended, and nothing seen was missed
+    /// init_state: all is ended, and the buttons held as others are released. The up of the
+    /// button pressed may have been missed (e.g. released over a window of a higher integrity
+    /// level), and the button sent for it would stay pressed.
     const INIT_STATE: Self = Self {
+        scroll: EndScroll::Any,
+        mouse: MouseRecords::Release,
+        keys: KeyRecords::LoneUp,
+    };
+    /// set_config with another trigger: all is ended, and nothing seen was missed (a button held
+    /// as another is released at its physical up, unless the trigger pauses the mapping)
+    const TRIGGER_CHANGED: Self = Self {
         scroll: EndScroll::Any,
         mouse: MouseRecords::Reset,
         keys: KeyRecords::LoneUp,
@@ -846,11 +859,12 @@ impl TriggerEngine {
         true
     }
 
-    /// The presses held as other buttons are released, not continued: the mapping changed, their
-    /// ups may have been missed, or the exit. `drop_up` (the mapping changed): their physical ups,
-    /// when they come, are dropped, as no down of their buttons reached the application (as .NET,
-    /// Windows.resetRemapState). Not when the ups may have been missed (Windows.forgetPresses):
-    /// the up of a press made meanwhile, whose down reached the application, passes.
+    /// The presses held as other buttons are released, not continued: the mapping changed, the
+    /// state initialized (init_state), their ups may have been missed, or the exit. `drop_up` (the
+    /// mapping changed, or the state initialized): their physical ups, when they come, are
+    /// dropped, as no down of their buttons reached the application (as .NET,
+    /// Windows.resetRemapState). Not when the presses are forgotten (Windows.forgetPresses): the
+    /// up of a press made meanwhile, whose down reached the application, passes.
     fn release_all_remapped(&mut self, drop_up: bool, host: &mut impl TriggerHost) {
         let point = host.cursor_pos();
         for btn in MouseButton::ALL {
@@ -1381,14 +1395,13 @@ impl TriggerEngine {
             self.release_all_remapped(true, host);
         }
         if trigger_changed {
-            self.init_state(host);
+            self.reset(Reset::TRIGGER_CHANGED, host);
         } else if self.scroll.is_some() && !self.config.scroll.cursor_change {
             self.update_cursor_axis(None, host);
         }
     }
 
-    /// --sendInitState, the trigger changed, Escape down at a button's up, the
-    /// exit: see Reset::INIT_STATE
+    /// --sendInitState, Escape down at a button's up, the exit: see Reset::INIT_STATE
     pub fn init_state(&mut self, host: &mut impl TriggerHost) {
         self.reset(Reset::INIT_STATE, host);
     }
@@ -1462,10 +1475,9 @@ impl TriggerEngine {
         self.reset(Reset::LOAD, host);
     }
 
-    /// At the exit, before the sender closes: the buttons held as others are released too
+    /// At the exit, before the sender closes (the buttons held as others are released too)
     pub fn shutdown(&mut self, host: &mut impl TriggerHost) {
         self.init_state(host);
-        self.release_all_remapped(true, host);
     }
 
     /// Ends the LR wait and the scroll, and forgets the records, as `reset` tells (see Reset)
@@ -1483,14 +1495,17 @@ impl TriggerEngine {
         }
         match reset.mouse {
             MouseRecords::Keep => {}
-            MouseRecords::Reset | MouseRecords::Forget => {
+            MouseRecords::Reset => self.up_owners.reset(),
+            MouseRecords::Release => {
                 self.up_owners.reset();
-                if reset.mouse == MouseRecords::Forget {
-                    // Their ups may have been missed: the buttons they are held as are released
-                    // first, as .NET (Windows.forgetPresses)
-                    self.release_all_remapped(false, host);
-                    self.tracker.forget_presses();
-                }
+                self.release_all_remapped(true, host);
+            }
+            MouseRecords::Forget => {
+                self.up_owners.reset();
+                // Their ups may have been missed: the buttons they are held as are released
+                // first, as .NET (Windows.forgetPresses)
+                self.release_all_remapped(false, host);
+                self.tracker.forget_presses();
             }
         }
         match reset.keys {
@@ -2392,6 +2407,16 @@ mod tests {
                 HookDecision::Pass
             );
         }
+        // Raw Input registered again: the pair starts the scroll
+        host.raw_input_fails = false;
+        for (btn, time) in [(MouseButton::Left, 300), (MouseButton::Right, 320)] {
+            assert_eq!(
+                engine.handle_mouse(phys_mouse(HookMouseKind::Down(btn), 1, 2, time), &mut host),
+                HookDecision::Suppress
+            );
+        }
+        assert!(engine.is_scrolling());
+        host.raw_input_fails = true;
 
         // Keyboard trigger: the key passes, and so do its repeats and its up.
         let cfg = Config {
@@ -4331,6 +4356,80 @@ mod tests {
         assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 200), HookDecision::Pass);
         assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 250), HookDecision::Pass);
         assert_eq!(host.take_calls(), vec![]);
+    }
+
+    #[test]
+    fn remap_escape_and_a_click_release_a_held_button_its_up_missed_or_still_to_come() {
+        use HookMouseKind::{Down, Up};
+
+        for up_missed in [true, false] {
+            let (mut engine, tags, mut host) = remap_engine(Trigger::Middle, [NC, NC, NC, to(MouseButton::Right), NC]);
+            phys(&mut engine, &mut host, Down(MouseButton::X1), 100);
+            let down = host.take_calls();
+            feed_back(&mut engine, &mut host, &down);
+
+            host.escape_down = true;
+            assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::Left), 500), HookDecision::Pass);
+            assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::Left), 550), HookDecision::Pass);
+            host.escape_down = false;
+            let release = host.take_calls();
+            assert_eq!(
+                release,
+                vec![HostCall::Up(MouseButton::Right, host.cursor, tags.encode(ResendKind::Release, MouseButton::X1, 1))]
+            );
+            assert_eq!(feed_back(&mut engine, &mut host, &release), vec![HookDecision::Pass]);
+
+            if up_missed {
+                // The next press is remapped as usual, nothing more released for the old one
+                assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::X1), 700), HookDecision::Suppress);
+                let again = host.take_calls();
+                assert!(matches!(again.as_slice(), [HostCall::Down(MouseButton::Right, ..)]), "{again:?}");
+                feed_back(&mut engine, &mut host, &again);
+                assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 750), HookDecision::Suppress);
+                assert!(matches!(host.take_calls().as_slice(), [HostCall::Up(MouseButton::Right, ..)]));
+            } else {
+                // Its X1 down never reached the application
+                assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::X1), 700), HookDecision::Suppress);
+                assert_eq!(host.take_calls(), vec![]);
+            }
+        }
+    }
+
+    #[test]
+    fn remap_lr_down_resent_as_another_button_is_released_by_init_state_but_not_by_a_trigger_change() {
+        use HookMouseKind::{Down, Up};
+
+        for by_init_state in [true, false] {
+            let (mut engine, tags, mut host) =
+                remap_engine(Trigger::Lr, [to(MouseButton::Middle), NC, to(MouseButton::Left), NC, NC]);
+            assert_eq!(phys(&mut engine, &mut host, Down(MouseButton::Left), 100), HookDecision::Suppress);
+            engine.on_poll_timeout(&mut host);
+            let down = host.take_calls();
+            assert_eq!(feed_back(&mut engine, &mut host, &down), vec![HookDecision::Pass]);
+            let release = |at| HostCall::Up(MouseButton::Middle, at, tags.encode(ResendKind::Release, MouseButton::Left, 1));
+            let sent = |host: &mut MockHost| -> Vec<HostCall> {
+                host.take_calls().into_iter().filter(|c| matches!(c, HostCall::Up(..) | HostCall::Down(..))).collect()
+            };
+
+            if by_init_state {
+                // Released at once, its physical up dropped
+                engine.init_state(&mut host);
+                assert_eq!(sent(&mut host), vec![release(host.cursor)]);
+                assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::Left), 400), HookDecision::Suppress);
+                assert_eq!(sent(&mut host), vec![]);
+            } else {
+                // The mapping still applies with the new trigger: released at its physical up
+                let cfg = Config {
+                    first_trigger: Trigger::RightDrag,
+                    ..Config::default()
+                };
+                engine.set_config(EngineConfig::from_config(&cfg, &CustomTableState::default()), &mut host);
+                assert_eq!(engine.remap_state(), RemapState::Active);
+                assert_eq!(sent(&mut host), vec![]);
+                assert_eq!(phys(&mut engine, &mut host, Up(MouseButton::Left), 400), HookDecision::Suppress);
+                assert_eq!(sent(&mut host), vec![release(PT)]);
+            }
+        }
     }
 
     #[test]
