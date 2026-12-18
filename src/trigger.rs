@@ -1077,7 +1077,7 @@ impl TriggerEngine {
             }
             // The up of a down resent alone (its wait timed out), or a lone up (of a down that
             // reached no application), while the other button waits: on to finish_physical_mouse
-            // (released, or dropped), and the wait goes on, as .NET does (lrUp: checkResentDown
+            // (released, or dropped), and the wait goes on, as .NET does (doubleUp: checkResentDown
             // before offerEventWaiter)
             if self.up_owners.get(btn) == UpOwner::Resent || self.tracker.would_drop_lone_up(btn) {
                 return true;
