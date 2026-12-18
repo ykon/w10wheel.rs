@@ -47,7 +47,8 @@ const DRAG_THRESHOLD_TIP: &str = "A move of a Drag trigger up to this is not a d
 const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)";
 const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
 
-const ACTIVE_MOUSE_TRIGGERS: [Trigger; 11] = [
+/// In the order of the list: LX1 and the others after it last, the ones before them where they were
+const ACTIVE_MOUSE_TRIGGERS: [Trigger; 15] = [
     Trigger::Lr,
     Trigger::Left,
     Trigger::Right,
@@ -59,6 +60,10 @@ const ACTIVE_MOUSE_TRIGGERS: [Trigger; 11] = [
     Trigger::MiddleDrag,
     Trigger::X1Drag,
     Trigger::X2Drag,
+    Trigger::Lx1,
+    Trigger::Lx2,
+    Trigger::Rx1,
+    Trigger::Rx2,
 ];
 
 const KEYBOARD_KEYS: [(TriggerKey, &str); 23] = [
@@ -96,13 +101,17 @@ pub(crate) const ACCEL_PRESETS: [(AccelPreset, &str); 5] = [
 ];
 
 /// The name of a mouse trigger in the list, as the .NET version shows it: as in the Readme, with
-/// how the buttons are pressed for LR, Left and Right, and in Japanese the X buttons as they are
+/// how the buttons are pressed for the two-button ones, and in Japanese the X buttons as they are
 /// called there
 fn mouse_trigger_label(lang: UiLanguage, trigger: Trigger) -> &'static str {
     match trigger {
         Trigger::Lr => tr(lang, "LR (Left <<-->> Right)"),
         Trigger::Left => tr(lang, "Left (Left -->> Right)"),
         Trigger::Right => tr(lang, "Right (Right -->> Left)"),
+        Trigger::Lx1 => tr(lang, "LX1 (Left <<-->> X1)"),
+        Trigger::Lx2 => tr(lang, "LX2 (Left <<-->> X2)"),
+        Trigger::Rx1 => tr(lang, "RX1 (Right <<-->> X1)"),
+        Trigger::Rx2 => tr(lang, "RX2 (Right <<-->> X2)"),
         Trigger::X1 => tr(lang, "X1"),
         Trigger::X2 => tr(lang, "X2"),
         _ => {
@@ -649,7 +658,7 @@ impl SettingsView {
                 "pollTimeout",
                 lang,
                 "Simultaneous press time",
-                "How long the LR, Left and Right triggers wait for the other button",
+                "How long the two-button triggers wait for the other button",
                 (50, 500, Some("ms")),
                 |c| c.poll_timeout,
                 |c, v| c.poll_timeout = v,
@@ -1559,4 +1568,30 @@ fn autostart_done(cx: &mut App, status: Result<Status, String>) {
         });
     }
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACTIVE_MOUSE_TRIGGERS, UiLanguage, mouse_trigger_label};
+
+    #[test]
+    fn the_x_pair_triggers_are_listed_last_and_named_as_lr() {
+        let labels = |lang| ACTIVE_MOUSE_TRIGGERS.map(|t| mouse_trigger_label(lang, t));
+        let en = labels(UiLanguage::En);
+        assert_eq!(en[0], "LR (Left <<-->> Right)");
+        assert_eq!(
+            en[10..],
+            [
+                "X2Drag",
+                "LX1 (Left <<-->> X1)",
+                "LX2 (Left <<-->> X2)",
+                "RX1 (Right <<-->> X1)",
+                "RX2 (Right <<-->> X2)"
+            ]
+        );
+        assert_eq!(
+            labels(UiLanguage::Ja)[10..],
+            ["X2Drag", "LX1 (左 <<-->> X1)", "LX2 (左 <<-->> X2)", "RX1 (右 <<-->> X1)", "RX2 (右 <<-->> X2)"]
+        );
+    }
 }

@@ -428,7 +428,17 @@ mod tests {
         assert_eq!(c.validate(Trigger::Middle), Err(RemapError::ConflictsWithTrigger(Middle)));
         assert_eq!(c.state(Trigger::Middle), RemapState::Paused(Middle));
         // Drag triggers and the others do not take the button
-        for trigger in [Trigger::MiddleDrag, Trigger::Lr, Trigger::Left, Trigger::Right, Trigger::None] {
+        for trigger in [
+            Trigger::MiddleDrag,
+            Trigger::Lr,
+            Trigger::Left,
+            Trigger::Right,
+            Trigger::Lx1,
+            Trigger::Lx2,
+            Trigger::Rx1,
+            Trigger::Rx2,
+            Trigger::None,
+        ] {
             assert_eq!(c.state(trigger), RemapState::Active, "{trigger:?}");
         }
 

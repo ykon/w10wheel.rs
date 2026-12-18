@@ -77,6 +77,10 @@ impl MouseButton {
     pub const fn pair_from_trigger(trigger: Trigger) -> Option<[Self; 2]> {
         match trigger {
             Trigger::Lr | Trigger::Left | Trigger::Right => Some([Self::Left, Self::Right]),
+            Trigger::Lx1 => Some([Self::Left, Self::X1]),
+            Trigger::Lx2 => Some([Self::Left, Self::X2]),
+            Trigger::Rx1 => Some([Self::Right, Self::X1]),
+            Trigger::Rx2 => Some([Self::Right, Self::X2]),
             _ => None,
         }
     }
