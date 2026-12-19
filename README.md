@@ -108,7 +108,7 @@ push と pull request でも同じテスト・ビルドが行われ、zip とイ
 
 ## 実装の概要
 
-Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップ、2.12.0 の UWP アプリの除外、2.13.0 の一時停止（Pause）とコマンドの変更、2.14.0 の横スクロール互換、2.15.0 のノッチ音、2.16.0 の自動起動とインストーラー、2.17.0 のドラッグ閾値、2.18.0 の Drag のトリガーを無効にする修飾キーとフックの再登録の設定、2.19.0 の設定画面の刷新とカスタムテーブルの編集、2.20.0 の左右ボタンと X ボタンの同時押しトリガーを実装しています。画面とトレイは [GPUI Kit](https://github.com/longbridge/gpui-kit) と [gpui-tray](https://github.com/domenkozar/gpui-tray) で作っています。
+Java 版・.NET 版と同じ機能・設定ファイル・コマンドを実装しています。画面とトレイは [GPUI Kit](https://github.com/longbridge/gpui-kit) と [gpui-tray](https://github.com/domenkozar/gpui-tray) で作っています。
 
 - **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier`・文字コード（UTF-8 / BOM 付き UTF-16 / UTF-32）・改行コードを保持します。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
 - **設定画面・トレイ**:
