@@ -462,6 +462,9 @@ struct PairWait {
     time: u32,
     /// pollTimeout when the wait started, as its timer: a change applies from the next wait
     timeout_ms: u32,
+    /// The scroll of the keyboard trigger was on when the wait started: the pair was pressed to end
+    /// it (see on_physical_down)
+    keyboard_scroll: bool,
 }
 
 /// The trigger that started a scroll, and what is kept of it until its up
@@ -926,8 +929,13 @@ impl TriggerEngine {
                 self.end_pair_wait(host);
                 self.up_owners.set(wait.button, UpOwner::Trigger);
                 self.up_owners.set(btn, UpOwner::Trigger);
-                if self.is_released_scroll() || self.is_keyboard_scroll() {
-                    self.exit_scroll(host);
+                // The pair ends the keyboard trigger's scroll instead of starting one. Nor does it
+                // start one if that scroll was on when the wait started and has ended since (the
+                // key released in between): pressed to end it, as .NET (EventWaiter.fromDown).
+                if wait.keyboard_scroll || self.scroll.is_some() {
+                    if self.scroll.is_some() {
+                        self.exit_scroll(host);
+                    }
                 } else if !self.start_scroll(
                     ActiveScroll::new_immediate(ScrollKind::Double { first_up_seen: false }, time, &self.config.scroll),
                     point,
@@ -996,6 +1004,7 @@ impl TriggerEngine {
                     press_id,
                     time,
                     timeout_ms,
+                    keyboard_scroll: self.is_keyboard_scroll(),
                 });
                 host.set_poll_timer(timeout_ms);
                 return false;
@@ -3255,6 +3264,35 @@ mod tests {
         // Its up is still the trigger's: suppressed, it ends the scroll (past the locktime)
         assert_eq!(engine.handle_key(key(vk, KeyAction::Up, 500), &mut host), HookDecision::Suppress);
         assert!(!engine.is_scrolling());
+    }
+
+    #[test]
+    fn a_pair_pressed_in_a_keyboard_scroll_ends_it_and_starts_none() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        // The key released while the pair waits: past the locktime (its scroll ended), within it
+        // (released), or not yet
+        for key_up in [Some(500), Some(250), None] {
+            let (mut engine, mut host, vk) = lr_kb_engine();
+            engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+            let down = if key_up == Some(500) { 450 } else { 200 };
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(left), down), HookDecision::Suppress);
+            if let Some(time) = key_up {
+                engine.handle_key(key(vk, KeyAction::Up, time), &mut host);
+                assert_eq!(engine.is_scrolling(), time == 250);
+            }
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(right), down + 100), HookDecision::Suppress);
+            assert!(!engine.is_scrolling(), "{key_up:?}");
+            // Both buttons are the trigger's until their ups
+            for button in [left, right] {
+                assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), down + 150), HookDecision::Suppress);
+            }
+            assert!(!host.take_calls().iter().any(|c| matches!(c, HostCall::Down(..) | HostCall::Up(..) | HostCall::Click(..))));
+
+            // The next pair starts a scroll
+            phys(&mut engine, &mut host, HookMouseKind::Down(left), 1000);
+            phys(&mut engine, &mut host, HookMouseKind::Down(right), 1050);
+            assert!(engine.is_scrolling());
+        }
     }
 
     #[test]
