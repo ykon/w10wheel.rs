@@ -334,6 +334,18 @@ fn x_pair_trigger_changed() {
         b.set_trigger(Trigger::Lr);
         assert_eq!(b.up(c.x, 400), Pass);
 
+        // Its down resent but still queued at its up: its up is resent after it, the click whole
+        for (button, _) in c.orders() {
+            for trigger in [Trigger::Lr, Trigger::Middle, Trigger::RightDrag, Trigger::None] {
+                let mut b = Bench::new(c.trigger);
+                assert_eq!(b.down(button, 100), Suppress);
+                b.time_out();
+                b.set_trigger(trigger);
+                assert_eq!(b.up(button, 400), Suppress);
+                assert_eq!(b.sent(), [(button, true), (button, false)], "{button:?} {trigger:?}");
+            }
+        }
+
         // Scrolling: ended, both ups suppressed
         let mut b = Bench::new(c.trigger);
         b.start(c.lr, c.x, 150);

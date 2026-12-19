@@ -390,6 +390,15 @@ impl UpOwners {
         *self = Self::default();
     }
 
+    /// The trigger changed: the ups of the downs resent are still theirs (see MouseRecords::Reset)
+    fn reset_of_triggers(&mut self) {
+        for owner in &mut self.0 {
+            if *owner == UpOwner::Trigger {
+                *owner = UpOwner::None;
+            }
+        }
+    }
+
     /// The owner of the up, none after this (the up has come)
     fn take(&mut self, button: MouseButton) -> UpOwner {
         std::mem::take(&mut self.0[button.index()])
@@ -542,13 +551,16 @@ enum EndScroll {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MouseRecords {
     Keep,
-    /// The pair wait is ended, and the triggers' records of the buttons (UpOwners) are reset. The
-    /// presses are still known (ButtonTracker): the up of a suppressed down is still suppressed.
+    /// The pair wait is ended, and the buttons taken by the triggers (UpOwner::Trigger) are
+    /// theirs no more. The presses are still known (ButtonTracker): the up of a suppressed down is
+    /// still suppressed. The downs resent are kept (UpOwner::Resent): one still queued at its up
+    /// has its release resent, or the click would be lost (as .NET, 9697eda).
     Reset,
-    /// As Reset, and the buttons held as others are released, as Apply releases them: their
-    /// physical ups, still to come, are dropped (release_all_remapped)
+    /// As Reset, but the downs resent are forgotten too (one still queued at its up is dropped),
+    /// and the buttons held as others are released, as Apply releases them: their physical ups,
+    /// still to come, are dropped (release_all_remapped)
     Release,
-    /// As Reset, and the presses are forgotten too (ButtonTracker::forget_presses): their ups may
+    /// As Release, but the presses are forgotten (ButtonTracker::forget_presses): their ups may
     /// have been missed.
     Forget,
 }
@@ -1496,7 +1508,7 @@ impl TriggerEngine {
         }
         match reset.mouse {
             MouseRecords::Keep => {}
-            MouseRecords::Reset => self.up_owners.reset(),
+            MouseRecords::Reset => self.up_owners.reset_of_triggers(),
             MouseRecords::Release => {
                 self.up_owners.reset();
                 self.release_all_remapped(true, host);
