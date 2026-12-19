@@ -369,7 +369,7 @@ enum UpOwner {
     /// A trigger suppressed its down: its up is suppressed too, and is the trigger's (it may end
     /// or release the scroll)
     Trigger,
-    /// Its down was resent (the LR wait ended with no pair): its up passes, or its release is
+    /// Its down was resent (the pair wait ended with no pair): its up passes, or its release is
     /// resent if the up is dropped as a lone up
     Resent,
 }
@@ -388,6 +388,15 @@ impl UpOwners {
 
     fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// The trigger changed: the ups of the downs resent are still theirs (see MouseRecords::Reset)
+    fn reset_of_triggers(&mut self) {
+        for owner in &mut self.0 {
+            if *owner == UpOwner::Trigger {
+                *owner = UpOwner::None;
+            }
+        }
     }
 
     /// The owner of the up, none after this (the up has come)
@@ -444,12 +453,12 @@ impl KeyStates {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct LrWait {
+struct PairWait {
     button: MouseButton,
     point: Point,
     press_id: u32,
     // The time of the waiting down (of the hook): a button later than pollTimeout after it is not
-    // its pair, whether WM_TIMER has come yet or not (see expire_lr_wait_if_due)
+    // its pair, whether WM_TIMER has come yet or not (see expire_pair_wait_if_due)
     time: u32,
 }
 
@@ -470,7 +479,7 @@ enum ScrollKind {
         /// cursor stays there), until one of them is more than dragThreshold
         moves: (u32, u32),
     },
-    /// The pair of the LR, Left and Right triggers: the second up releases the scroll within the
+    /// The pair of a double trigger: the second up releases the scroll within the
     /// locktime
     Double { first_up_seen: bool },
     /// The keyboard trigger: its up releases the scroll within the locktime
@@ -542,13 +551,16 @@ enum EndScroll {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MouseRecords {
     Keep,
-    /// The LR wait is ended, and the triggers' records of the buttons (UpOwners) are reset. The
-    /// presses are still known (ButtonTracker): the up of a suppressed down is still suppressed.
+    /// The pair wait is ended, and the buttons taken by the triggers (UpOwner::Trigger) are
+    /// theirs no more. The presses are still known (ButtonTracker): the up of a suppressed down is
+    /// still suppressed. The downs resent are kept (UpOwner::Resent): one still queued at its up
+    /// has its release resent, or the click would be lost (as .NET, 9697eda).
     Reset,
-    /// As Reset, and the buttons held as others are released, as Apply releases them: their
-    /// physical ups, still to come, are dropped (release_all_remapped)
+    /// As Reset, but the downs resent are forgotten too (one still queued at its up is dropped),
+    /// and the buttons held as others are released, as Apply releases them: their physical ups,
+    /// still to come, are dropped (release_all_remapped)
     Release,
-    /// As Reset, and the presses are forgotten too (ButtonTracker::forget_presses): their ups may
+    /// As Release, but the presses are forgotten (ButtonTracker::forget_presses): their ups may
     /// have been missed.
     Forget,
 }
@@ -640,7 +652,7 @@ pub struct TriggerEngine {
     tracker: ButtonTracker,
     up_owners: UpOwners,
     keys: KeyStates,
-    lr_wait: Option<LrWait>,
+    pair_wait: Option<PairWait>,
     scroll: Option<ActiveScroll>,
     active_cursor_axis: Option<ScrollAxis>,
     /// The remap settings (see set_remap)
@@ -657,7 +669,7 @@ impl TriggerEngine {
             tracker: ButtonTracker::default(),
             up_owners: UpOwners::default(),
             keys: KeyStates::default(),
-            lr_wait: None,
+            pair_wait: None,
             scroll: None,
             active_cursor_axis: None,
             remap: RemapConfig::default(),
@@ -699,13 +711,13 @@ impl TriggerEngine {
         if self.paused {
             return true;
         }
-        // Not expire_lr_wait_if_due: a move later than the timeout (WM_TIMER not handled yet) would
+        // Not expire_pair_wait_if_due: a move later than the timeout (WM_TIMER not handled yet) would
         // pass before the down resent for the timeout (the sender sends it later), and a drag would
         // start from the point moved to. It ends the wait as a move in it does (the down resent,
         // the move suppressed), even later than the timeout.
-        if let Some(wait) = self.lr_wait {
+        if let Some(wait) = self.pair_wait {
             if !event.injected && event.point != wait.point {
-                self.end_lr_wait(host);
+                self.end_pair_wait(host);
                 self.resend_waiting_down(wait, host);
                 return false;
             }
@@ -759,7 +771,7 @@ impl TriggerEngine {
         }
 
         // Before this event, as the timer would have been: it comes after the wait has timed out
-        self.expire_lr_wait_if_due(event.time, host);
+        self.expire_pair_wait_if_due(event.time, host);
 
         // A down again while the earlier press is still held as another button (its up was
         // missed): that button is released first
@@ -894,11 +906,11 @@ impl TriggerEngine {
         time: u32,
         host: &mut impl TriggerHost,
     ) -> bool {
-        if let Some(wait) = self.lr_wait {
+        if let Some(wait) = self.pair_wait {
             if btn == wait.button {
-                self.end_lr_wait(host);
-            } else if self.is_second_double_button(btn, wait.button) {
-                self.end_lr_wait(host);
+                self.end_pair_wait(host);
+            } else if self.is_pair_button(btn) {
+                self.end_pair_wait(host);
                 self.up_owners.set(wait.button, UpOwner::Trigger);
                 self.up_owners.set(btn, UpOwner::Trigger);
                 if self.is_released_scroll() || self.is_keyboard_scroll() {
@@ -920,7 +932,7 @@ impl TriggerEngine {
                 }
                 return false;
             } else {
-                self.end_lr_wait(host);
+                self.end_pair_wait(host);
                 self.resend_waiting_down(wait, host);
             }
         }
@@ -929,11 +941,11 @@ impl TriggerEngine {
         // is left)
         let up_of_trigger = self.up_owners.take(btn) == UpOwner::Trigger;
         // A down again whose earlier press held scroll mode (its up was missed): the press of the
-        // single or drag trigger, or one of the pair of the LR, Left and Right triggers whose down
+        // single or drag trigger, or one of the pair of the double trigger whose down
         // is still suppressed. Not a button of the pair pressed again after its up was seen (the
         // other button still holds the scroll): that press passes below.
         let held = self.is_single_scroll_owner(btn)
-            || (self.config.trigger.first_trigger.is_double() && btn.is_lr() && up_of_trigger);
+            || (self.is_pair_button(btn) && up_of_trigger);
         if held
             && self.is_pressed_mouse_scroll()
             && let Some(scroll) = &mut self.scroll
@@ -953,7 +965,7 @@ impl TriggerEngine {
         }
 
         if trigger.is_double() {
-            if self.is_first_double_button(btn) {
+            if self.starts_pair_wait(btn) {
                 if self.is_mouse_scroll() {
                     // The pressed scroll mode of the pair (a released one has ended above): a
                     // button of it pressed again after its up passes, and so does its up, as in
@@ -964,7 +976,7 @@ impl TriggerEngine {
                     return true;
                 }
                 let press_id = self.tracker.current_press_id(btn);
-                self.lr_wait = Some(LrWait {
+                self.pair_wait = Some(PairWait {
                     button: btn,
                     point,
                     press_id,
@@ -1058,9 +1070,9 @@ impl TriggerEngine {
         time: u32,
         host: &mut impl TriggerHost,
     ) -> bool {
-        if let Some(wait) = self.lr_wait {
+        if let Some(wait) = self.pair_wait {
             if btn == wait.button {
-                self.end_lr_wait(host);
+                self.end_pair_wait(host);
                 if let Some(output) = self.remap_target(btn).output_of(btn) {
                     if point == wait.point {
                         host.send_click(output, point, self.tags.click_tag());
@@ -1077,7 +1089,7 @@ impl TriggerEngine {
             }
             // The up of a down resent alone (its wait timed out), or a lone up (of a down that
             // reached no application), while the other button waits: on to finish_physical_mouse
-            // (released, or dropped), and the wait goes on, as .NET does (lrUp: checkResentDown
+            // (released, or dropped), and the wait goes on, as .NET does (doubleUp: checkResentDown
             // before offerEventWaiter)
             if self.up_owners.get(btn) == UpOwner::Resent || self.tracker.would_drop_lone_up(btn) {
                 return true;
@@ -1088,7 +1100,7 @@ impl TriggerEngine {
             // passes as it is, a little before that down (another button: no harm). Not resent
             // after it: the button pressed again before the sender sent it would have its down
             // (passed at once) before that up (down, down, up). As .NET (24dfb4e, 11a7b45).
-            self.end_lr_wait(host);
+            self.end_pair_wait(host);
             self.resend_waiting_down(wait, host);
             return true;
         }
@@ -1108,6 +1120,7 @@ impl TriggerEngine {
         time: u32,
         host: &mut impl TriggerHost,
     ) {
+        let of_pair = self.is_pair_button(btn);
         let Some(scroll) = &mut self.scroll else {
             return;
         };
@@ -1117,7 +1130,7 @@ impl TriggerEngine {
         let within_locktime =
             time.wrapping_sub(scroll.started_at) <= self.config.trigger.scroll_locktime_ms;
         match &mut scroll.kind {
-            ScrollKind::Double { first_up_seen } if btn.is_lr() => {
+            ScrollKind::Double { first_up_seen } if of_pair => {
                 if !*first_up_seen {
                     *first_up_seen = true;
                 } else if within_locktime {
@@ -1262,14 +1275,14 @@ impl TriggerEngine {
         }
     }
 
-    /// The LR trigger wait has timed out by the time of this button event (later than pollTimeout
+    /// The pair wait has timed out by the time of this button event (later than pollTimeout
     /// after the waiting down): handled as its timeout, before the event. Not for a move (see
     /// handle_mouse_move). WM_TIMER is only made when the queue of the thread has nothing else (the
     /// hook events come first), so it can come late: a second down 80 ms after the first would
     /// still start scroll mode with a pollTimeout of 50 ms. The .NET version does the same
     /// (EventWaiter.expireIfDue).
-    fn expire_lr_wait_if_due(&mut self, time: u32, host: &mut impl TriggerHost) {
-        if let Some(wait) = self.lr_wait {
+    fn expire_pair_wait_if_due(&mut self, time: u32, host: &mut impl TriggerHost) {
+        if let Some(wait) = self.pair_wait {
             let elapsed = time.wrapping_sub(wait.time) as i32;
             if elapsed > self.config.trigger.poll_timeout_ms as i32 {
                 self.on_poll_timeout(host);
@@ -1279,7 +1292,7 @@ impl TriggerEngine {
 
     pub fn on_poll_timeout(&mut self, host: &mut impl TriggerHost) {
         host.kill_poll_timer();
-        let Some(wait) = self.lr_wait.take() else {
+        let Some(wait) = self.pair_wait.take() else {
             return;
         };
         if self.paused {
@@ -1288,16 +1301,16 @@ impl TriggerEngine {
         self.resend_waiting_down(wait, host);
     }
 
-    /// Ends the LR wait, if any, and its timer: its down is not resent
-    fn end_lr_wait(&mut self, host: &mut impl TriggerHost) {
-        if self.lr_wait.take().is_some() {
+    /// Ends the pair wait, if any, and its timer: its down is not resent
+    fn end_pair_wait(&mut self, host: &mut impl TriggerHost) {
+        if self.pair_wait.take().is_some() {
             host.kill_poll_timer();
         }
     }
 
-    /// The down of the LR wait, ended with no pair, resent alone: its up passes (or its release is
+    /// The down of the pair wait, ended with no pair, resent alone: its up passes (or its release is
     /// resent, if the up is dropped as a lone up)
-    fn resend_waiting_down(&mut self, wait: LrWait, host: &mut impl TriggerHost) {
+    fn resend_waiting_down(&mut self, wait: PairWait, host: &mut impl TriggerHost) {
         self.resend_down(wait.button, wait.point, wait.press_id, host);
     }
 
@@ -1359,7 +1372,7 @@ impl TriggerEngine {
     }
 
     /// Paused, the hooks are removed (see HookApp::set_paused): nothing of the input is seen. So
-    /// all is reset when the pause starts, as at the exit: the LR wait is ended (it would resend a
+    /// all is reset when the pause starts, as at the exit: the pair wait is ended (it would resend a
     /// down after the up has passed), the scroll is ended, the buttons held as others are
     /// released, and the presses are forgotten (Reset::PAUSE). The sender sends no down alone
     /// while paused (SenderWorker::is_sendable_while_paused). The hooks installed again when it
@@ -1480,10 +1493,10 @@ impl TriggerEngine {
         self.init_state(host);
     }
 
-    /// Ends the LR wait and the scroll, and forgets the records, as `reset` tells (see Reset)
+    /// Ends the pair wait and the scroll, and forgets the records, as `reset` tells (see Reset)
     fn reset(&mut self, reset: Reset, host: &mut impl TriggerHost) {
         if reset.mouse != MouseRecords::Keep {
-            self.end_lr_wait(host);
+            self.end_pair_wait(host);
         }
         let ends_scroll = match reset.scroll {
             EndScroll::Mouse => self.is_mouse_scroll(),
@@ -1495,7 +1508,7 @@ impl TriggerEngine {
         }
         match reset.mouse {
             MouseRecords::Keep => {}
-            MouseRecords::Reset => self.up_owners.reset(),
+            MouseRecords::Reset => self.up_owners.reset_of_triggers(),
             MouseRecords::Release => {
                 self.up_owners.reset();
                 self.release_all_remapped(true, host);
@@ -1589,21 +1602,19 @@ impl TriggerEngine {
         self.scroll.as_ref().is_some_and(|s| !s.released && !s.is_keyboard())
     }
 
-    fn is_first_double_button(&self, btn: MouseButton) -> bool {
-        match self.config.trigger.first_trigger {
-            Trigger::Lr => btn.is_lr(),
-            Trigger::Left => btn == MouseButton::Left,
-            Trigger::Right => btn == MouseButton::Right,
-            _ => false,
-        }
+    /// One of the two buttons of the double trigger
+    fn is_pair_button(&self, btn: MouseButton) -> bool {
+        MouseButton::pair_from_trigger(self.config.trigger.first_trigger)
+            .is_some_and(|pair| pair.contains(&btn))
     }
 
-    fn is_second_double_button(&self, btn: MouseButton, first_btn: MouseButton) -> bool {
+    /// A press of the button alone starts the wait for the other one: either of the pair, but only
+    /// the trigger's own button for Left and Right
+    fn starts_pair_wait(&self, btn: MouseButton) -> bool {
         match self.config.trigger.first_trigger {
-            Trigger::Lr => first_btn.other_lr() == Some(btn),
-            Trigger::Left => first_btn == MouseButton::Left && btn == MouseButton::Right,
-            Trigger::Right => first_btn == MouseButton::Right && btn == MouseButton::Left,
-            _ => false,
+            Trigger::Left => btn == MouseButton::Left,
+            Trigger::Right => btn == MouseButton::Right,
+            _ => self.is_pair_button(btn),
         }
     }
 }
@@ -1611,6 +1622,8 @@ impl TriggerEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod pairs;
 
     const VK_PAUSE: u32 = 0x13;
 

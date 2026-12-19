@@ -85,6 +85,14 @@ pub enum Trigger {
     Left,
     #[strum(to_string = "RightTrigger", serialize = "Right")]
     Right,
+    #[strum(to_string = "LX1Trigger", serialize = "LX1")]
+    Lx1,
+    #[strum(to_string = "LX2Trigger", serialize = "LX2")]
+    Lx2,
+    #[strum(to_string = "RX1Trigger", serialize = "RX1")]
+    Rx1,
+    #[strum(to_string = "RX2Trigger", serialize = "RX2")]
+    Rx2,
     #[strum(to_string = "MiddleTrigger", serialize = "Middle")]
     Middle,
     #[strum(to_string = "X1Trigger", serialize = "X1")]
@@ -120,7 +128,10 @@ impl Trigger {
     }
 
     pub fn is_double(self) -> bool {
-        matches!(self, Self::Lr | Self::Left | Self::Right)
+        matches!(
+            self,
+            Self::Lr | Self::Left | Self::Right | Self::Lx1 | Self::Lx2 | Self::Rx1 | Self::Rx2
+        )
     }
 
     pub fn is_drag(self) -> bool {
@@ -809,6 +820,10 @@ mod tests {
             ("LR", "LRTrigger", Trigger::Lr),
             ("Left", "LeftTrigger", Trigger::Left),
             ("Right", "RightTrigger", Trigger::Right),
+            ("LX1", "LX1Trigger", Trigger::Lx1),
+            ("LX2", "LX2Trigger", Trigger::Lx2),
+            ("RX1", "RX1Trigger", Trigger::Rx1),
+            ("RX2", "RX2Trigger", Trigger::Rx2),
             ("Middle", "MiddleTrigger", Trigger::Middle),
             ("X1", "X1Trigger", Trigger::X1),
             ("X2", "X2Trigger", Trigger::X2),

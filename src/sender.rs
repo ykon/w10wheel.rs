@@ -20,7 +20,7 @@ pub enum ResendKind {
     /// Nothing to tell of it: the click of the waiting button released at another point than its
     /// down (send_diff_point_click)
     Plain = 0,
-    /// A down sent alone: resent (the LR wait ended with no pair), or sent as another button
+    /// A down sent alone: resent (the pair wait ended with no pair), or sent as another button
     /// (remapped)
     Down = 1,
     /// The up of such a down: resent as its physical up was dropped as a lone up, or sent as
@@ -73,14 +73,14 @@ impl MouseButton {
         self as usize
     }
 
-    pub const fn is_lr(self) -> bool {
-        matches!(self, Self::Left | Self::Right)
-    }
-
-    pub const fn other_lr(self) -> Option<Self> {
-        match self {
-            Self::Left => Some(Self::Right),
-            Self::Right => Some(Self::Left),
+    /// The two buttons of a double trigger, pressed together
+    pub const fn pair_from_trigger(trigger: Trigger) -> Option<[Self; 2]> {
+        match trigger {
+            Trigger::Lr | Trigger::Left | Trigger::Right => Some([Self::Left, Self::Right]),
+            Trigger::Lx1 => Some([Self::Left, Self::X1]),
+            Trigger::Lx2 => Some([Self::Left, Self::X2]),
+            Trigger::Rx1 => Some([Self::Right, Self::X1]),
+            Trigger::Rx2 => Some([Self::Right, Self::X2]),
             _ => None,
         }
     }

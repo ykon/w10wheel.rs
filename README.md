@@ -1,6 +1,6 @@
 # W10Wheel.rs
 
-W10Wheel.rs is the Mouse Wheel Simulator for Windows 10 / 11, the Rust version of W10Wheel ([Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions): the same features as their 2.10.0 and the button remapping of the .NET version 2.11.0, sharing their settings files.
+W10Wheel.rs is the Mouse Wheel Simulator for Windows 10 / 11, the Rust version of W10Wheel ([Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions), with the same features and settings files.
 
 ## Supported
 
@@ -108,7 +108,7 @@ push と pull request でも同じテスト・ビルドが行われ、zip とイ
 
 ## 実装の概要
 
-Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンドと、.NET 版 2.11.0 のボタンのリマップ、2.12.0 の UWP アプリの除外、2.13.0 の一時停止（Pause）とコマンドの変更、2.14.0 の横スクロール互換、2.15.0 のノッチ音、2.16.0 の自動起動とインストーラー、2.17.0 のドラッグ閾値、2.18.0 の Drag のトリガーを無効にする修飾キーとフックの再登録の設定、2.19.0 の設定画面の刷新とカスタムテーブルの編集を実装しています。画面とトレイは [GPUI Kit](https://github.com/longbridge/gpui-kit) と [gpui-tray](https://github.com/domenkozar/gpui-tray) で作っています。
+Java 版・.NET 版と同じ機能・設定ファイル・コマンドを実装しています。画面とトレイは [GPUI Kit](https://github.com/longbridge/gpui-kit) と [gpui-tray](https://github.com/domenkozar/gpui-tray) で作っています。
 
 - **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier`・文字コード（UTF-8 / BOM 付き UTF-16 / UTF-32）・改行コードを保持します。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
 - **設定画面・トレイ**:
@@ -135,10 +135,10 @@ Java 版・.NET 版 2.10.0 と同じ機能・設定ファイル・コマンド�
   - **スクロールバーの検索**: スクロール開始時に一度だけ、カーソル下のウィンドウが一覧のプログラムなら、ウィンドウ自身の横スクロールバー（`WS_HSCROLL`）、ウィンドウ自体が横の `ScrollBar`（`RealGetWindowClassW`）ならそれ、それ以外は子と孫（`FindWindowExW`）の中で、表示されていて親と祖先（トップレベルまで）のクライアント領域（`GetWindowInfo`）内にある横の `ScrollBar` が 1 つだけならそれを使います（メッセージは送らず、スタイルと矩形だけを読みます）。
   - **送信**: 横ホイールの値を `SPI_GETWHEELSCROLLCHARS`（100 まで、`WHEEL_PAGESCROLL` ならページ単位）で行数にし、`WM_HSCROLL`（`SB_LINE*` / `SB_PAGE*`、1 回の移動で 100 行まで、最後に `SB_ENDSCROLL`）をフックのスレッドから `PostMessageW` します。リアルホイールモードの 1 回の移動のノッチはまとめて送ります。送れなかったときやスクロールバーが破棄されたときは、行を 1 つも送れなかったノッチを横ホイールとして送り直し、以降のスクロールも横ホイールにします。
 - **トリガー・入力**:
-  - **マウスのトリガー（12 種類）**: `LR` / `Left` / `Right`（`pollTimeout` の同時押し判定）、`Middle` / `X1` / `X2`（`scrollLocktime` による固定、`sendMiddleClick`）、`LeftDrag` / `RightDrag` / `MiddleDrag` / `X1Drag` / `X2Drag`（`draggedLock`、`dragThreshold`、動かさずに離したらクリックを再送、`ignoreDragWithShift` / `Ctrl` / `Alt` / `Win` で選んだ修飾キーが押下時に押されていれば、除外ウィンドウと同じく押下も離したときもそのまま通す）、`None`。
+  - **マウスのトリガー（16 種類）**: `LR` / `Left` / `Right` / `LX1` / `LX2` / `RX1` / `RX2`（`pollTimeout` の同時押し判定）、`Middle` / `X1` / `X2`（`scrollLocktime` による固定、`sendMiddleClick`）、`LeftDrag` / `RightDrag` / `MiddleDrag` / `X1Drag` / `X2Drag`（`draggedLock`、`dragThreshold`、動かさずに離したらクリックを再送、`ignoreDragWithShift` / `Ctrl` / `Alt` / `Win` で選んだ修飾キーが押下時に押されていれば、除外ウィンドウと同じく押下も離したときもそのまま通す）、`None`。
   - **キーボードトリガー**: `WH_KEYBOARD_LL` による 23 キーから選択（押し続けた時のリピートは抑止。`VK_PAUSE` も他のキーと同じ）、マウスとキーボードのトリガーの相互キャンセル。他のソフトが送ったキーは扱いません。
   - **ボタンのリマップ**: `%USERPROFILE%\.W10Wheel.remap`（.NET 版と共通、すべてのプロファイルで共通、起動時だけ読み込み）の設定で、トリガーを通ったボタンを別のボタン（または無効）として送ります。トリガーは物理的なボタンで判定し、LR トリガーなどが再送するボタンやクリックも置き換えます（`sendMiddleClick` の中クリックは除く）。送ったボタンは `dwExtraInfo` のタグに元の物理ボタンを持ち、押下をそのボタンで追跡します。管理者として実行しているときだけ有効で、設定は専用のダイアログの「適用」で保存・反映します。設定の適用やトリガーによる停止、Esc や `--sendInitState` による初期化、入力の喪失、終了のときは、押したままの置き換え先を離します。
-  - **入力の送信**: `dwExtraInfo` にタグを付けた送信（クリックの間隔、送れなかった Up の再送、重複や単独の Up の抑止）、Escape を押しながらのクリックで状態を初期化。
+  - **入力の送信**: `dwExtraInfo` にタグを付けた送信（クリックの間隔、送れなかった Up の再送、重複や単独の Up の抑止）。同時押しにならず Down を単独で再送したボタンは、その Down がフックを通過していれば物理的な Up をそのまま通し、まだなら抑止して Up も再送します（リマップ中は置き換え先の Up を送信）。Escape を押しながらのクリックで状態を初期化。
 - **スクロール**:
   - **通常のモードとアクセルテーブル**: `accelTable`, `accelMultiplier`（`M5`〜`M9`）, `customAccelTable` / `customAccelThreshold` / `customAccelMultiplier`, `verticalThreshold`, `horizontalThreshold`
   - **リアルホイールモード**: `realWheelMode`, `wheelDelta`, `vWheelMove`, `hWheelMove`, `quickFirst`, `quickTurn`、ノッチ音（`notchSound`, `notchSoundType`（`Ratchet` / `Click` / `Plastic`）, `notchSoundVolume`。縦ホイールのノッチごとに合成したクリック音を `PlaySound` で専用のスレッドから鳴らします。.NET 版・Java 版と同じ波形）
