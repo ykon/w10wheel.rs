@@ -545,6 +545,12 @@ impl ActiveScroll {
     fn is_keyboard(&self) -> bool {
         self.kind == ScrollKind::Keyboard
     }
+
+    /// The trigger's up at `time` is within the locktime of its down: a short press. Signed, as the
+    /// pair wait (expire_pair_wait_if_due): a time a little before the start is not a long press.
+    fn is_within_locktime(&self, time: u32, locktime_ms: u32) -> bool {
+        time.wrapping_sub(self.started_at) as i32 <= locktime_ms as i32
+    }
 }
 
 /// The scroll a reset ends, if one is going on
@@ -1155,8 +1161,7 @@ impl TriggerEngine {
         if scroll.released {
             return;
         }
-        let within_locktime =
-            time.wrapping_sub(scroll.started_at) <= self.config.trigger.scroll_locktime_ms;
+        let within_locktime = scroll.is_within_locktime(time, self.config.trigger.scroll_locktime_ms);
         match &mut scroll.kind {
             ScrollKind::Double { first_up_seen } if of_pair => {
                 if !*first_up_seen {
@@ -1276,14 +1281,13 @@ impl TriggerEngine {
             KeyAction::Up => match self.keys.get(vk) {
                 KeyState::Suppressed => {
                     self.keys.set(vk, KeyState::Idle);
-                    if is_trigger_key && self.is_pressed_keyboard_scroll() {
-                        let started_at = self.scroll.as_ref().map_or(event.time, |s| s.started_at);
-                        if event.time.wrapping_sub(started_at)
-                            <= self.config.trigger.scroll_locktime_ms
-                        {
-                            if let Some(scroll) = &mut self.scroll {
-                                scroll.released = true;
-                            }
+                    if is_trigger_key
+                        && let Some(scroll) = &mut self.scroll
+                        && !scroll.released
+                        && scroll.is_keyboard()
+                    {
+                        if scroll.is_within_locktime(event.time, self.config.trigger.scroll_locktime_ms) {
+                            scroll.released = true;
                         } else {
                             self.exit_scroll(host);
                         }
@@ -1624,10 +1628,6 @@ impl TriggerEngine {
 
     fn is_keyboard_scroll(&self) -> bool {
         self.scroll.as_ref().is_some_and(ActiveScroll::is_keyboard)
-    }
-
-    fn is_pressed_keyboard_scroll(&self) -> bool {
-        self.scroll.as_ref().is_some_and(|s| !s.released && s.is_keyboard())
     }
 
     fn is_mouse_scroll(&self) -> bool {
@@ -3174,6 +3174,36 @@ mod tests {
         assert!(!kb.is_scrolling());
         assert_eq!(kb.handle_key(key(vk, KeyAction::Up, 1500), &mut host), HookDecision::Suppress);
         assert!(!kb.is_scrolling());
+    }
+
+    #[test]
+    fn an_up_a_little_before_the_start_of_the_scroll_is_a_short_press() {
+        // (the up's time, whether the scroll goes on): the start at 1000, also across the wrap of
+        // the time
+        for start in [1000, 5, u32::MAX] {
+            for (after, goes_on) in [(-16, true), (200, true), (201, false)] {
+                let time = start.wrapping_add_signed(after);
+
+                let (mut kb, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+                kb.handle_key(key(vk, KeyAction::Down, start), &mut host);
+                assert_eq!(kb.handle_key(key(vk, KeyAction::Up, time), &mut host), HookDecision::Suppress);
+                assert_eq!(kb.is_scrolling(), goes_on, "key, {start}, {after}");
+
+                let (mut single, _tags, mut host) = base_engine(Trigger::Middle);
+                phys(&mut single, &mut host, HookMouseKind::Down(MouseButton::Middle), start);
+                phys(&mut single, &mut host, HookMouseKind::Up(MouseButton::Middle), time);
+                assert_eq!(single.is_scrolling(), goes_on, "single, {start}, {after}");
+
+                let (mut pair, _tags, mut host) = base_engine(Trigger::Lr);
+                for button in [MouseButton::Left, MouseButton::Right] {
+                    phys(&mut pair, &mut host, HookMouseKind::Down(button), start);
+                }
+                for button in [MouseButton::Left, MouseButton::Right] {
+                    phys(&mut pair, &mut host, HookMouseKind::Up(button), time);
+                }
+                assert_eq!(pair.is_scrolling(), goes_on, "pair, {start}, {after}");
+            }
+        }
     }
 
     #[test]
