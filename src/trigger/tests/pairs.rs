@@ -335,7 +335,7 @@ fn x_pair_trigger_changed() {
         assert_eq!(b.up(c.x, 400), Pass);
 
         // Its down resent but still queued at its up: its up is resent after it, the click whole
-        for (button, _) in c.orders() {
+        for button in c.pair() {
             for trigger in [Trigger::Lr, Trigger::Middle, Trigger::RightDrag, Trigger::None] {
                 let mut b = Bench::new(c.trigger);
                 assert_eq!(b.down(button, 100), Suppress);
