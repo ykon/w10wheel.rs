@@ -652,7 +652,7 @@ impl Reset {
         keys: KeyRecords::Clear,
     };
     /// end_scroll_after_load: the scroll settings apply from the next scroll; the trigger's up is
-    /// still suppressed
+    /// still suppressed, and the pair wait goes on (unless over a program excluded now)
     const LOAD: Self = Self {
         scroll: EndScroll::Any,
         mouse: MouseRecords::Keep,
@@ -1506,7 +1506,16 @@ impl TriggerEngine {
     /// The properties have been loaded (Reload, switching, adding, deleting or resetting them):
     /// the scroll settings apply from the next scroll, so a scroll in progress is ended, as .NET
     /// does (Ctx.applyProperties). The trigger's up is still suppressed (its flags are kept).
+    /// A pair wait for a down at a point excluded now ends as a move ends it (its down resent), as
+    /// the trigger pressed there would have passed: the other button pressed there would start a
+    /// scroll over the program excluded (as .NET, EventWaiter.endIfExcluded). Another wait goes on.
     pub fn end_scroll_after_load(&mut self, host: &mut impl TriggerHost) {
+        if let Some(wait) = self.pair_wait
+            && host.is_excluded(wait.point, &self.config.exclusions)
+        {
+            self.end_pair_wait(host);
+            self.resend_waiting_down(wait, host);
+        }
         self.reset(Reset::LOAD, host);
     }
 
@@ -3308,6 +3317,40 @@ mod tests {
             host.take_calls().as_slice(),
             [HostCall::KillTimer, HostCall::Down(MouseButton::Left, _, _)]
         ));
+    }
+
+    #[test]
+    fn a_load_that_excludes_the_program_under_the_lr_wait_ends_it() {
+        use crate::program_list::ProgramList;
+
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        for excluded in [true, false] {
+            let (mut engine, mut host, _) = lr_kb_engine();
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(left), 100), HookDecision::Suppress);
+            host.take_calls();
+            host.excluded_points.push(if excluded { PT } else { Point { x: 900, y: 900 } });
+            let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+            let config = engine.config.clone().with_exclusions(matcher);
+            engine.set_config(config, &mut host);
+            engine.end_scroll_after_load(&mut host);
+            let calls = host.take_calls();
+            if !excluded {
+                // Over another program: the wait goes on
+                assert_eq!(calls, vec![]);
+                phys(&mut engine, &mut host, HookMouseKind::Down(right), 150);
+                assert!(engine.is_scrolling());
+                continue;
+            }
+            assert!(matches!(calls.as_slice(), [HostCall::KillTimer, HostCall::Down(MouseButton::Left, PT, _)]), "{calls:?}");
+            assert_eq!(feed_back(&mut engine, &mut host, &calls), vec![HookDecision::Pass]);
+            // The other button and both ups pass: no scroll
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(right), 150), HookDecision::Pass);
+            assert!(!engine.is_scrolling());
+            for button in [left, right] {
+                assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), 200), HookDecision::Pass);
+            }
+            assert_eq!(host.take_calls(), vec![]);
+        }
     }
 
     #[test]
