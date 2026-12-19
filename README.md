@@ -1,6 +1,6 @@
 # W10Wheel.rs
 
-W10Wheel.rs is the Mouse Wheel Simulator for Windows 10 / 11, the Rust version of W10Wheel ([Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions): the same features as their 2.10.0 and the button remapping of the .NET version 2.11.0, sharing their settings files.
+W10Wheel.rs is the Mouse Wheel Simulator for Windows 10 / 11, the Rust version of W10Wheel ([Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions), with the same features and settings files.
 
 ## Supported
 
