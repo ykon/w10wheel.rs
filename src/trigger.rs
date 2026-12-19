@@ -509,6 +509,9 @@ struct ActiveScroll {
     /// The time of the trigger's down: an earlier move (Raw Input) is not of the scroll
     started_at: u32,
     session: ScrollSession,
+    /// The scroll settings when it started: a change applies from the next scroll, but for those
+    /// read each time (ScrollConfig::update_in_scroll), as .NET (Windows.initScroll)
+    config: ScrollConfig,
 }
 
 impl ActiveScroll {
@@ -520,6 +523,7 @@ impl ActiveScroll {
             released: false,
             started_at,
             session,
+            config: config.clone(),
         }
     }
 
@@ -534,6 +538,7 @@ impl ActiveScroll {
             released: false,
             started_at,
             session: ScrollSession::new(config),
+            config: config.clone(),
         }
     }
 
@@ -754,7 +759,7 @@ impl TriggerEngine {
                 let threshold = self.config.trigger.drag_threshold;
                 if moves.0 > threshold || moves.1 > threshold {
                     *moved = true;
-                    scroll.session.on_drag_cursor_move(&self.config.scroll);
+                    scroll.session.on_drag_cursor_move(&scroll.config);
                     self.sync_cursor(host);
                 }
             }
@@ -1366,12 +1371,13 @@ impl TriggerEngine {
         {
             return;
         }
-        let events = scroll.session.process_raw_motion(dx, dy, &self.config.scroll);
+        let events = scroll.session.process_raw_motion(dx, dy, &scroll.config);
+        let real_wheel_mode = scroll.config.real_wheel_mode;
         if !events.is_empty() {
             if let ScrollKind::Drag { moved, .. } = &mut scroll.kind {
                 *moved = true;
             }
-            scroll.session.on_drag_cursor_move(&self.config.scroll);
+            scroll.session.on_drag_cursor_move(&scroll.config);
         }
         self.sync_cursor(host);
         // The same deltas of a move together (to the scroll bar of H-Scroll Compatibility as one)
@@ -1383,7 +1389,7 @@ impl TriggerEngine {
             // scroll: see notch_sound)
             let notch = self.config.notch_sound;
             if notch.enabled
-                && self.config.scroll.real_wheel_mode
+                && real_wheel_mode
                 && matches!(wheel_event, WheelEvent::Vertical(_))
             {
                 host.play_notches(count, notch.kind, notch.volume);
@@ -1413,6 +1419,7 @@ impl TriggerEngine {
 
     /// Only another trigger (or trigger key) ends what the old one started: the other settings keep
     /// the presses and the scroll, as .NET, each read when it is used (e.g. draggedLock at the up).
+    /// The scroll goes on with the scroll settings it started with, but for a few (ActiveScroll).
     /// The keyboard hook turned on or off is told by its own calls (on_keyboard_hook_installed,
     /// on_keyboard_hook_removed).
     pub fn set_config(&mut self, config: EngineConfig, host: &mut impl TriggerHost) {
@@ -1431,8 +1438,11 @@ impl TriggerEngine {
         if new.target_vk_code != old.target_vk_code {
             self.reset(Reset::TRIGGER_KEY_CHANGED, host);
         }
-        if self.scroll.is_some() && !self.config.scroll.cursor_change {
-            self.update_cursor_axis(None, host);
+        if let Some(scroll) = &mut self.scroll {
+            scroll.config.update_in_scroll(&self.config.scroll);
+            if !scroll.config.cursor_change {
+                self.update_cursor_axis(None, host);
+            }
         }
     }
 
@@ -1597,7 +1607,7 @@ impl TriggerEngine {
         let desired = self
             .scroll
             .as_ref()
-            .and_then(|scroll| scroll.session.cursor_axis(&self.config.scroll));
+            .and_then(|scroll| scroll.session.cursor_axis(&scroll.config));
         self.update_cursor_axis(desired, host);
     }
 
@@ -2382,6 +2392,67 @@ mod tests {
         let (v, _, played) = scroll_moves(&cfg, &[(0, 40), (0, 5), (0, 3)]);
         assert_eq!(v, 5);
         assert_eq!(played, [4, 1]);
+    }
+
+    #[test]
+    fn scroll_settings_changed_in_a_scroll_apply_from_the_next_one() {
+        let middle = MouseButton::Middle;
+        let wheels = |engine: &mut TriggerEngine, host: &mut MockHost, dx, dy, time| -> Vec<WheelEvent> {
+            host.take_calls();
+            engine.on_raw_motion(dx, dy, time, host);
+            let calls = host.take_calls();
+            calls.iter().filter_map(|c| if let HostCall::Wheel(e) = c { Some(*e) } else { None }).collect()
+        };
+        let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |c| c.notch_sound = true);
+        phys(&mut engine, &mut host, HookMouseKind::Down(middle), 100);
+        assert_eq!(wheels(&mut engine, &mut host, 0, 20, 110), [WheelEvent::Vertical(-20)]);
+
+        let mut config = engine.config.clone();
+        config.scroll.real_wheel_mode = true;
+        config.scroll.v_wheel_move = 10;
+        config.scroll.reverse_scroll = true;
+        config.scroll.swap_scroll = true;
+        config.scroll.vertical_threshold = 100;
+        config.scroll.accel_table = true;
+        config.scroll.horizontal_scroll = false;
+        config.scroll.vh_adjuster_mode = true;
+        engine.set_config(config.clone(), &mut host);
+        assert!(engine.is_scrolling());
+        assert_eq!(wheels(&mut engine, &mut host, 0, 20, 120), [WheelEvent::Vertical(-20)]);
+        assert_eq!(wheels(&mut engine, &mut host, 20, 0, 130), [WheelEvent::Horizontal(20)]);
+        assert!(host.notches_played.is_empty());
+
+        // The next scroll: Real Wheel Mode, reversed, the axes swapped
+        phys(&mut engine, &mut host, HookMouseKind::Up(middle), 1000);
+        assert!(!engine.is_scrolling());
+        config.scroll.vertical_threshold = 0;
+        engine.set_config(config, &mut host);
+        phys(&mut engine, &mut host, HookMouseKind::Down(middle), 1100);
+        assert_eq!(wheels(&mut engine, &mut host, 5, 0, 1110), [WheelEvent::Vertical(120)]);
+        assert_eq!(host.notches_played, [1]);
+    }
+
+    #[test]
+    fn the_settings_read_each_time_apply_to_the_scroll_going_on() {
+        let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |c| {
+            c.vh_adjuster_mode = true;
+            c.first_min_threshold = 10;
+            c.first_prefer_vertical = true;
+        });
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 100);
+        assert!(host.take_calls().contains(&HostCall::Cursor(Some(ScrollAxis::Vertical))));
+        let mut config = engine.config.clone();
+        config.scroll.cursor_change = false;
+        config.scroll.first_min_threshold = 1;
+        config.scroll.first_prefer_vertical = false;
+        engine.set_config(config, &mut host);
+        // cursorChange off: the cursor is restored at once
+        assert_eq!(host.take_calls(), vec![HostCall::Cursor(None)]);
+        // Past the new firstMinThreshold, the vertical not preferred: horizontal, no cursor
+        engine.on_raw_motion(8, 6, 110, &mut host);
+        let calls = host.take_calls();
+        assert!(calls.contains(&HostCall::Wheel(WheelEvent::Horizontal(8))), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, HostCall::Cursor(_))));
     }
 
     #[test]

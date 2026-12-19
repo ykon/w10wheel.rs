@@ -86,6 +86,14 @@ impl ScrollConfig {
         }
     }
 
+    /// The settings changed to `new` while a scroll runs with these, taken when it started: only
+    /// those read each time apply to it, as .NET (the others are taken by Windows.initScroll)
+    pub fn update_in_scroll(&mut self, new: &Self) {
+        self.cursor_change = new.cursor_change;
+        self.first_prefer_vertical = new.first_prefer_vertical;
+        self.first_min_threshold = new.first_min_threshold;
+    }
+
     pub fn is_vh_adjuster_active(&self) -> bool {
         self.horizontal_scroll && self.vh_adjuster_mode
     }
