@@ -532,7 +532,12 @@ impl<S: SendSink> SenderWorker<S> {
                 point,
                 extra_info,
             } => {
-                self.send_down_now(button, point, extra_info);
+                // Not sent: its up is not sent either, as .NET (Windows.sendBatch). Tried again
+                // until it is sent, it would reach the application alone later (e.g. a right up
+                // opens a context menu).
+                if !self.send_down_now(button, point, extra_info) {
+                    return;
+                }
                 if self.closing || self.click_delay.is_zero() {
                     self.send_up_or_queue(button, point, extra_info);
                 } else {
@@ -550,7 +555,10 @@ impl<S: SendSink> SenderWorker<S> {
                 up_point,
                 extra_info,
             } => {
-                self.send_down_now(button, down_point, extra_info);
+                // As Click
+                if !self.send_down_now(button, down_point, extra_info) {
+                    return;
+                }
                 if self.closing || self.click_delay.is_zero() {
                     self.send_up_or_queue(button, up_point, extra_info);
                 } else {
@@ -594,17 +602,20 @@ impl<S: SendSink> SenderWorker<S> {
         }
     }
 
-    fn send_down_now(&mut self, button: MouseButton, point: Point, extra_info: usize) {
-        if self.sink.send(SendPacket::ButtonDown {
+    /// false if it could not be sent (not tried again)
+    fn send_down_now(&mut self, button: MouseButton, point: Point, extra_info: usize) -> bool {
+        let sent = self.sink.send(SendPacket::ButtonDown {
             button,
             point,
             extra_info,
-        }) {
+        });
+        if sent {
             self.last_down_sent[button.index()] = Some(Instant::now());
             if kind_of(extra_info) == Some(ResendKind::Down) {
                 self.sent_down_id[source_index(button, extra_info)] = press_id_of(extra_info);
             }
         }
+        sent
     }
 
     fn send_up_or_queue(&mut self, button: MouseButton, point: Point, extra_info: usize) {
@@ -961,6 +972,61 @@ mod tests {
                     point: Point { x: 100, y: 200 },
                     extra_info: tags.click_tag(),
                 },
+            ]
+        );
+    }
+
+    /// The downs cannot be sent the first `fail_downs` times (e.g. the secure desktop shown)
+    struct FailingDownSink {
+        packets: Arc<Mutex<Vec<SendPacket>>>,
+        fail_downs: usize,
+    }
+
+    impl SendSink for FailingDownSink {
+        fn send(&mut self, packet: SendPacket) -> bool {
+            if matches!(packet, SendPacket::ButtonDown { .. }) && self.fail_downs > 0 {
+                self.fail_downs -= 1;
+                return false;
+            }
+            self.packets.lock().unwrap().push(packet);
+            true
+        }
+    }
+
+    #[test]
+    fn a_click_whose_down_could_not_be_sent_sends_no_up() {
+        let packets = Arc::new(Mutex::new(Vec::new()));
+        let sink = FailingDownSink {
+            packets: Arc::clone(&packets),
+            fail_downs: 2,
+        };
+        let gate = Arc::new(SendGate::default());
+        let mut worker = SenderWorker::new(sink, gate, Duration::ZERO, Duration::from_millis(1));
+        let tags = ResendTags::next_unique();
+        let (at, to) = (Point { x: 1, y: 2 }, Point { x: 3, y: 4 });
+        let click = |button| {
+            SenderMsg::Button(ButtonAction::Click { button, point: at, extra_info: tags.click_tag() })
+        };
+        worker.handle_message(click(MouseButton::Right));
+        worker.handle_message(SenderMsg::Button(ButtonAction::DiffPointClick {
+            button: MouseButton::Left,
+            down_point: at,
+            up_point: to,
+            extra_info: tags.encode(ResendKind::Plain, MouseButton::Left, 0),
+        }));
+        // Nothing sent, and nothing left to be sent later
+        assert!(packets.lock().unwrap().is_empty());
+        assert!(worker.next_deadline().is_none());
+
+        // The next click is whole, at once
+        worker.handle_message(click(MouseButton::Middle));
+        let button = MouseButton::Middle;
+        let extra_info = tags.click_tag();
+        assert_eq!(
+            *packets.lock().unwrap(),
+            vec![
+                SendPacket::ButtonDown { button, point: at, extra_info },
+                SendPacket::ButtonUp { button, point: at, extra_info },
             ]
         );
     }
