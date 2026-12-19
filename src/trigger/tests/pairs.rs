@@ -279,6 +279,57 @@ fn x_pair_button_alone_is_resent() {
     }
 }
 
+/// `button`'s down resent alone (timed out), still pressed
+fn resent_alone(trigger: Trigger, button: MouseButton) -> Bench {
+    let mut b = Bench::new(trigger);
+    assert_eq!(b.down(button, 100), Suppress);
+    b.time_out();
+    assert_eq!(b.sent(), [(button, true)]);
+    b
+}
+
+/// The up of a down that passed as it was ends the wait instead:
+/// an_up_whose_down_passed_ends_the_lr_wait_and_passes_as_it_is
+#[test]
+fn the_up_of_a_resent_down_passes_and_the_wait_of_the_other_button_goes_on() {
+    let lr = [(Trigger::Lr, Left, Right), (Trigger::Lr, Right, Left)];
+    let x_pairs = CASES.iter().flat_map(|c| c.orders().map(|(first, second)| (c.trigger, first, second)));
+    for (trigger, resent, waiting) in lr.into_iter().chain(x_pairs) {
+        // The wait times out in its turn
+        let mut b = resent_alone(trigger, resent);
+        assert_eq!(b.down(waiting, 1000), Suppress);
+        assert_eq!(b.up(resent, 1050), Pass);
+        assert_eq!(b.sent(), [], "{trigger:?} {resent:?}");
+        b.time_out();
+        assert_eq!(b.sent(), [(waiting, true)]);
+        assert!(!b.scrolling());
+
+        // Pressed again within it: the pair
+        let mut b = resent_alone(trigger, resent);
+        assert_eq!(b.down(waiting, 1000), Suppress);
+        assert_eq!(b.up(resent, 1050), Pass);
+        assert_eq!(b.down(resent, 1100), Suppress);
+        assert!(b.scrolling());
+        assert_eq!(b.sent(), []);
+    }
+
+    // The trigger changed after the resend: the button is not of the new pair
+    for (trigger, resent, new_trigger, waiting) in [
+        (Trigger::Lr, Left, Trigger::Rx1, X1),
+        (Trigger::Lr, Right, Trigger::Lx2, Left),
+        (Trigger::Lx1, X1, Trigger::Lr, Right),
+    ] {
+        let mut b = resent_alone(trigger, resent);
+        b.set_trigger(new_trigger);
+        assert_eq!(b.down(waiting, 1000), Suppress);
+        assert_eq!(b.up(resent, 1050), Pass);
+        assert_eq!(b.sent(), [], "{trigger:?} {resent:?} {new_trigger:?}");
+        b.time_out();
+        assert_eq!(b.sent(), [(waiting, true)]);
+        assert!(!b.scrolling());
+    }
+}
+
 #[test]
 fn x_pair_other_buttons_pass_during_its_pressed_scroll() {
     for c in CASES {
