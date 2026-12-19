@@ -1000,10 +1000,9 @@ impl TriggerEngine {
             if host.is_excluded(point, &self.config.exclusions) {
                 return true;
             }
-            if trigger_btn == MouseButton::Middle
-                && self.config.trigger.send_middle_click
-                && host.is_modifier_down()
-            {
+            // Any single trigger (Middle, X1, X2): the click is the middle button's, as .NET
+            // (EventHandler.checkKeySendMiddle)
+            if self.config.trigger.send_middle_click && host.is_modifier_down() {
                 host.send_click(MouseButton::Middle, point, self.tags.click_tag());
                 self.up_owners.set(btn, UpOwner::Trigger);
                 return false;
@@ -2019,6 +2018,34 @@ mod tests {
         );
         assert!(!engine.is_scrolling());
         assert!(host.take_calls().contains(&HostCall::StopRaw));
+    }
+
+    #[test]
+    fn send_middle_click_sends_the_middle_button_for_each_single_trigger() {
+        for (trigger, button) in [
+            (Trigger::Middle, MouseButton::Middle),
+            (Trigger::X1, MouseButton::X1),
+            (Trigger::X2, MouseButton::X2),
+        ] {
+            let (mut engine, tags, mut host) = engine_with(trigger, |c| c.send_middle_click = true);
+            host.modifier_down = true;
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(button), 100), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), 130), HookDecision::Suppress);
+            assert_eq!(host.take_calls(), vec![HostCall::Click(MouseButton::Middle, PT, tags.click_tag())]);
+
+            // Without a modifier key: the trigger
+            host.modifier_down = false;
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(button), 200), HookDecision::Suppress);
+            assert!(engine.is_scrolling());
+        }
+
+        // Not of a drag trigger
+        let (mut engine, _tags, mut host) = engine_with(Trigger::X1Drag, |c| c.send_middle_click = true);
+        host.modifier_down = true;
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::X1), 100);
+        assert!(engine.is_scrolling());
+        assert!(!has_click(&mut host));
     }
 
     #[test]
