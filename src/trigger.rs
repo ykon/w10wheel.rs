@@ -574,7 +574,8 @@ enum MouseRecords {
     Reset,
     /// As Reset, but the downs resent are forgotten too (one still queued at its up is dropped),
     /// and the buttons held as others are released, as Apply releases them: their physical ups,
-    /// still to come, are dropped (release_all_remapped)
+    /// still to come, are dropped (release_all_remapped). The wheel events still queued are dropped
+    /// too (reset).
     Release,
     /// As Release, but the presses are forgotten (ButtonTracker::forget_presses): their ups may
     /// have been missed.
@@ -1540,6 +1541,12 @@ impl TriggerEngine {
 
     /// Ends the pair wait and the scroll, and forgets the records, as `reset` tells (see Reset)
     fn reset(&mut self, reset: Reset, host: &mut impl TriggerHost) {
+        // The state initialized, or the input not seen (the pause included): the wheel events still
+        // queued are dropped, as .NET (Ctx.resetState). Not for a change of the trigger, which only
+        // ends the scroll there (EventHandler.changeTrigger).
+        if matches!(reset.mouse, MouseRecords::Release | MouseRecords::Forget) {
+            self.bump_generation(host);
+        }
         if reset.mouse != MouseRecords::Keep {
             self.end_pair_wait(host);
         }
@@ -1593,15 +1600,15 @@ impl TriggerEngine {
         true
     }
 
+    /// The wheel events still queued are sent (the moves were made in the scroll), as .NET and Java
     fn exit_scroll(&mut self, host: &mut impl TriggerHost) {
-        let was_scrolling = self.scroll.take().is_some();
-        self.bump_generation(host);
-        if was_scrolling {
+        if self.scroll.take().is_some() {
             host.stop_raw_input();
         }
         self.update_cursor_axis(None, host);
     }
 
+    /// The wheel events still queued are not sent (SendGate)
     fn bump_generation(&mut self, host: &mut impl TriggerHost) {
         self.generation = self.generation.wrapping_add(1);
         host.set_sender_generation(self.generation);
@@ -1700,6 +1707,9 @@ mod tests {
         wheel_counts: Vec<u32>,
         /// The count of each play_notches
         notches_played: Vec<u32>,
+        /// The generation told to the sender last, and that of each send_wheels
+        sender_generation: u64,
+        wheel_generations: Vec<u64>,
     }
 
     impl MockHost {
@@ -1716,6 +1726,8 @@ mod tests {
                 hscroll_starts: Vec::new(),
                 wheel_counts: Vec::new(),
                 notches_played: Vec::new(),
+                sender_generation: 0,
+                wheel_generations: Vec::new(),
             }
         }
 
@@ -1753,8 +1765,9 @@ mod tests {
         fn play_notches(&mut self, count: u32, _kind: NotchSoundKind, _volume: i32) {
             self.notches_played.push(count);
         }
-        fn send_wheels(&mut self, event: WheelEvent, count: u32, _generation: u64) {
+        fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64) {
             self.wheel_counts.push(count);
+            self.wheel_generations.push(generation);
             for _ in 0..count {
                 self.calls.push(HostCall::Wheel(event));
             }
@@ -1781,7 +1794,9 @@ mod tests {
         fn set_sender_paused(&mut self, paused: bool) {
             self.calls.push(HostCall::SenderPaused(paused));
         }
-        fn set_sender_generation(&mut self, _generation: u64) {}
+        fn set_sender_generation(&mut self, generation: u64) {
+            self.sender_generation = generation;
+        }
         fn cursor_pos(&self) -> Point {
             self.cursor
         }
@@ -3452,6 +3467,56 @@ mod tests {
             }
             assert_eq!(host.take_calls(), vec![]);
         }
+    }
+
+    #[test]
+    fn the_wheel_events_queued_are_dropped_by_a_reset_but_not_by_the_end_of_the_scroll() {
+        type End = fn(&mut TriggerEngine, &mut MockHost);
+        let ends: [(&str, End, bool); 9] = [
+            ("the trigger's up", |e, h| {
+                phys(e, h, HookMouseKind::Up(MouseButton::Middle), 900);
+            }, false),
+            ("a load", |e, h| e.end_scroll_after_load(h), false),
+            ("another trigger", |e, h| {
+                let mut config = e.config.clone();
+                config.trigger.first_trigger = Trigger::RightDrag;
+                e.set_config(config, h);
+            }, false),
+            ("init_state", |e, h| e.init_state(h), true),
+            ("Esc", |e, h| {
+                h.escape_down = true;
+                phys(e, h, HookMouseKind::Up(MouseButton::Middle), 900);
+            }, true),
+            ("the pause", |e, h| e.set_paused(true, h), true),
+            ("the input lost", |e, h| e.on_input_lost(h), true),
+            ("the mouse hook lost", |e, h| e.on_mouse_hook_lost(h), true),
+            ("the exit", |e, h| e.shutdown(h), true),
+        ];
+        for (name, end, dropped) in ends {
+            let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |_| {});
+            phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 100);
+            engine.on_raw_motion(0, 20, 110, &mut host);
+            assert_eq!(host.wheel_generations, [host.sender_generation]);
+            end(&mut engine, &mut host);
+            assert!(!engine.is_scrolling(), "{name}");
+            assert_eq!(host.wheel_generations != [host.sender_generation], dropped, "{name}");
+        }
+
+        // The keyboard hook gone ends the scroll of its key only: not dropped either
+        let (mut engine, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        engine.on_raw_motion(0, 50, 110, &mut host);
+        assert_eq!(host.wheel_generations.len(), 1);
+        engine.on_keyboard_hook_removed(&mut host);
+        assert!(!engine.is_scrolling());
+        assert_eq!(host.wheel_generations, [host.sender_generation]);
+
+        // A keyboard scroll going on after the mouse hook was lost: its next events are sent
+        let (mut engine, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        engine.on_mouse_hook_lost(&mut host);
+        engine.on_raw_motion(0, 50, 110, &mut host);
+        assert_eq!(host.wheel_generations, [host.sender_generation]);
     }
 
     #[test]

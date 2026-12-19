@@ -223,7 +223,8 @@ enum SenderMsg {
 /// Pause and the generation of the wheel events that may be sent, set by the hook thread and read
 /// by the sender when it sends a wheel event, as .NET (Windows.sendUnlessPaused): not queued
 /// behind the wheel events, which would be sent before them (e.g. after Pause was turned on, or the
-/// scroll mode they were for has ended)
+/// state was initialized). The end of a scroll does not change the generation: its wheel events
+/// still queued are sent (TriggerEngine::reset).
 #[derive(Default)]
 struct SendGate {
     paused: AtomicBool,
@@ -834,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_wheel_events_are_not_sent_after_pause_or_the_end_of_their_scroll() {
+    fn queued_wheel_events_are_not_sent_after_pause_or_a_reset() {
         // Pause turned on while wheel events are still queued: none of them is sent
         let (mut sender, packets, entered, release) = start_held();
         let handle = sender.handle();
@@ -855,7 +856,7 @@ mod tests {
             }]
         );
 
-        // The scroll mode ended (a new generation) while its wheel events are queued: neither
+        // The state reset (a new generation) while its wheel events are queued: neither
         let (mut sender, packets, entered, release) = start_held();
         let handle = sender.handle();
         handle.send_wheel(WheelEvent::Vertical(1), 0); // held in the sink
