@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
-use crate::properties::{TextEncoding, TextFile};
+use crate::properties::TextFile;
 use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
 use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -354,22 +354,7 @@ impl ProgramListFile {
             }
         }
 
-        let (encoding, newline) = read_format_or_default(path);
-        TextFile::write(
-            path,
-            &TextFile {
-                lines: list.entries().map(str::to_owned).collect(),
-                newline,
-                encoding,
-            },
-        )
-    }
-}
-
-fn read_format_or_default(path: &Path) -> (TextEncoding, String) {
-    match TextFile::read(path) {
-        Ok(existing) => (existing.encoding, existing.newline),
-        Err(_) => (TextEncoding::Utf8 { bom: false }, "\r\n".to_owned()),
+        TextFile::write(path, &TextFile { lines: list.entries().map(str::to_owned).collect() })
     }
 }
 
@@ -378,6 +363,7 @@ mod tests {
     use std::os::windows::fs::symlink_file;
 
     use super::*;
+    use crate::properties::tests::in_all_encodings;
 
     #[test]
     fn normalization_deduplication_and_ntfs_case_rules() {
@@ -436,8 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn exclusions_file_read_write_preserves_encoding_and_handles_empty_and_readonly() -> io::Result<()>
-    {
+    fn exclusions_file_is_written_in_utf8_crlf_and_handles_empty_and_readonly() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(".W10Wheel.exclusions");
 
@@ -446,26 +431,16 @@ mod tests {
         ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())?;
         assert!(!path.exists());
 
-        // Write UTF-16 LE BOM + LF file, read it back, and re-write preserving format.
-        let initial = TextFile {
-            lines: vec![
-                "C:\\Program Files\\App\\app.exe".to_owned(),
-                "C:\\Tools\\tool.exe".to_owned(),
-            ],
-            newline: "\n".to_owned(),
-            encoding: TextEncoding::Utf16Le,
-        };
-        TextFile::write(&path, &initial)?;
-
-        let mut list = ProgramListFile::read(&path, &ProgramList::new())?;
-        assert_eq!(list.len(), 2);
-        list.remove("c:\\tools\\TOOL.EXE");
-        ProgramListFile::write(&path, &ProgramList::new(), &list)?;
-
-        let reread_raw = TextFile::read(&path)?;
-        assert_eq!(reread_raw.encoding, TextEncoding::Utf16Le);
-        assert_eq!(reread_raw.newline, "\n");
-        assert_eq!(reread_raw.lines, vec!["C:\\Program Files\\App\\app.exe"]);
+        // Read in any encoding and line endings, written in UTF-8 without a BOM, in CRLF
+        for bytes in in_all_encodings("C:\\ゲーム\\app.exe\n\nC:\\Tools\\tool.exe\n") {
+            fs::write(&path, bytes)?;
+            let mut list = ProgramListFile::read(&path, &ProgramList::new())?;
+            assert_eq!(list.len(), 2);
+            list.remove("c:\\tools\\TOOL.EXE");
+            list.add("C:\\Apps\\a.exe");
+            ProgramListFile::write(&path, &ProgramList::new(), &list)?;
+            assert_eq!(fs::read(&path)?, "C:\\ゲーム\\app.exe\r\nC:\\Apps\\a.exe\r\n".as_bytes());
+        }
 
         // Read-only file rejects modification and deletion.
         let mut perms = fs::metadata(&path)?.permissions();
@@ -498,9 +473,10 @@ mod tests {
         ProgramListFile::write(&path, &defaults, &defaults)?;
         assert!(!path.exists());
 
-        // None: an empty file, read as none
+        // None: an empty file (no BOM, also if the file had one), read as none
+        fs::write(&path, "\u{FEFF}C:\\Apps\\a.exe\n")?;
         ProgramListFile::write(&path, &defaults, &ProgramList::new())?;
-        assert!(path.exists());
+        assert!(fs::read(&path)?.is_empty());
         assert!(ProgramListFile::read(&path, &defaults)?.is_empty());
 
         // Back to the defaults (a path without case): deleted
@@ -521,14 +497,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let target = dir.path().join("shared.exclusions");
         let link = dir.path().join(".W10Wheel.exclusions");
-        TextFile::write(
-            &target,
-            &TextFile {
-                lines: vec!["C:\\Apps\\one.exe".to_owned()],
-                newline: "\n".to_owned(),
-                encoding: TextEncoding::Utf8 { bom: true },
-            },
-        )?;
+        fs::write(&target, "\u{FEFF}C:\\Apps\\one.exe\n")?;
         if symlink_file(&target, &link).is_err() {
             // Skip if privilege to create file symlinks is absent on this host.
             return Ok(());
@@ -536,11 +505,7 @@ mod tests {
 
         ProgramListFile::write(&link, &ProgramList::new(), &ProgramList::new())?;
         assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
-        // Emptied, its encoding kept: the BOM alone (no line, so no newline to keep)
-        assert_eq!(fs::read(&target)?, [0xEF, 0xBB, 0xBF]);
-        let target_raw = TextFile::read(&target)?;
-        assert!(target_raw.lines.is_empty());
-        assert_eq!(target_raw.encoding, TextEncoding::Utf8 { bom: true });
+        assert!(fs::read(&target)?.is_empty());
         Ok(())
     }
 

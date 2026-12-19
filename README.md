@@ -110,7 +110,7 @@ push と pull request でも同じテスト・ビルドが行われ、zip とイ
 
 Java 版・.NET 版と同じ機能・設定ファイル・コマンドを実装しています。画面とトレイは [GPUI Kit](https://github.com/longbridge/gpui-kit) と [gpui-tray](https://github.com/domenkozar/gpui-tray) で作っています。
 
-- **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier`・文字コード（UTF-8 / BOM 付き UTF-16 / UTF-32）・改行コードを保持します。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
+- **設定ファイル（Java / .NET 版と共通）**: `%USERPROFILE%\.W10Wheel.properties`（および `.W10Wheel.<名前>.properties`）を同じ形式で読み書きします。変更されたキーの行だけを更新し、コメント・空行・`customAccelThreshold` / `customAccelMultiplier` を保持します。書き込みは UTF-8（BOM なし）・CRLF です（BOM 付きの UTF-8 / UTF-16 / UTF-32 も読めます）。保存は一時ファイルを `ReplaceFileW` で置き換えるため、書きかけのファイルは残らず、隠し属性なども保たれます。
 - **設定画面・トレイ**:
   - **9 ページの設定画面**: `General` / `Trigger` / `Scroll` / `Accel Table` / `Real Wheel Mode` / `VH Adjuster` / `Excluded Programs` / `H-Scroll Compatibility` / `About` に加え、設定の検索、プロファイルの切り替え・追加・削除・フォルダを開く・再読み込み、既定値に戻す。各設定に説明と、設定キー名のツールチップを表示し、現在の設定では使われない項目は非表示にします（検索ではグレーアウトして表示）。数値は範囲を表示して、入力するとすぐに範囲内の値で保存します。
   - **カスタムテーブルの編集**: `Accel Table` の「編集...」で閾値と倍率の表を別のウィンドウで編集します（ほかのテーブルからのコピー、入力中の検査）。OK で選択・保存します。
