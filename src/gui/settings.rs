@@ -28,7 +28,7 @@ use super::switch::Switch;
 use super::{custom_table, lists};
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
-    show_error, unsaved_loss,
+    show_error, show_properties_read_error, unsaved_loss,
 };
 
 const PAGE_TITLES: [&str; 8] = [
@@ -1225,8 +1225,7 @@ fn switch_profile(cx: &mut App, target: String) {
             }
             on_settings_changed(cx);
             if let Err(error) = result {
-                let heading = format!("{}: {target}", tr(lang, "The properties file could not be read"));
-                show_error(cx, &heading, &error.to_string());
+                show_properties_read_error(cx, &target, &error.to_string());
             }
         });
     })
@@ -1313,7 +1312,6 @@ fn delete_profile(cx: &mut App) {
 
 fn reload(cx: &mut App) {
     let state = cx.global_mut::<AppState>();
-    let lang = state.lang();
     let name = state.store.selected_profile().to_owned();
     let result = state.store.reload();
     if result.is_ok() {
@@ -1321,8 +1319,7 @@ fn reload(cx: &mut App) {
     }
     on_settings_changed(cx);
     if let Err(error) = result {
-        let heading = format!("{}: {name}", tr(lang, "The properties file could not be read"));
-        show_error(cx, &heading, &error.to_string());
+        show_properties_read_error(cx, &name, &error.to_string());
     }
 }
 

@@ -419,6 +419,13 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
         OpenDialog::Remap => remap::open(cx),
         OpenDialog::None => {}
     }
+
+    // After all, with the hooks installed: not waited for
+    let store = &cx.global::<AppState>().store;
+    if let Some(error) = store.load_error().map(str::to_owned) {
+        let name = store.selected_profile().to_owned();
+        show_properties_read_error(cx, &name, &error);
+    }
 }
 
 /// Exit (the menu, --sendExit): the hooks removed and the windows closed (on_app_quit)
@@ -635,6 +642,12 @@ pub(crate) fn show_error(cx: &mut App, heading: &str, detail: &str) {
     dialog::show(cx, Message::new(Level::Error, heading, detail).buttons([tr(lang, "OK")]));
 }
 
+/// The file of the properties `name` could not be read (at startup, at a Reload or a switch)
+pub(crate) fn show_properties_read_error(cx: &mut App, name: &str, error: &str) {
+    let lang = cx.global::<AppState>().lang();
+    let heading = format!("{}: {name}", tr(lang, "The properties file could not be read"));
+    show_error(cx, &heading, error);
+}
 
 /// Restarts W10Wheel as administrator from a window, which the new instance opens again
 /// (`open`): the properties are stored first, and their loss asked about if they cannot be. UAC
