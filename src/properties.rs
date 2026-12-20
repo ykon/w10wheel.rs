@@ -493,6 +493,8 @@ fn extract_profile_name(file_name: &str) -> Option<&str> {
     Some(stem)
 }
 
+/// The names of the properties in the folder, but Default, sorted without case as Windows compares
+/// the names of files (those that differ only in case, in a case-sensitive folder: by ordinal)
 pub fn list_profiles(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -506,7 +508,7 @@ pub fn list_profiles(dir: &Path) -> Vec<String> {
             entry.path().is_file().then(|| name.to_owned())
         })
         .collect();
-    names.sort();
+    names.sort_by_cached_key(|name| (ntfs_upcase_utf16(name), name.clone()));
     names
 }
 
@@ -1581,6 +1583,20 @@ reverseScroll=true
         symlink_file(others.path().join("gone"), profile_path(dir.path(), "Gone"))?;
         assert_eq!(list_profiles(dir.path()), ["Linked"]);
         assert_eq!(find_profile_name(dir.path(), "linked").as_deref(), Some("Linked"));
+        Ok(())
+    }
+
+    #[test]
+    fn properties_are_listed_in_the_order_of_their_names_without_case() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        // "_" is after the capitals and before the small letters
+        for name in ["cherry", "Banana", "a_b", "apple", "aXb", "\u{FF42}", "\u{FF21}"] {
+            fs::write(profile_path(dir.path(), name), "")?;
+        }
+        assert_eq!(
+            list_profiles(dir.path()),
+            ["apple", "aXb", "a_b", "Banana", "cherry", "\u{FF21}", "\u{FF42}"]
+        );
         Ok(())
     }
 
