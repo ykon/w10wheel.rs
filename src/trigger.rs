@@ -147,10 +147,10 @@ pub trait TriggerHost {
     fn kill_poll_timer(&mut self);
     fn update_cursor(&mut self, axis: Option<ScrollAxis>);
     fn notify_scroll_activity(&mut self);
-    /// When scroll mode starts at `point`: the horizontal scroll sent as WM_HSCROLL if the window
+    /// When scroll mode starts at `point` (None: not known, see cursor_pos): the horizontal scroll sent as WM_HSCROLL if the window
     /// there is of a program of H-Scroll Compatibility (`programs`: None if the horizontal scroll
     /// is not used, or the list is empty), else as WM_MOUSEHWHEEL
-    fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>);
+    fn begin_hscroll(&mut self, point: Option<Point>, programs: Option<&ProgramMatcher>);
     /// `count` of the same delta (more than one: the notches of a move in Real Wheel Mode), each
     /// an input of the wheel
     fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64);
@@ -169,7 +169,8 @@ pub trait TriggerHost {
     fn send_up(&mut self, button: MouseButton, point: Point, extra_info: usize);
     fn set_sender_paused(&mut self, paused: bool);
     fn set_sender_generation(&mut self, generation: u64);
-    fn cursor_pos(&self) -> Point;
+    /// None if it cannot be read
+    fn cursor_pos(&self) -> Option<Point>;
     fn is_escape_down(&self) -> bool;
     fn is_modifier_down(&self) -> bool;
     /// Whether the key is down now (GetAsyncKeyState)
@@ -908,7 +909,8 @@ impl TriggerEngine {
     /// Windows.resetRemapState). Not when the presses are forgotten (Windows.forgetPresses): the
     /// up of a press made meanwhile, whose down reached the application, passes.
     fn release_all_remapped(&mut self, drop_up: bool, host: &mut impl TriggerHost) {
-        let point = host.cursor_pos();
+        // The buttons are released in any case
+        let point = host.cursor_pos().unwrap_or_default();
         for btn in MouseButton::ALL {
             if self.release_remapped(btn, point, host) {
                 self.tracker.press_mut(btn).drop_up = drop_up;
@@ -952,7 +954,7 @@ impl TriggerEngine {
                     }
                 } else if !self.start_scroll(
                     ActiveScroll::new_immediate(ScrollKind::Double { first_up_seen: false }, time, &self.config.scroll),
-                    point,
+                    Some(point),
                     host,
                 ) {
                     // Scroll mode could not start (Raw Input refused): both downs are resent in
@@ -1050,7 +1052,7 @@ impl TriggerEngine {
                 time,
                 &self.config.scroll,
             );
-            if !self.start_scroll(scroll, point, host) {
+            if !self.start_scroll(scroll, Some(point), host) {
                 // Scroll mode could not start: the button works as if it were not the trigger
                 return true;
             }
@@ -1076,7 +1078,7 @@ impl TriggerEngine {
                 return true;
             }
             let scroll = ActiveScroll::new_drag(btn, point, time, &self.config.scroll);
-            if !self.start_scroll(scroll, point, host) {
+            if !self.start_scroll(scroll, Some(point), host) {
                 return true;
             }
             self.up_owners.set(btn, UpOwner::Trigger);
@@ -1253,7 +1255,8 @@ impl TriggerEngine {
                         return false;
                     }
                     let cursor = host.cursor_pos();
-                    if host.is_excluded(cursor, &self.config.exclusions) {
+                    // Not known: no window to look at, not excluded
+                    if cursor.is_some_and(|point| host.is_excluded(point, &self.config.exclusions)) {
                         self.keys.set(vk, KeyState::Passed);
                         return true;
                     }
@@ -1587,7 +1590,7 @@ impl TriggerEngine {
     fn start_scroll(
         &mut self,
         scroll: ActiveScroll,
-        point: Point,
+        point: Option<Point>,
         host: &mut impl TriggerHost,
     ) -> bool {
         if !host.start_raw_input() {
@@ -1701,10 +1704,11 @@ mod tests {
         keys_down: Vec<u32>,
         exclude_all: bool,
         excluded_points: Vec<Point>,
+        cursor_fails: bool,
         raw_input_fails: bool,
         /// The starts of scroll mode told for H-Scroll Compatibility: the point, and whether its
         /// list was given
-        hscroll_starts: Vec<(Point, bool)>,
+        hscroll_starts: Vec<(Option<Point>, bool)>,
         /// The count of each send_wheels
         wheel_counts: Vec<u32>,
         /// The count of each play_notches
@@ -1724,6 +1728,7 @@ mod tests {
                 keys_down: Vec::new(),
                 exclude_all: false,
                 excluded_points: Vec::new(),
+                cursor_fails: false,
                 raw_input_fails: false,
                 hscroll_starts: Vec::new(),
                 wheel_counts: Vec::new(),
@@ -1761,7 +1766,7 @@ mod tests {
         fn notify_scroll_activity(&mut self) {
             self.calls.push(HostCall::NotifyActivity);
         }
-        fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>) {
+        fn begin_hscroll(&mut self, point: Option<Point>, programs: Option<&ProgramMatcher>) {
             self.hscroll_starts.push((point, programs.is_some()));
         }
         fn play_notches(&mut self, count: u32, _kind: NotchSoundKind, _volume: i32) {
@@ -1799,8 +1804,8 @@ mod tests {
         fn set_sender_generation(&mut self, generation: u64) {
             self.sender_generation = generation;
         }
-        fn cursor_pos(&self) -> Point {
-            self.cursor
+        fn cursor_pos(&self) -> Option<Point> {
+            (!self.cursor_fails).then_some(self.cursor)
         }
         fn is_escape_down(&self) -> bool {
             self.escape_down
@@ -2320,7 +2325,7 @@ mod tests {
             ..Config::default()
         };
         let mut host = MockHost::new();
-        let at = Point { x: 30, y: 40 };
+        let at = Some(Point { x: 30, y: 40 });
         assert_eq!(start(&cfg, list.clone(), &mut host), Some((at, true)));
         assert_eq!(start(&cfg, ProgramMatcher::default(), &mut host), Some((at, false)));
         cfg.horizontal_scroll = false;
@@ -2337,7 +2342,33 @@ mod tests {
         );
         host.cursor = Point { x: 7, y: 8 };
         kb.handle_key(key(VK_PAUSE, KeyAction::Down, 20), &mut host);
-        assert_eq!(host.hscroll_starts.pop(), Some((Point { x: 7, y: 8 }, true)));
+        assert_eq!(host.hscroll_starts.pop(), Some((Some(Point { x: 7, y: 8 }), true)));
+    }
+
+    #[test]
+    fn the_keyboard_trigger_scrolls_without_the_point_of_the_cursor() {
+        use crate::program_list::ProgramList;
+
+        let cfg = Config {
+            first_trigger: Trigger::None,
+            keyboard_hook: true,
+            target_vk_code: TriggerKey::VkPause,
+            ..Config::default()
+        };
+        let list = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]).to_matcher();
+        let config = EngineConfig::from_config(&cfg, &CustomTableState::default())
+            .with_exclusions(list.clone())
+            .with_hscroll(list);
+        for cursor_fails in [false, true] {
+            let mut engine = TriggerEngine::new(config.clone(), ResendTags::next_unique());
+            let mut host = MockHost::new();
+            host.exclude_all = true;
+            host.cursor_fails = cursor_fails;
+            engine.handle_key(key(VK_PAUSE, KeyAction::Down, 10), &mut host);
+            // Excluded at any point, but there is none to look at
+            assert_eq!(engine.is_scrolling(), cursor_fails);
+            assert_eq!(host.hscroll_starts.pop(), cursor_fails.then_some((None, true)));
+        }
     }
 
     #[test]

@@ -810,10 +810,11 @@ pub(crate) fn stop_sound() {
     }
 }
 
-pub(crate) fn cursor_pos() -> Point {
+/// None if it cannot be read (e.g. while another desktop has the input)
+pub(crate) fn cursor_pos() -> Option<Point> {
     let mut pt = POINT::default();
-    unsafe { GetCursorPos(&mut pt) };
-    Point { x: pt.x, y: pt.y }
+    let read = unsafe { GetCursorPos(&mut pt) } != 0;
+    read.then_some(Point { x: pt.x, y: pt.y })
 }
 
 fn is_vk_down(vk: i32) -> bool {
