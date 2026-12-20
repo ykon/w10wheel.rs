@@ -978,7 +978,8 @@ impl ConfigStore {
             return;
         };
         let target = self.selected.clone();
-        match read_profile_map(&dir, &target, self.lang()) {
+        // The error in the language of the defaults, which run then: that of the dialog telling it
+        match read_profile_map(&dir, &target, self.system_lang) {
             Ok(map) => self.apply_properties(&map),
             Err(err) => {
                 let config = Config::default_for_language(self.system_lang);
@@ -1668,6 +1669,23 @@ reverseScroll=true
         store.load_selected();
         assert_eq!(store.load_error(), None);
         assert_eq!(store.config().scroll_locktime, 400);
+        Ok(())
+    }
+
+    #[test]
+    fn the_error_of_the_selected_properties_is_in_the_language_run_after_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), "Gaming");
+        fs::write(&path, "uiLanguage=en\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::Ja);
+        store.load_startup(Some("Gaming"));
+        assert_eq!(store.config().ui_language, UiLanguage::En);
+
+        // Deleted since: the language is that of Windows again, with the other defaults
+        fs::remove_file(&path)?;
+        store.load_selected();
+        assert_eq!(store.config().ui_language, UiLanguage::Ja);
+        assert_eq!(store.load_error(), Some("設定ファイルが存在しません: Gaming"));
         Ok(())
     }
 
