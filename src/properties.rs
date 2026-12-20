@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config::{Config, CustomTableState, UiLanguage, keys};
-use crate::program_list::{ListKind, ProgramList, ProgramListFile};
+use crate::program_list::{ListKind, ProgramList, ProgramListFile, ntfs_upcase_utf16};
 use windows_sys::Win32::Foundation::{self, GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
@@ -515,8 +515,10 @@ pub fn profile_exists(dir: &Path, name: &str) -> bool {
 }
 
 /// The name of existing properties as in their file name, `name` in any case (e.g. typed as an
-/// argument); None if they do not exist. Default in another case is not a name of properties: a file
-/// named so is not listed (extract_profile_name), so the settings window could not show it selected.
+/// argument), compared as Windows compares the names of files: one it finds (profile_exists) is then
+/// the one listed. None if they do not exist. Default in another case is not a name of properties:
+/// a file named so is not listed (extract_profile_name), so the settings window could not show it
+/// selected.
 pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
     if name == DEFAULT_PROFILE {
         return Some(DEFAULT_PROFILE.to_owned());
@@ -525,10 +527,11 @@ pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
         return None;
     }
     let names = list_profiles(dir);
+    let upcased = ntfs_upcase_utf16(name);
     names
         .iter()
         .find(|n| n.as_str() == name)
-        .or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(name)))
+        .or_else(|| names.iter().find(|n| ntfs_upcase_utf16(n) == upcased))
         .cloned()
         .or_else(|| Some(name.to_owned()))
 }
@@ -1561,6 +1564,27 @@ reverseScroll=true
             Err(ProfileNameError::AlreadyExists)
         );
         assert_eq!(validate_new_profile_name(dir.path(), "Custom"), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_name_is_found_without_case_as_windows_compares_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let make = |name: &str| fs::write(profile_path(dir.path(), name), "");
+        let find = |name: &str| find_profile_name(dir.path(), name);
+
+        // A full-width A, typed as a small one
+        make("\u{FF21}")?;
+        assert!(profile_exists(dir.path(), "\u{FF41}"));
+        assert_eq!(find("\u{FF41}").as_deref(), Some("\u{FF21}"));
+
+        // The micro sign and the capital mu are two files: the small mu is the latter only (Unicode
+        // case folding would take it for the micro sign too)
+        make("\u{00B5}")?;
+        make("\u{039C}")?;
+        assert_eq!(list_profiles(dir.path()), ["\u{00B5}", "\u{039C}", "\u{FF21}"]);
+        assert_eq!(find("\u{03BC}").as_deref(), Some("\u{039C}"));
+        assert_eq!(find("\u{00B5}").as_deref(), Some("\u{00B5}"));
         Ok(())
     }
 
