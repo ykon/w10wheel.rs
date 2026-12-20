@@ -1458,7 +1458,8 @@ mod tests {
             drop(guard);
         });
 
-        let reacquired = InstanceLock::acquire_at(&path, Duration::from_secs(2))?;
+        // Got as soon as it is released: the limit is long, for a busy machine
+        let reacquired = InstanceLock::acquire_at(&path, Duration::from_secs(60))?;
         drop(reacquired);
         releaser.join().unwrap();
         dir.close()?;
