@@ -737,33 +737,84 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    /// Keeps the packets sent; the first ups or downs cannot be sent (e.g. the secure desktop shown)
+    #[derive(Default)]
     struct TestSink {
-        packets: Arc<Mutex<Vec<SendPacket>>>,
-        fail_next_up: Arc<Mutex<usize>>,
+        packets: Vec<SendPacket>,
+        fail_ups: usize,
+        fail_downs: usize,
     }
 
     impl SendSink for TestSink {
         fn send(&mut self, packet: SendPacket) -> bool {
-            if matches!(packet, SendPacket::ButtonUp { .. }) {
-                let mut fail = self.fail_next_up.lock().unwrap();
-                if *fail > 0 {
-                    *fail -= 1;
-                    return false;
-                }
+            let fail = match packet {
+                SendPacket::ButtonUp { .. } => &mut self.fail_ups,
+                SendPacket::ButtonDown { .. } => &mut self.fail_downs,
+                SendPacket::Wheel { .. } => &mut 0,
+            };
+            if *fail > 0 {
+                *fail -= 1;
+                return false;
             }
-            self.packets.lock().unwrap().push(packet);
+            self.packets.push(packet);
             true
         }
     }
 
-    fn make_sink() -> (TestSink, Arc<Mutex<Vec<SendPacket>>>, Arc<Mutex<usize>>) {
-        let packets = Arc::new(Mutex::new(Vec::new()));
-        let fail_next_up = Arc::new(Mutex::new(0));
-        let sink = TestSink {
-            packets: Arc::clone(&packets),
-            fail_next_up: Arc::clone(&fail_next_up),
-        };
-        (sink, packets, fail_next_up)
+    /// The sender without its thread, and without the real time: what is sent to the handle stays
+    /// queued (as while SendInput is slow) until the test has it handled, and the test tells when
+    /// a deadline has come. The results do not depend on how fast the tests run.
+    struct Bench {
+        handle: InputSenderHandle,
+        rx: mpsc::Receiver<SenderMsg>,
+        worker: SenderWorker<TestSink>,
+    }
+
+    impl Bench {
+        fn new(sink: TestSink) -> Self {
+            // So long that no deadline comes by itself while a test runs
+            let interval = Duration::from_secs(3600);
+            let (tx, rx) = mpsc::channel();
+            let gate = Arc::new(SendGate::default());
+            Self {
+                handle: InputSenderHandle { tx, gate: Arc::clone(&gate) },
+                rx,
+                worker: SenderWorker::new(sink, gate, interval, interval),
+            }
+        }
+
+        /// The first message queued handled
+        fn handle_one(&mut self) {
+            let msg = self.rx.try_recv().expect("no message queued");
+            assert!(!self.worker.handle_message(msg));
+        }
+
+        fn handle_queued(&mut self) {
+            while let Ok(msg) = self.rx.try_recv() {
+                assert!(!self.worker.handle_message(msg));
+            }
+        }
+
+        /// The next deadline (the click delay of an up, or a retry) has come: false if none
+        fn pass_deadline(&mut self) -> bool {
+            let due = self.worker.next_deadline();
+            if let Some(due) = due {
+                self.worker.process_deadlines(due);
+            }
+            due.is_some()
+        }
+
+        /// As InputSender::close, with the click delays passed
+        fn close(&mut self) {
+            self.handle.begin_close();
+            self.handle_queued();
+            while self.pass_deadline() {}
+            self.worker.finish();
+        }
+
+        fn sent(&self) -> &[SendPacket] {
+            &self.worker.sink.packets
+        }
     }
 
     #[test]
@@ -802,77 +853,37 @@ mod tests {
         assert_eq!(tags_a.decode(tags_a.encode(ResendKind::Down, MouseButton::Left, 7) | (7 << 2)), None);
     }
 
-    /// A sink whose first send waits until the test releases it: the sender thread stalls (e.g.
-    /// SendInput slow) while the events after it stay queued
-    struct HeldSink {
-        packets: Arc<Mutex<Vec<SendPacket>>>,
-        hold: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
-    }
-
-    impl SendSink for HeldSink {
-        fn send(&mut self, packet: SendPacket) -> bool {
-            if let Some((entered, release)) = self.hold.take() {
-                let _ = entered.send(());
-                let _ = release.recv();
-            }
-            self.packets.lock().unwrap().push(packet);
-            true
-        }
-    }
-
-    /// Returns the sender (its first send held once the test has seen it: `entered`), the packets
-    /// sent, and the release of the held send
-    fn start_held() -> (InputSender, Arc<Mutex<Vec<SendPacket>>>, mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let packets = Arc::new(Mutex::new(Vec::new()));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let sink = HeldSink {
-            packets: Arc::clone(&packets),
-            hold: Some((entered_tx, release_rx)),
-        };
-        let sender = InputSender::start_with_intervals(
-            sink,
-            Duration::from_millis(5),
-            Duration::from_millis(20),
-        );
-        (sender, packets, entered_rx, release_tx)
-    }
-
     #[test]
     fn queued_wheel_events_are_not_sent_after_pause_or_a_reset() {
         // Pause turned on while wheel events are still queued: none of them is sent
-        let (mut sender, packets, entered, release) = start_held();
-        let handle = sender.handle();
-        handle.send_wheel(WheelEvent::Vertical(1), 0); // held in the sink
-        handle.send_wheel(WheelEvent::Vertical(2), 0);
-        handle.send_wheel(WheelEvent::Horizontal(3), 0);
-        entered.recv().unwrap();
-        handle.set_paused(true);
-        release.send(()).unwrap();
-        thread::sleep(Duration::from_millis(30));
-        handle.set_paused(false);
-        sender.close();
+        let mut b = Bench::new(TestSink::default());
+        b.handle.send_wheel(WheelEvent::Vertical(1), 0);
+        b.handle.send_wheel(WheelEvent::Vertical(2), 0);
+        b.handle.send_wheel(WheelEvent::Horizontal(3), 0);
+        b.handle_one();
+        b.handle.set_paused(true);
+        b.handle_queued();
+        b.handle.set_paused(false);
+        b.close();
         assert_eq!(
-            *packets.lock().unwrap(),
-            vec![SendPacket::Wheel {
+            b.sent(),
+            [SendPacket::Wheel {
                 axis: ScrollAxis::Vertical,
                 delta: 1,
             }]
         );
 
         // The state reset (a new generation) while its wheel events are queued: neither
-        let (mut sender, packets, entered, release) = start_held();
-        let handle = sender.handle();
-        handle.send_wheel(WheelEvent::Vertical(1), 0); // held in the sink
-        handle.send_wheel(WheelEvent::Vertical(2), 0);
-        entered.recv().unwrap();
-        handle.set_generation(1);
-        handle.send_wheel(WheelEvent::Vertical(3), 1);
-        release.send(()).unwrap();
-        sender.close();
+        let mut b = Bench::new(TestSink::default());
+        b.handle.send_wheel(WheelEvent::Vertical(1), 0);
+        b.handle.send_wheel(WheelEvent::Vertical(2), 0);
+        b.handle_one();
+        b.handle.set_generation(1);
+        b.handle.send_wheel(WheelEvent::Vertical(3), 1);
+        b.close();
         assert_eq!(
-            *packets.lock().unwrap(),
-            vec![
+            b.sent(),
+            [
                 SendPacket::Wheel {
                     axis: ScrollAxis::Vertical,
                     delta: 1,
@@ -887,8 +898,8 @@ mod tests {
 
     #[test]
     fn queued_downs_sent_alone_and_their_ups_are_not_sent_while_paused() {
-        let (mut sender, packets, entered, release) = start_held();
-        let handle = sender.handle();
+        let mut b = Bench::new(TestSink::default());
+        let handle = b.handle.clone();
         let tags = ResendTags::next_unique();
         let point = Point { x: 1, y: 2 };
         let left_down = tags.encode(ResendKind::Down, MouseButton::Left, 1);
@@ -896,21 +907,19 @@ mod tests {
         // Remapped: X1 sent as Right
         let right_down = tags.encode(ResendKind::Down, MouseButton::X1, 2);
         let right_up = tags.encode(ResendKind::Release, MouseButton::X1, 2);
-        handle.send_down(MouseButton::Left, point, left_down); // held in the sink: sent
+        handle.send_down(MouseButton::Left, point, left_down);
         handle.send_down(MouseButton::Right, point, right_down);
         handle.send_up(MouseButton::Left, point, left_up);
         handle.send_up(MouseButton::Right, point, right_up);
         handle.send_click(MouseButton::Middle, point, tags.click_tag());
-        entered.recv().unwrap();
+        b.handle_one();
         handle.set_paused(true);
-        release.send(()).unwrap();
+        b.handle_queued();
         // All sent before the close (which sends no click)
-        thread::sleep(Duration::from_millis(50));
-        sender.close();
+        while b.pass_deadline() {}
 
-        let sent: Vec<(bool, MouseButton, usize)> = packets
-            .lock()
-            .unwrap()
+        let sent: Vec<(bool, MouseButton, usize)> = b
+            .sent()
             .iter()
             .filter_map(|packet| match *packet {
                 SendPacket::ButtonDown { button, extra_info, .. } => Some((true, button, extra_info)),
@@ -933,23 +942,17 @@ mod tests {
 
     #[test]
     fn sender_drops_stale_or_paused_wheel_and_flushes_click_on_close() {
-        let (sink, packets, _) = make_sink();
-        let mut sender = InputSender::start_with_intervals(
-            sink,
-            Duration::from_millis(5),
-            Duration::from_millis(20),
-        );
-        let handle = sender.handle();
+        let mut b = Bench::new(TestSink::default());
+        let handle = b.handle.clone();
         let tags = ResendTags::next_unique();
 
         handle.set_generation(1);
         handle.send_wheel(WheelEvent::Vertical(-120), 0);
         handle.send_wheel(WheelEvent::Horizontal(60), 1);
-        // Sent before Pause is turned on
-        thread::sleep(Duration::from_millis(30));
+        b.handle_queued();
         handle.set_paused(true);
         handle.send_wheel(WheelEvent::Vertical(240), 1);
-        thread::sleep(Duration::from_millis(30));
+        b.handle_queued();
         handle.set_paused(false);
         handle.send_click(
             MouseButton::Right,
@@ -957,12 +960,11 @@ mod tests {
             tags.click_tag(),
         );
 
-        sender.close();
+        b.close();
 
-        let sent = packets.lock().unwrap();
         assert_eq!(
-            *sent,
-            vec![
+            b.sent(),
+            [
                 SendPacket::Wheel {
                     axis: ScrollAxis::Horizontal,
                     delta: 60,
@@ -981,66 +983,55 @@ mod tests {
         );
     }
 
-    /// The downs cannot be sent the first `fail_downs` times (e.g. the secure desktop shown)
-    struct FailingDownSink {
-        packets: Arc<Mutex<Vec<SendPacket>>>,
-        fail_downs: usize,
-    }
-
-    impl SendSink for FailingDownSink {
-        fn send(&mut self, packet: SendPacket) -> bool {
-            if matches!(packet, SendPacket::ButtonDown { .. }) && self.fail_downs > 0 {
-                self.fail_downs -= 1;
-                return false;
-            }
-            self.packets.lock().unwrap().push(packet);
-            true
-        }
-    }
-
     #[test]
     fn a_click_whose_down_could_not_be_sent_sends_no_up() {
-        let packets = Arc::new(Mutex::new(Vec::new()));
-        let sink = FailingDownSink {
-            packets: Arc::clone(&packets),
-            fail_downs: 2,
-        };
-        let gate = Arc::new(SendGate::default());
-        let mut worker = SenderWorker::new(sink, gate, Duration::ZERO, Duration::from_millis(1));
+        let mut b = Bench::new(TestSink { fail_downs: 2, ..TestSink::default() });
         let tags = ResendTags::next_unique();
         let (at, to) = (Point { x: 1, y: 2 }, Point { x: 3, y: 4 });
-        let click = |button| {
-            SenderMsg::Button(ButtonAction::Click { button, point: at, extra_info: tags.click_tag() })
-        };
-        worker.handle_message(click(MouseButton::Right));
-        worker.handle_message(SenderMsg::Button(ButtonAction::DiffPointClick {
-            button: MouseButton::Left,
-            down_point: at,
-            up_point: to,
-            extra_info: tags.encode(ResendKind::Plain, MouseButton::Left, 0),
-        }));
+        b.handle.send_click(MouseButton::Right, at, tags.click_tag());
+        let plain = tags.encode(ResendKind::Plain, MouseButton::Left, 0);
+        b.handle.send_diff_point_click(MouseButton::Left, at, to, plain);
+        b.handle_queued();
         // Nothing sent, and nothing left to be sent later
-        assert!(packets.lock().unwrap().is_empty());
-        assert!(worker.next_deadline().is_none());
+        assert!(b.sent().is_empty());
+        assert!(!b.pass_deadline());
 
-        // The next click is whole, at once
-        worker.handle_message(click(MouseButton::Middle));
+        // The next click is whole
         let button = MouseButton::Middle;
         let extra_info = tags.click_tag();
+        b.handle.send_click(button, at, extra_info);
+        b.handle_queued();
+        assert!(b.pass_deadline());
         assert_eq!(
-            *packets.lock().unwrap(),
-            vec![
+            b.sent(),
+            [
                 SendPacket::ButtonDown { button, point: at, extra_info },
                 SendPacket::ButtonUp { button, point: at, extra_info },
             ]
         );
     }
 
+    /// Tells each packet sent; the first ups cannot be sent
+    struct TellingSink {
+        sent: mpsc::Sender<SendPacket>,
+        fail_ups: usize,
+    }
+
+    impl SendSink for TellingSink {
+        fn send(&mut self, packet: SendPacket) -> bool {
+            if matches!(packet, SendPacket::ButtonUp { .. }) && self.fail_ups > 0 {
+                self.fail_ups -= 1;
+                return false;
+            }
+            self.sent.send(packet).is_ok()
+        }
+    }
+
+    /// On the thread of the sender, in real time
     #[test]
     fn sender_retries_failed_button_up() {
-        let (sink, packets, fail_next_up) = make_sink();
-        *fail_next_up.lock().unwrap() = 2;
-
+        let (tx, sent) = mpsc::channel();
+        let sink = TellingSink { sent: tx, fail_ups: 2 };
         let mut sender = InputSender::start_with_intervals(
             sink,
             Duration::from_millis(1),
@@ -1060,13 +1051,15 @@ mod tests {
             tags.encode(ResendKind::Release, MouseButton::Left, 7),
         );
 
-        thread::sleep(Duration::from_millis(35));
+        // Before closing (an up is tried once at exit): waited for as long as it takes, the limit is
+        // for a sender that does not send it at all
+        let mut packets: Vec<SendPacket> =
+            (0..2).map(|_| sent.recv_timeout(Duration::from_secs(60)).expect("not sent")).collect();
         sender.close();
-
-        let sent = packets.lock().unwrap();
+        packets.extend(sent.try_iter());
         assert_eq!(
-            *sent,
-            vec![
+            packets,
+            [
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 10, y: 20 },
@@ -1083,16 +1076,9 @@ mod tests {
 
     #[test]
     fn sender_keeps_retrying_unsent_up_and_presses_nothing_else_meanwhile() {
-        let (sink, packets, fail_next_up) = make_sink();
         // Far more failures than the old limit (5 retries): the up must still be sent in the end.
-        *fail_next_up.lock().unwrap() = 20;
-
-        let mut sender = InputSender::start_with_intervals(
-            sink,
-            Duration::from_millis(1),
-            Duration::from_millis(1),
-        );
-        let handle = sender.handle();
+        let mut b = Bench::new(TestSink { fail_ups: 20, ..TestSink::default() });
+        let handle = b.handle.clone();
         let tags = ResendTags::next_unique();
         let left_down = tags.encode(ResendKind::Down, MouseButton::Left, 3);
         let left_up = tags.encode(ResendKind::Release, MouseButton::Left, 3);
@@ -1102,18 +1088,21 @@ mod tests {
         // While the up cannot be sent, no other button is pressed (it could not be released).
         handle.send_click(MouseButton::Right, Point { x: 2, y: 2 }, tags.click_tag());
 
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while *fail_next_up.lock().unwrap() > 0 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
+        b.handle_queued();
+        while b.worker.sink.fail_ups > 0 {
+            let left = b.worker.sink.fail_ups;
+            assert!(b.pass_deadline());
+            assert!(b.worker.sink.fail_ups < left, "not tried again");
+            assert_eq!(b.sent().len(), 1);
         }
-        thread::sleep(Duration::from_millis(20));
+        assert!(b.pass_deadline());
+        assert_eq!(b.sent().len(), 2);
         handle.send_click(MouseButton::Right, Point { x: 3, y: 3 }, tags.click_tag());
-        sender.close();
+        b.close();
 
-        let sent = packets.lock().unwrap();
         assert_eq!(
-            *sent,
-            vec![
+            b.sent(),
+            [
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 1, y: 1 },
@@ -1140,13 +1129,8 @@ mod tests {
 
     #[test]
     fn sender_sends_only_releasable_ups_at_exit() {
-        let (sink, packets, _) = make_sink();
-        let mut sender = InputSender::start_with_intervals(
-            sink,
-            Duration::from_millis(30),
-            Duration::from_millis(20),
-        );
-        let handle = sender.handle();
+        let mut b = Bench::new(TestSink::default());
+        let handle = b.handle.clone();
         let tags = ResendTags::next_unique();
 
         // Sent before exit: the left down resent alone (press 5)
@@ -1156,13 +1140,11 @@ mod tests {
         handle.send_down(MouseButton::Right, Point { x: 3, y: 3 }, tags.encode(ResendKind::Down, MouseButton::Right, 6));
         handle.send_up(MouseButton::Right, Point { x: 3, y: 3 }, tags.encode(ResendKind::Release, MouseButton::Right, 6));
         handle.send_up(MouseButton::Left, Point { x: 1, y: 1 }, tags.encode(ResendKind::Release, MouseButton::Left, 5));
-        thread::sleep(Duration::from_millis(5));
-        sender.close();
+        b.close();
 
-        let sent = packets.lock().unwrap();
         assert_eq!(
-            *sent,
-            vec![
+            b.sent(),
+            [
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 1, y: 1 },
@@ -1248,13 +1230,8 @@ mod tests {
 
     #[test]
     fn sender_tells_the_ups_releasable_at_exit_by_their_source_button() {
-        let (sink, packets, _) = make_sink();
-        let mut sender = InputSender::start_with_intervals(
-            sink,
-            Duration::from_millis(30),
-            Duration::from_millis(20),
-        );
-        let handle = sender.handle();
+        let mut b = Bench::new(TestSink::default());
+        let handle = b.handle.clone();
         let tags = ResendTags::next_unique();
         let at = Point { x: 1, y: 1 };
 
@@ -1265,12 +1242,10 @@ mod tests {
         handle.send_click(MouseButton::Left, at, tags.click_tag());
         handle.send_up(MouseButton::Middle, at, tags.encode(ResendKind::Release, MouseButton::X1, 5));
         handle.send_up(MouseButton::Middle, at, tags.encode(ResendKind::Release, MouseButton::X2, 6));
-        thread::sleep(Duration::from_millis(5));
-        sender.close();
+        b.close();
 
-        let ups: Vec<usize> = packets
-            .lock()
-            .unwrap()
+        let ups: Vec<usize> = b
+            .sent()
             .iter()
             .filter_map(|p| match *p {
                 SendPacket::ButtonUp { button: MouseButton::Middle, extra_info, .. } => Some(extra_info),
@@ -1288,13 +1263,8 @@ mod tests {
 
     #[test]
     fn sender_serializes_diff_point_click_before_next_down() {
-        let (sink, packets, _) = make_sink();
-        let mut sender = InputSender::start_with_intervals(
-            sink,
-            Duration::from_millis(10),
-            Duration::from_millis(20),
-        );
-        let handle = sender.handle();
+        let mut b = Bench::new(TestSink::default());
+        let handle = b.handle.clone();
         let tags = ResendTags::next_unique();
 
         handle.send_diff_point_click(
@@ -1309,14 +1279,13 @@ mod tests {
             tags.encode(ResendKind::Down, MouseButton::Right, 1),
         );
 
-        // Before closing: a down still queued at exit is not sent
-        thread::sleep(Duration::from_millis(60));
-        sender.close();
-
-        let sent = packets.lock().unwrap();
+        // The down waits for the up of the click
+        b.handle_queued();
+        assert_eq!(b.sent().len(), 1);
+        assert!(b.pass_deadline());
         assert_eq!(
-            *sent,
-            vec![
+            b.sent(),
+            [
                 SendPacket::ButtonDown {
                     button: MouseButton::Left,
                     point: Point { x: 1, y: 2 },

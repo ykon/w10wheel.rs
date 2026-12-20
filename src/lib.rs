@@ -141,8 +141,10 @@ impl TriggerHost for Win32Host {
 
     fn notify_scroll_activity(&mut self) {}
 
-    fn begin_hscroll(&mut self, point: Point, programs: Option<&ProgramMatcher>) {
-        self.hscroll = programs.and_then(|programs| hscroll::HScroll::find(point, programs));
+    fn begin_hscroll(&mut self, point: Option<Point>, programs: Option<&ProgramMatcher>) {
+        self.hscroll = point
+            .zip(programs)
+            .and_then(|(point, programs)| hscroll::HScroll::find(point, programs));
     }
 
     /// Deltas of the horizontal wheel: to the scroll bar of H-Scroll Compatibility if there is one,
@@ -204,7 +206,7 @@ impl TriggerHost for Win32Host {
         self.sender.set_generation(generation);
     }
 
-    fn cursor_pos(&self) -> Point {
+    fn cursor_pos(&self) -> Option<Point> {
         win32::cursor_pos()
     }
 

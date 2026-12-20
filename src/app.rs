@@ -3,6 +3,7 @@
 //! Win32 window beside it (host) for what Windows and the hook thread send.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
-use crate::gui::dialog::{self, Level, Message};
+use crate::gui::dialog::{self, Answer, Level, Message};
 use crate::gui::{remap, settings};
 use crate::host::{self, HostEvent, HostWindow};
 use crate::win::IconHandle;
@@ -49,7 +50,8 @@ pub(crate) struct AppState {
     /// Shared by all the properties: loaded at startup only, as .NET
     pub remap: RemapStore,
     pub paused: bool,
-    /// Restarting as administrator: the buttons that do it are disabled until the answer
+    /// Restarting as administrator: the buttons that do it are disabled until the answers (to the
+    /// question about the changes not saved, and to UAC)
     pub restarting_admin: bool,
     pub settings: Option<AnyWindowHandle>,
     pub remap_window: Option<AnyWindowHandle>,
@@ -192,6 +194,27 @@ fn quit_failed(cx: &mut App) {
     cx.quit();
 }
 
+/// The heading (not translated) and the detail of an error of InstanceLock::acquire: another
+/// instance running is told alone; another error (e.g. no temp folder) with its reason and the lock
+/// file, as the Java version
+fn lock_error_text(error: &std::io::Error, path: &Path) -> (&'static str, String) {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        ("W10Wheel is already running. This instance will exit.", String::new())
+    } else {
+        ("The lock file could not be opened", format!("{error}\n{}", path.display()))
+    }
+}
+
+/// The buttons of the question at startup when W10Wheel is not running as administrator
+const ADMIN_RESTART: usize = 0;
+const ADMIN_CONTINUE: usize = 1;
+
+/// "Do not ask again" is only the choice to run without the rights: checked with the restart, it is
+/// asked again at the next startup without them
+fn turns_off_admin_check(answer: &Answer) -> bool {
+    answer.checked && answer.button == Some(ADMIN_CONTINUE)
+}
+
 async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
     let lang = startup_language(options.profile.as_deref());
     gpui_kit::component::set_locale(locale_of(lang));
@@ -209,14 +232,8 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
     let lock = match lock {
         Ok(lock) => lock,
         Err(error) => {
-            // As .NET: the message alone; an unexpected error with its Windows message
-            let detail = if error.kind() == std::io::ErrorKind::AlreadyExists {
-                String::new()
-            } else {
-                error.to_string()
-            };
-            let heading = tr(lang, "W10Wheel is already running. This instance will exit.");
-            return show_and_quit(cx, lang, heading, detail).await;
+            let (heading, detail) = lock_error_text(&error, &InstanceLock::path());
+            return show_and_quit(cx, lang, tr(lang, heading), detail).await;
         }
     };
 
@@ -247,11 +264,11 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
         ])
         .check(tr(lang, "Do not ask again"), false);
         let answer = dialog::ask(cx, message).await;
-        if answer.checked {
+        if turns_off_admin_check(&answer) {
             store.config_mut().admin_check = false;
             let _ = store.store();
         }
-        if answer.button == Some(0) {
+        if answer.button == Some(ADMIN_RESTART) {
             let selected = store.selected_profile().to_owned();
             let result = cx
                 .background_executor()
@@ -279,6 +296,11 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
             }
         }
     }
+
+    // Again, as .NET and Java: the file may have been edited or deleted while a question was shown
+    store.load_selected();
+    let lang = store.config().ui_language;
+    gpui_kit::component::set_locale(locale_of(lang));
 
     let _ = set_process_priority(store.config().process_priority);
     let engine = match InputEngine::start(EngineConfig::from_store(&store)) {
@@ -402,11 +424,23 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     })
     .detach();
 
+    // The end of the session seen by the hook thread while starting: nothing is shown for the exit
+    if ipc::is_exit_requested() {
+        return;
+    }
+
     // Restarted as administrator from a window: it is opened again
     match open {
         OpenDialog::Settings => settings::open(cx),
         OpenDialog::Remap => remap::open(cx),
         OpenDialog::None => {}
+    }
+
+    // After all, with the hooks installed: not waited for
+    let store = &cx.global::<AppState>().store;
+    if let Some(error) = store.load_error().map(str::to_owned) {
+        let name = store.selected_profile().to_owned();
+        show_properties_read_error(cx, &name, &error);
     }
 }
 
@@ -624,6 +658,12 @@ pub(crate) fn show_error(cx: &mut App, heading: &str, detail: &str) {
     dialog::show(cx, Message::new(Level::Error, heading, detail).buttons([tr(lang, "OK")]));
 }
 
+/// The file of the properties `name` could not be read (at startup, at a Reload or a switch)
+pub(crate) fn show_properties_read_error(cx: &mut App, name: &str, error: &str) {
+    let lang = cx.global::<AppState>().lang();
+    let heading = format!("{}: {name}", tr(lang, "The properties file could not be read"));
+    show_error(cx, &heading, error);
+}
 
 /// Restarts W10Wheel as administrator from a window, which the new instance opens again
 /// (`open`): the properties are stored first, and their loss asked about if they cannot be. UAC
@@ -637,17 +677,15 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
     let unsaved = unsaved_loss(state, "Restarting loses the changes that could not be saved.");
+    set_restarting_admin(cx, true);
     cx.spawn(async move |cx| {
         if let Some(message) = unsaved {
             let answer = dialog::ask(cx, message.buttons([tr(lang, "Restart as administrator"), tr(lang, "Cancel")])).await;
             if answer.button != Some(0) {
+                cx.update(|cx| set_restarting_admin(cx, false));
                 return;
             }
         }
-        cx.update(|cx| {
-            cx.global_mut::<AppState>().restarting_admin = true;
-            cx.refresh_windows();
-        });
         let result = cx
             .background_executor()
             .spawn(async move {
@@ -656,8 +694,7 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
             })
             .await;
         cx.update(|cx| {
-            cx.global_mut::<AppState>().restarting_admin = false;
-            cx.refresh_windows();
+            set_restarting_admin(cx, false);
             match result {
                 AdminStartResult::Started => exit(cx),
                 AdminStartResult::Canceled => {}
@@ -668,6 +705,11 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
         });
     })
     .detach();
+}
+
+fn set_restarting_admin(cx: &mut App, restarting: bool) {
+    cx.global_mut::<AppState>().restarting_admin = restarting;
+    cx.refresh_windows();
 }
 
 /// Before leaving the selected properties (switching, restarting as administrator), once they
@@ -721,7 +763,46 @@ fn tray_icon(id: u16) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use super::resume_resets_input;
+    use std::time::Duration;
+
+    use w10wheel::InstanceLock;
+    use w10wheel::config::UiLanguage;
+    use w10wheel::locale::tr;
+
+    use super::{
+        ADMIN_CONTINUE, ADMIN_RESTART, lock_error_text, resume_resets_input, turns_off_admin_check,
+    };
+    use crate::gui::dialog::Answer;
+
+    #[test]
+    fn only_a_conflict_of_the_lock_file_is_told_as_already_running() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let error_at = |path: &std::path::Path| InstanceLock::acquire_at(path, Duration::ZERO).err().unwrap();
+
+        let path = dir.path().join("W10Wheel.lock");
+        let _running = InstanceLock::acquire_at(&path, Duration::ZERO)?;
+        let (heading, detail) = lock_error_text(&error_at(&path), &path);
+        assert_eq!(tr(UiLanguage::Ja, heading), "二重起動を検出したため終了します。");
+        assert_eq!(detail, "");
+
+        // Its folder is missing
+        let path = dir.path().join("none").join("W10Wheel.lock");
+        let error = error_at(&path);
+        let (heading, detail) = lock_error_text(&error, &path);
+        assert_eq!(tr(UiLanguage::Ja, heading), "ロックファイルを開けませんでした");
+        assert_eq!(detail, format!("{error}\n{}", path.display()));
+        Ok(())
+    }
+
+    #[test]
+    fn do_not_ask_again_is_stored_with_continue_only() {
+        let answer = |button, checked| Answer { button, checked, ..Answer::default() };
+        assert!(turns_off_admin_check(&answer(Some(ADMIN_CONTINUE), true)));
+        assert!(!turns_off_admin_check(&answer(Some(ADMIN_CONTINUE), false)));
+        assert!(!turns_off_admin_check(&answer(Some(ADMIN_RESTART), true)));
+        // Closed
+        assert!(!turns_off_admin_check(&answer(None, true)));
+    }
 
     #[test]
     fn resume_resets_input_once_per_resume() {

@@ -5,7 +5,7 @@ use std::io;
 use std::mem::{MaybeUninit, align_of};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::thread;
@@ -123,7 +123,11 @@ pub struct InstanceLock {
 
 impl InstanceLock {
     pub fn acquire(wait: Duration) -> io::Result<Self> {
-        Self::acquire_at(&env::temp_dir().join(LOCK_FILE_NAME), wait)
+        Self::acquire_at(&Self::path(), wait)
+    }
+
+    pub fn path() -> PathBuf {
+        env::temp_dir().join(LOCK_FILE_NAME)
     }
 
     pub fn acquire_at(path: &Path, wait: Duration) -> io::Result<Self> {
@@ -810,10 +814,11 @@ pub(crate) fn stop_sound() {
     }
 }
 
-pub(crate) fn cursor_pos() -> Point {
+/// None if it cannot be read (e.g. while another desktop has the input)
+pub(crate) fn cursor_pos() -> Option<Point> {
     let mut pt = POINT::default();
-    unsafe { GetCursorPos(&mut pt) };
-    Point { x: pt.x, y: pt.y }
+    let read = unsafe { GetCursorPos(&mut pt) } != 0;
+    read.then_some(Point { x: pt.x, y: pt.y })
 }
 
 fn is_vk_down(vk: i32) -> bool {
@@ -1420,8 +1425,6 @@ impl SendSink for Win32SendSink {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     fn temp_lock_path() -> io::Result<(tempfile::TempDir, PathBuf)> {
@@ -1455,7 +1458,8 @@ mod tests {
             drop(guard);
         });
 
-        let reacquired = InstanceLock::acquire_at(&path, Duration::from_secs(2))?;
+        // Got as soon as it is released: the limit is long, for a busy machine
+        let reacquired = InstanceLock::acquire_at(&path, Duration::from_secs(60))?;
         drop(reacquired);
         releaser.join().unwrap();
         dir.close()?;

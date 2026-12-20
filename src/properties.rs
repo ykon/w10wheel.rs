@@ -493,20 +493,22 @@ fn extract_profile_name(file_name: &str) -> Option<&str> {
     Some(stem)
 }
 
+/// The names of the properties in the folder, but Default, sorted without case as Windows compares
+/// the names of files (those that differ only in case, in a case-sensitive folder: by ordinal)
 pub fn list_profiles(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().map(|ft| ft.is_file()).unwrap_or_else(|_| entry.path().is_file()))
         .filter_map(|entry| {
             let name = entry.file_name();
-            let s = name.to_str()?;
-            extract_profile_name(s).map(str::to_owned)
+            let name = extract_profile_name(name.to_str()?)?;
+            // As profile_exists: also a symbolic link to a file (its file_type is not a file)
+            entry.path().is_file().then(|| name.to_owned())
         })
         .collect();
-    names.sort();
+    names.sort_by_cached_key(|name| (ntfs_upcase_utf16(name), name.clone()));
     names
 }
 
@@ -963,8 +965,21 @@ impl ConfigStore {
             None => DEFAULT_PROFILE.to_owned(),
         };
 
-        self.selected = target.clone();
-        match read_profile_map(&dir, &target, self.lang()) {
+        self.selected = target;
+        self.load_selected();
+        report
+    }
+
+    /// At startup: the selected properties as their file is now. If it cannot be read (or is gone,
+    /// but for Default), the settings are the defaults, not stored; the lists of programs have
+    /// files of their own.
+    pub fn load_selected(&mut self) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let target = self.selected.clone();
+        // The error in the language of the defaults, which run then: that of the dialog telling it
+        match read_profile_map(&dir, &target, self.system_lang) {
             Ok(map) => self.apply_properties(&map),
             Err(err) => {
                 let config = Config::default_for_language(self.system_lang);
@@ -977,7 +992,6 @@ impl ConfigStore {
         }
         let lists = read_lists(&dir, &target);
         self.apply_lists(lists, false);
-        report
     }
 
     pub fn store(&mut self) -> io::Result<()> {
@@ -1568,6 +1582,37 @@ reverseScroll=true
     }
 
     #[test]
+    fn properties_that_are_a_link_to_a_file_are_listed() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let others = tempfile::tempdir()?;
+        let target = others.path().join("shared.properties");
+        fs::write(&target, "")?;
+        if symlink_file(&target, profile_path(dir.path(), "Linked")).is_err() {
+            // Symlink creation can require Developer Mode or elevation on Windows.
+            return Ok(());
+        }
+        // Not one whose file is gone: it does not exist for profile_exists either
+        symlink_file(others.path().join("gone"), profile_path(dir.path(), "Gone"))?;
+        assert_eq!(list_profiles(dir.path()), ["Linked"]);
+        assert_eq!(find_profile_name(dir.path(), "linked").as_deref(), Some("Linked"));
+        Ok(())
+    }
+
+    #[test]
+    fn properties_are_listed_in_the_order_of_their_names_without_case() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        // "_" is after the capitals and before the small letters
+        for name in ["cherry", "Banana", "a_b", "apple", "aXb", "\u{FF42}", "\u{FF21}"] {
+            fs::write(profile_path(dir.path(), name), "")?;
+        }
+        assert_eq!(
+            list_profiles(dir.path()),
+            ["apple", "aXb", "a_b", "Banana", "cherry", "\u{FF21}", "\u{FF42}"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_profile_name_is_found_without_case_as_windows_compares_it() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let make = |name: &str| fs::write(profile_path(dir.path(), name), "");
@@ -1585,6 +1630,62 @@ reverseScroll=true
         assert_eq!(list_profiles(dir.path()), ["\u{00B5}", "\u{039C}", "\u{FF21}"]);
         assert_eq!(find("\u{03BC}").as_deref(), Some("\u{039C}"));
         assert_eq!(find("\u{00B5}").as_deref(), Some("\u{00B5}"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_selected_properties_are_loaded_again_as_their_file_is_then() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), "Gaming");
+        let list = exclusions_path(dir.path(), "Gaming");
+        fs::write(&path, "scrollLocktime=300\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(Some("gaming"));
+        assert_eq!(store.config().scroll_locktime, 300);
+
+        // Edited since, a list too; what was stored meanwhile (Do not ask again) is kept
+        fs::write(&path, "scrollLocktime=400\r\n")?;
+        fs::write(&list, "C:\\Games\\game.exe\r\n")?;
+        store.config_mut().admin_check = false;
+        store.store()?;
+        store.load_selected();
+        assert_eq!(store.config().scroll_locktime, 400);
+        assert!(!store.config().admin_check);
+        assert!(!store.list(ListKind::Exclusions).is_empty());
+        assert!(!store.has_unsaved_changes());
+
+        // Deleted since: told, the defaults run, and the file is not made again
+        fs::remove_file(&path)?;
+        store.load_selected();
+        assert_eq!(store.selected_profile(), "Gaming");
+        assert_eq!(store.load_error(), Some("Properties does not exist: Gaming"));
+        assert_eq!(store.config().scroll_locktime, Config::default().scroll_locktime);
+        store.config_mut().scroll_locktime = 500;
+        let _ = store.store();
+        assert!(!path.exists());
+
+        // Back again: no error is left
+        fs::write(&path, "scrollLocktime=400\r\n")?;
+        store.load_selected();
+        assert_eq!(store.load_error(), None);
+        assert_eq!(store.config().scroll_locktime, 400);
+        Ok(())
+    }
+
+    #[test]
+    fn the_error_of_the_selected_properties_is_in_the_language_run_after_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), "Gaming");
+        fs::write(&path, "uiLanguage=en\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::Ja);
+        store.load_startup(Some("Gaming"));
+        assert_eq!(store.config().ui_language, UiLanguage::En);
+
+        // Deleted since: the language is that of Windows again, with the other defaults
+        fs::remove_file(&path)?;
+        store.load_selected();
+        assert_eq!(store.config().ui_language, UiLanguage::Ja);
+        assert_eq!(store.load_error(), Some("設定ファイルが存在しません: Gaming"));
         Ok(())
     }
 
