@@ -424,6 +424,11 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     })
     .detach();
 
+    // The end of the session seen by the hook thread while starting: nothing is shown for the exit
+    if ipc::is_exit_requested() {
+        return;
+    }
+
     // Restarted as administrator from a window: it is opened again
     match open {
         OpenDialog::Settings => settings::open(cx),
