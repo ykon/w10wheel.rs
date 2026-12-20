@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
-use crate::gui::dialog::{self, Level, Message};
+use crate::gui::dialog::{self, Answer, Level, Message};
 use crate::gui::{remap, settings};
 use crate::host::{self, HostEvent, HostWindow};
 use crate::win::IconHandle;
@@ -192,6 +192,16 @@ fn quit_failed(cx: &mut App) {
     cx.quit();
 }
 
+/// The buttons of the question at startup when W10Wheel is not running as administrator
+const ADMIN_RESTART: usize = 0;
+const ADMIN_CONTINUE: usize = 1;
+
+/// "Do not ask again" is only the choice to run without the rights: checked with the restart, it is
+/// asked again at the next startup without them
+fn turns_off_admin_check(answer: &Answer) -> bool {
+    answer.checked && answer.button == Some(ADMIN_CONTINUE)
+}
+
 async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
     let lang = startup_language(options.profile.as_deref());
     gpui_kit::component::set_locale(locale_of(lang));
@@ -247,11 +257,11 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
         ])
         .check(tr(lang, "Do not ask again"), false);
         let answer = dialog::ask(cx, message).await;
-        if answer.checked {
+        if turns_off_admin_check(&answer) {
             store.config_mut().admin_check = false;
             let _ = store.store();
         }
-        if answer.button == Some(0) {
+        if answer.button == Some(ADMIN_RESTART) {
             let selected = store.selected_profile().to_owned();
             let result = cx
                 .background_executor()
@@ -721,7 +731,18 @@ fn tray_icon(id: u16) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use super::resume_resets_input;
+    use super::{ADMIN_CONTINUE, ADMIN_RESTART, resume_resets_input, turns_off_admin_check};
+    use crate::gui::dialog::Answer;
+
+    #[test]
+    fn do_not_ask_again_is_stored_with_continue_only() {
+        let answer = |button, checked| Answer { button, checked, ..Answer::default() };
+        assert!(turns_off_admin_check(&answer(Some(ADMIN_CONTINUE), true)));
+        assert!(!turns_off_admin_check(&answer(Some(ADMIN_CONTINUE), false)));
+        assert!(!turns_off_admin_check(&answer(Some(ADMIN_RESTART), true)));
+        // Closed
+        assert!(!turns_off_admin_check(&answer(None, true)));
+    }
 
     #[test]
     fn resume_resets_input_once_per_resume() {
