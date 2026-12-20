@@ -739,18 +739,8 @@ impl TriggerEngine {
         if self.paused {
             return true;
         }
-        // Not expire_pair_wait_if_due: a move later than the timeout (WM_TIMER not handled yet) would
-        // pass before the down resent for the timeout (the sender sends it later), and a drag would
-        // start from the point moved to. It ends the wait as a move in it does (the down resent,
-        // the move suppressed), even later than the timeout.
-        if let Some(wait) = self.pair_wait {
-            if !event.injected && event.point != wait.point {
-                self.end_pair_wait(host);
-                self.resend_waiting_down(wait, host);
-                return false;
-            }
-            return true;
-        }
+        // In a scroll first, also with a button waiting for its pair (the keyboard trigger's scroll):
+        // the cursor does not move, so the move does not end the wait, as .NET (EventHandler.move).
         if let Some(scroll) = &mut self.scroll {
             // A drag once the moves added up by axis pass dragThreshold (e.g. the slight drift of a
             // pointing stick is not): until then nothing is scrolled (on_raw_motion), and the up
@@ -771,6 +761,18 @@ impl TriggerEngine {
                 }
             }
             return false;
+        }
+        // Not expire_pair_wait_if_due: a move later than the timeout (WM_TIMER not handled yet) would
+        // pass before the down resent for the timeout (the sender sends it later), and a drag would
+        // start from the point moved to. It ends the wait as a move in it does (the down resent,
+        // the move suppressed), even later than the timeout.
+        if let Some(wait) = self.pair_wait {
+            if !event.injected && event.point != wait.point {
+                self.end_pair_wait(host);
+                self.resend_waiting_down(wait, host);
+                return false;
+            }
+            return true;
         }
         true
     }
@@ -3418,6 +3420,54 @@ mod tests {
             phys(&mut engine, &mut host, HookMouseKind::Down(right), 1050);
             assert!(engine.is_scrolling());
         }
+    }
+
+    #[test]
+    fn a_move_in_a_keyboard_scroll_does_not_end_the_pair_wait() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let sent = |host: &mut MockHost| {
+            let calls = host.take_calls();
+            calls.iter().any(|c| matches!(c, HostCall::Down(..) | HostCall::Up(..) | HostCall::Click(..)))
+        };
+        // The wait started in the scroll, or before it
+        for key_first in [true, false] {
+            let (mut engine, mut host, vk) = lr_kb_engine();
+            if key_first {
+                engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+            }
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(left), 110), HookDecision::Suppress);
+            if !key_first {
+                engine.handle_key(key(vk, KeyAction::Down, 120), &mut host);
+            }
+            assert!(engine.is_scrolling());
+
+            // The cursor does not move: no drag, the down is not resent
+            for event in [
+                phys_mouse(HookMouseKind::Move, 30, 40, 130),
+                inj_mouse(HookMouseKind::Move, 30, 40, 135, 0),
+            ] {
+                assert_eq!(engine.handle_mouse(event, &mut host), HookDecision::Suppress);
+            }
+            assert!(!sent(&mut host), "{key_first}");
+
+            // The other button is still its pair: it ends the scroll
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(right), 150), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            for button in [left, right] {
+                assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), 200), HookDecision::Suppress);
+            }
+            assert!(!sent(&mut host), "{key_first}");
+        }
+
+        // The scroll ended while the button waits: a move ends the wait again
+        let (mut engine, mut host, vk) = lr_kb_engine();
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        phys(&mut engine, &mut host, HookMouseKind::Down(left), 450);
+        engine.handle_key(key(vk, KeyAction::Up, 500), &mut host);
+        assert!(!engine.is_scrolling());
+        let moved = phys_mouse(HookMouseKind::Move, 30, 40, 510);
+        assert_eq!(engine.handle_mouse(moved, &mut host), HookDecision::Suppress);
+        assert!(sent(&mut host));
     }
 
     #[test]
