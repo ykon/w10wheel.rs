@@ -639,7 +639,8 @@ pub(crate) fn message_loop(
             }
         }
     }
-    // End pending click sleeps/retries before unhooking to avoid SendInput/hook deadlocks.
+    // Before unhooking: only the ups left are sent from now on, each tried once, and this thread
+    // waits for none of them here (a SendInput could be waiting for its hook).
     on_begin_close();
     drop(hooks);
     loop_result

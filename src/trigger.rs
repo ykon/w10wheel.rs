@@ -460,6 +460,11 @@ struct PairWait {
     // The time of the waiting down (of the hook): a button later than pollTimeout after it is not
     // its pair, whether WM_TIMER has come yet or not (see expire_pair_wait_if_due)
     time: u32,
+    /// pollTimeout when the wait started, as its timer: a change applies from the next wait
+    timeout_ms: u32,
+    /// The scroll of the keyboard trigger was on when the wait started: the pair was pressed to end
+    /// it (see on_physical_down)
+    keyboard_scroll: bool,
 }
 
 /// The trigger that started a scroll, and what is kept of it until its up
@@ -504,6 +509,9 @@ struct ActiveScroll {
     /// The time of the trigger's down: an earlier move (Raw Input) is not of the scroll
     started_at: u32,
     session: ScrollSession,
+    /// The scroll settings when it started: a change applies from the next scroll, but for those
+    /// read each time (ScrollConfig::update_in_scroll), as .NET (Windows.initScroll)
+    config: ScrollConfig,
 }
 
 impl ActiveScroll {
@@ -515,6 +523,7 @@ impl ActiveScroll {
             released: false,
             started_at,
             session,
+            config: config.clone(),
         }
     }
 
@@ -529,11 +538,18 @@ impl ActiveScroll {
             released: false,
             started_at,
             session: ScrollSession::new(config),
+            config: config.clone(),
         }
     }
 
     fn is_keyboard(&self) -> bool {
         self.kind == ScrollKind::Keyboard
+    }
+
+    /// The trigger's up at `time` is within the locktime of its down: a short press. Signed, as the
+    /// pair wait (expire_pair_wait_if_due): a time a little before the start is not a long press.
+    fn is_within_locktime(&self, time: u32, locktime_ms: u32) -> bool {
+        time.wrapping_sub(self.started_at) as i32 <= locktime_ms as i32
     }
 }
 
@@ -558,7 +574,8 @@ enum MouseRecords {
     Reset,
     /// As Reset, but the downs resent are forgotten too (one still queued at its up is dropped),
     /// and the buttons held as others are released, as Apply releases them: their physical ups,
-    /// still to come, are dropped (release_all_remapped)
+    /// still to come, are dropped (release_all_remapped). The wheel events still queued are dropped
+    /// too (reset).
     Release,
     /// As Release, but the presses are forgotten (ButtonTracker::forget_presses): their ups may
     /// have been missed.
@@ -577,15 +594,16 @@ enum KeyRecords {
 
 /// What an event ends and forgets, all in one place:
 ///
-/// | Reset              | scroll   | mouse   | keys   |
-/// |--------------------|----------|---------|--------|
-/// | INIT_STATE         | Any      | Release | LoneUp |
-/// | TRIGGER_CHANGED    | Any      | Reset   | LoneUp |
-/// | INPUT_LOST         | Any      | Forget  | Clear  |
-/// | PAUSE              | Any      | Forget  | Clear  |
-/// | MOUSE_HOOK_LOST    | Mouse    | Forget  | Keep   |
-/// | KEYBOARD_HOOK_GONE | Keyboard | Keep    | Clear  |
-/// | LOAD               | Any      | Keep    | Keep   |
+/// | Reset               | scroll   | mouse   | keys   |
+/// |---------------------|----------|---------|--------|
+/// | INIT_STATE          | Any      | Release | LoneUp |
+/// | TRIGGER_CHANGED     | Mouse    | Reset   | Keep   |
+/// | TRIGGER_KEY_CHANGED | Keyboard | Keep    | Keep   |
+/// | INPUT_LOST          | Any      | Forget  | Clear  |
+/// | PAUSE               | Any      | Forget  | Clear  |
+/// | MOUSE_HOOK_LOST     | Mouse    | Forget  | Keep   |
+/// | KEYBOARD_HOOK_GONE  | Keyboard | Keep    | Clear  |
+/// | LOAD                | Any      | Keep    | Keep   |
 #[derive(Clone, Copy, Debug)]
 struct Reset {
     scroll: EndScroll,
@@ -602,12 +620,22 @@ impl Reset {
         mouse: MouseRecords::Release,
         keys: KeyRecords::LoneUp,
     };
-    /// set_config with another trigger: all is ended, and nothing seen was missed (a button held
-    /// as another is released at its physical up, unless the trigger pauses the mapping)
+    /// set_config with another mouse trigger: what the old one started is ended (its up would not
+    /// be taken as the trigger's), and nothing seen was missed (a button held as another is
+    /// released at its physical up, unless the trigger pauses the mapping). The keyboard trigger
+    /// goes on, as .NET (EventHandler.changeTrigger).
     const TRIGGER_CHANGED: Self = Self {
-        scroll: EndScroll::Any,
+        scroll: EndScroll::Mouse,
         mouse: MouseRecords::Reset,
-        keys: KeyRecords::LoneUp,
+        keys: KeyRecords::Keep,
+    };
+    /// set_config with another trigger key: the scroll of the old one is ended (as above). The old
+    /// key still held is suppressed until its up, its repeats too, as any key suppressed. The mouse
+    /// triggers go on, as .NET (KEventHandler.changeTrigger).
+    const TRIGGER_KEY_CHANGED: Self = Self {
+        scroll: EndScroll::Keyboard,
+        mouse: MouseRecords::Keep,
+        keys: KeyRecords::Keep,
     };
     /// on_input_lost: a lock, an unlock, a suspend or a resume (none of the input was seen)
     const INPUT_LOST: Self = Self {
@@ -636,7 +664,7 @@ impl Reset {
         keys: KeyRecords::Clear,
     };
     /// end_scroll_after_load: the scroll settings apply from the next scroll; the trigger's up is
-    /// still suppressed
+    /// still suppressed, and the pair wait goes on (unless over a program excluded now)
     const LOAD: Self = Self {
         scroll: EndScroll::Any,
         mouse: MouseRecords::Keep,
@@ -738,7 +766,7 @@ impl TriggerEngine {
                 let threshold = self.config.trigger.drag_threshold;
                 if moves.0 > threshold || moves.1 > threshold {
                     *moved = true;
-                    scroll.session.on_drag_cursor_move(&self.config.scroll);
+                    scroll.session.on_drag_cursor_move(&scroll.config);
                     self.sync_cursor(host);
                 }
             }
@@ -913,8 +941,13 @@ impl TriggerEngine {
                 self.end_pair_wait(host);
                 self.up_owners.set(wait.button, UpOwner::Trigger);
                 self.up_owners.set(btn, UpOwner::Trigger);
-                if self.is_released_scroll() || self.is_keyboard_scroll() {
-                    self.exit_scroll(host);
+                // The pair ends the keyboard trigger's scroll instead of starting one. Nor does it
+                // start one if that scroll was on when the wait started and has ended since (the
+                // key released in between): pressed to end it, as .NET (EventWaiter.fromDown).
+                if wait.keyboard_scroll || self.scroll.is_some() {
+                    if self.scroll.is_some() {
+                        self.exit_scroll(host);
+                    }
                 } else if !self.start_scroll(
                     ActiveScroll::new_immediate(ScrollKind::Double { first_up_seen: false }, time, &self.config.scroll),
                     point,
@@ -976,13 +1009,16 @@ impl TriggerEngine {
                     return true;
                 }
                 let press_id = self.tracker.current_press_id(btn);
+                let timeout_ms = self.config.trigger.poll_timeout_ms;
                 self.pair_wait = Some(PairWait {
                     button: btn,
                     point,
                     press_id,
                     time,
+                    timeout_ms,
+                    keyboard_scroll: self.is_keyboard_scroll(),
                 });
-                host.set_poll_timer(self.config.trigger.poll_timeout_ms);
+                host.set_poll_timer(timeout_ms);
                 return false;
             }
             return true;
@@ -1000,10 +1036,9 @@ impl TriggerEngine {
             if host.is_excluded(point, &self.config.exclusions) {
                 return true;
             }
-            if trigger_btn == MouseButton::Middle
-                && self.config.trigger.send_middle_click
-                && host.is_modifier_down()
-            {
+            // Any single trigger (Middle, X1, X2): the click is the middle button's, as .NET
+            // (EventHandler.checkKeySendMiddle)
+            if self.config.trigger.send_middle_click && host.is_modifier_down() {
                 host.send_click(MouseButton::Middle, point, self.tags.click_tag());
                 self.up_owners.set(btn, UpOwner::Trigger);
                 return false;
@@ -1127,8 +1162,7 @@ impl TriggerEngine {
         if scroll.released {
             return;
         }
-        let within_locktime =
-            time.wrapping_sub(scroll.started_at) <= self.config.trigger.scroll_locktime_ms;
+        let within_locktime = scroll.is_within_locktime(time, self.config.trigger.scroll_locktime_ms);
         match &mut scroll.kind {
             ScrollKind::Double { first_up_seen } if of_pair => {
                 if !*first_up_seen {
@@ -1248,14 +1282,13 @@ impl TriggerEngine {
             KeyAction::Up => match self.keys.get(vk) {
                 KeyState::Suppressed => {
                     self.keys.set(vk, KeyState::Idle);
-                    if is_trigger_key && self.is_pressed_keyboard_scroll() {
-                        let started_at = self.scroll.as_ref().map_or(event.time, |s| s.started_at);
-                        if event.time.wrapping_sub(started_at)
-                            <= self.config.trigger.scroll_locktime_ms
-                        {
-                            if let Some(scroll) = &mut self.scroll {
-                                scroll.released = true;
-                            }
+                    if is_trigger_key
+                        && let Some(scroll) = &mut self.scroll
+                        && !scroll.released
+                        && scroll.is_keyboard()
+                    {
+                        if scroll.is_within_locktime(event.time, self.config.trigger.scroll_locktime_ms) {
+                            scroll.released = true;
                         } else {
                             self.exit_scroll(host);
                         }
@@ -1284,7 +1317,7 @@ impl TriggerEngine {
     fn expire_pair_wait_if_due(&mut self, time: u32, host: &mut impl TriggerHost) {
         if let Some(wait) = self.pair_wait {
             let elapsed = time.wrapping_sub(wait.time) as i32;
-            if elapsed > self.config.trigger.poll_timeout_ms as i32 {
+            if elapsed > wait.timeout_ms as i32 {
                 self.on_poll_timeout(host);
             }
         }
@@ -1343,12 +1376,13 @@ impl TriggerEngine {
         {
             return;
         }
-        let events = scroll.session.process_raw_motion(dx, dy, &self.config.scroll);
+        let events = scroll.session.process_raw_motion(dx, dy, &scroll.config);
+        let real_wheel_mode = scroll.config.real_wheel_mode;
         if !events.is_empty() {
             if let ScrollKind::Drag { moved, .. } = &mut scroll.kind {
                 *moved = true;
             }
-            scroll.session.on_drag_cursor_move(&self.config.scroll);
+            scroll.session.on_drag_cursor_move(&scroll.config);
         }
         self.sync_cursor(host);
         // The same deltas of a move together (to the scroll bar of H-Scroll Compatibility as one)
@@ -1360,7 +1394,7 @@ impl TriggerEngine {
             // scroll: see notch_sound)
             let notch = self.config.notch_sound;
             if notch.enabled
-                && self.config.scroll.real_wheel_mode
+                && real_wheel_mode
                 && matches!(wheel_event, WheelEvent::Vertical(_))
             {
                 host.play_notches(count, notch.kind, notch.volume);
@@ -1388,18 +1422,14 @@ impl TriggerEngine {
         }
     }
 
+    /// Only another trigger (or trigger key) ends what the old one started: the other settings keep
+    /// the presses and the scroll, as .NET, each read when it is used (e.g. draggedLock at the up).
+    /// The scroll goes on with the scroll settings it started with, but for a few (ActiveScroll).
+    /// The keyboard hook turned on or off is told by its own calls (on_keyboard_hook_installed,
+    /// on_keyboard_hook_removed).
     pub fn set_config(&mut self, config: EngineConfig, host: &mut impl TriggerHost) {
-        // dragThreshold and the modifier keys of the drag triggers (ignoreDragWith*) keep the
-        // presses (as .NET): the one is read at each move, the others at each down
-        let without_kept = |t: TriggerConfig| TriggerConfig {
-            drag_threshold: 0,
-            ignore_drag_with_shift: false,
-            ignore_drag_with_ctrl: false,
-            ignore_drag_with_alt: false,
-            ignore_drag_with_win: false,
-            ..t
-        };
-        let trigger_changed = without_kept(self.config.trigger) != without_kept(config.trigger);
+        let old = self.config.trigger;
+        let new = config.trigger;
         let was_active = self.remap_state() == RemapState::Active;
         self.config = config;
         // A trigger that pauses the mapping, or a change back: reset as for Apply (as .NET,
@@ -1407,10 +1437,17 @@ impl TriggerEngine {
         if (self.remap_state() == RemapState::Active) != was_active {
             self.release_all_remapped(true, host);
         }
-        if trigger_changed {
+        if new.first_trigger != old.first_trigger {
             self.reset(Reset::TRIGGER_CHANGED, host);
-        } else if self.scroll.is_some() && !self.config.scroll.cursor_change {
-            self.update_cursor_axis(None, host);
+        }
+        if new.target_vk_code != old.target_vk_code {
+            self.reset(Reset::TRIGGER_KEY_CHANGED, host);
+        }
+        if let Some(scroll) = &mut self.scroll {
+            scroll.config.update_in_scroll(&self.config.scroll);
+            if !scroll.config.cursor_change {
+                self.update_cursor_axis(None, host);
+            }
         }
     }
 
@@ -1484,7 +1521,16 @@ impl TriggerEngine {
     /// The properties have been loaded (Reload, switching, adding, deleting or resetting them):
     /// the scroll settings apply from the next scroll, so a scroll in progress is ended, as .NET
     /// does (Ctx.applyProperties). The trigger's up is still suppressed (its flags are kept).
+    /// A pair wait for a down at a point excluded now ends as a move ends it (its down resent), as
+    /// the trigger pressed there would have passed: the other button pressed there would start a
+    /// scroll over the program excluded (as .NET, EventWaiter.endIfExcluded). Another wait goes on.
     pub fn end_scroll_after_load(&mut self, host: &mut impl TriggerHost) {
+        if let Some(wait) = self.pair_wait
+            && host.is_excluded(wait.point, &self.config.exclusions)
+        {
+            self.end_pair_wait(host);
+            self.resend_waiting_down(wait, host);
+        }
         self.reset(Reset::LOAD, host);
     }
 
@@ -1495,6 +1541,12 @@ impl TriggerEngine {
 
     /// Ends the pair wait and the scroll, and forgets the records, as `reset` tells (see Reset)
     fn reset(&mut self, reset: Reset, host: &mut impl TriggerHost) {
+        // The state initialized, or the input not seen (the pause included): the wheel events still
+        // queued are dropped, as .NET (Ctx.resetState). Not for a change of the trigger, which only
+        // ends the scroll there (EventHandler.changeTrigger).
+        if matches!(reset.mouse, MouseRecords::Release | MouseRecords::Forget) {
+            self.bump_generation(host);
+        }
         if reset.mouse != MouseRecords::Keep {
             self.end_pair_wait(host);
         }
@@ -1548,15 +1600,15 @@ impl TriggerEngine {
         true
     }
 
+    /// The wheel events still queued are sent (the moves were made in the scroll), as .NET and Java
     fn exit_scroll(&mut self, host: &mut impl TriggerHost) {
-        let was_scrolling = self.scroll.take().is_some();
-        self.bump_generation(host);
-        if was_scrolling {
+        if self.scroll.take().is_some() {
             host.stop_raw_input();
         }
         self.update_cursor_axis(None, host);
     }
 
+    /// The wheel events still queued are not sent (SendGate)
     fn bump_generation(&mut self, host: &mut impl TriggerHost) {
         self.generation = self.generation.wrapping_add(1);
         host.set_sender_generation(self.generation);
@@ -1566,7 +1618,7 @@ impl TriggerEngine {
         let desired = self
             .scroll
             .as_ref()
-            .and_then(|scroll| scroll.session.cursor_axis(&self.config.scroll));
+            .and_then(|scroll| scroll.session.cursor_axis(&scroll.config));
         self.update_cursor_axis(desired, host);
     }
 
@@ -1583,10 +1635,6 @@ impl TriggerEngine {
 
     fn is_keyboard_scroll(&self) -> bool {
         self.scroll.as_ref().is_some_and(ActiveScroll::is_keyboard)
-    }
-
-    fn is_pressed_keyboard_scroll(&self) -> bool {
-        self.scroll.as_ref().is_some_and(|s| !s.released && s.is_keyboard())
     }
 
     fn is_mouse_scroll(&self) -> bool {
@@ -1659,6 +1707,9 @@ mod tests {
         wheel_counts: Vec<u32>,
         /// The count of each play_notches
         notches_played: Vec<u32>,
+        /// The generation told to the sender last, and that of each send_wheels
+        sender_generation: u64,
+        wheel_generations: Vec<u64>,
     }
 
     impl MockHost {
@@ -1675,6 +1726,8 @@ mod tests {
                 hscroll_starts: Vec::new(),
                 wheel_counts: Vec::new(),
                 notches_played: Vec::new(),
+                sender_generation: 0,
+                wheel_generations: Vec::new(),
             }
         }
 
@@ -1712,8 +1765,9 @@ mod tests {
         fn play_notches(&mut self, count: u32, _kind: NotchSoundKind, _volume: i32) {
             self.notches_played.push(count);
         }
-        fn send_wheels(&mut self, event: WheelEvent, count: u32, _generation: u64) {
+        fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64) {
             self.wheel_counts.push(count);
+            self.wheel_generations.push(generation);
             for _ in 0..count {
                 self.calls.push(HostCall::Wheel(event));
             }
@@ -1740,7 +1794,9 @@ mod tests {
         fn set_sender_paused(&mut self, paused: bool) {
             self.calls.push(HostCall::SenderPaused(paused));
         }
-        fn set_sender_generation(&mut self, _generation: u64) {}
+        fn set_sender_generation(&mut self, generation: u64) {
+            self.sender_generation = generation;
+        }
         fn cursor_pos(&self) -> Point {
             self.cursor
         }
@@ -2019,6 +2075,34 @@ mod tests {
         );
         assert!(!engine.is_scrolling());
         assert!(host.take_calls().contains(&HostCall::StopRaw));
+    }
+
+    #[test]
+    fn send_middle_click_sends_the_middle_button_for_each_single_trigger() {
+        for (trigger, button) in [
+            (Trigger::Middle, MouseButton::Middle),
+            (Trigger::X1, MouseButton::X1),
+            (Trigger::X2, MouseButton::X2),
+        ] {
+            let (mut engine, tags, mut host) = engine_with(trigger, |c| c.send_middle_click = true);
+            host.modifier_down = true;
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(button), 100), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), 130), HookDecision::Suppress);
+            assert_eq!(host.take_calls(), vec![HostCall::Click(MouseButton::Middle, PT, tags.click_tag())]);
+
+            // Without a modifier key: the trigger
+            host.modifier_down = false;
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(button), 200), HookDecision::Suppress);
+            assert!(engine.is_scrolling());
+        }
+
+        // Not of a drag trigger
+        let (mut engine, _tags, mut host) = engine_with(Trigger::X1Drag, |c| c.send_middle_click = true);
+        host.modifier_down = true;
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::X1), 100);
+        assert!(engine.is_scrolling());
+        assert!(!has_click(&mut host));
     }
 
     #[test]
@@ -2323,6 +2407,67 @@ mod tests {
         let (v, _, played) = scroll_moves(&cfg, &[(0, 40), (0, 5), (0, 3)]);
         assert_eq!(v, 5);
         assert_eq!(played, [4, 1]);
+    }
+
+    #[test]
+    fn scroll_settings_changed_in_a_scroll_apply_from_the_next_one() {
+        let middle = MouseButton::Middle;
+        let wheels = |engine: &mut TriggerEngine, host: &mut MockHost, dx, dy, time| -> Vec<WheelEvent> {
+            host.take_calls();
+            engine.on_raw_motion(dx, dy, time, host);
+            let calls = host.take_calls();
+            calls.iter().filter_map(|c| if let HostCall::Wheel(e) = c { Some(*e) } else { None }).collect()
+        };
+        let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |c| c.notch_sound = true);
+        phys(&mut engine, &mut host, HookMouseKind::Down(middle), 100);
+        assert_eq!(wheels(&mut engine, &mut host, 0, 20, 110), [WheelEvent::Vertical(-20)]);
+
+        let mut config = engine.config.clone();
+        config.scroll.real_wheel_mode = true;
+        config.scroll.v_wheel_move = 10;
+        config.scroll.reverse_scroll = true;
+        config.scroll.swap_scroll = true;
+        config.scroll.vertical_threshold = 100;
+        config.scroll.accel_table = true;
+        config.scroll.horizontal_scroll = false;
+        config.scroll.vh_adjuster_mode = true;
+        engine.set_config(config.clone(), &mut host);
+        assert!(engine.is_scrolling());
+        assert_eq!(wheels(&mut engine, &mut host, 0, 20, 120), [WheelEvent::Vertical(-20)]);
+        assert_eq!(wheels(&mut engine, &mut host, 20, 0, 130), [WheelEvent::Horizontal(20)]);
+        assert!(host.notches_played.is_empty());
+
+        // The next scroll: Real Wheel Mode, reversed, the axes swapped
+        phys(&mut engine, &mut host, HookMouseKind::Up(middle), 1000);
+        assert!(!engine.is_scrolling());
+        config.scroll.vertical_threshold = 0;
+        engine.set_config(config, &mut host);
+        phys(&mut engine, &mut host, HookMouseKind::Down(middle), 1100);
+        assert_eq!(wheels(&mut engine, &mut host, 5, 0, 1110), [WheelEvent::Vertical(120)]);
+        assert_eq!(host.notches_played, [1]);
+    }
+
+    #[test]
+    fn the_settings_read_each_time_apply_to_the_scroll_going_on() {
+        let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |c| {
+            c.vh_adjuster_mode = true;
+            c.first_min_threshold = 10;
+            c.first_prefer_vertical = true;
+        });
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 100);
+        assert!(host.take_calls().contains(&HostCall::Cursor(Some(ScrollAxis::Vertical))));
+        let mut config = engine.config.clone();
+        config.scroll.cursor_change = false;
+        config.scroll.first_min_threshold = 1;
+        config.scroll.first_prefer_vertical = false;
+        engine.set_config(config, &mut host);
+        // cursorChange off: the cursor is restored at once
+        assert_eq!(host.take_calls(), vec![HostCall::Cursor(None)]);
+        // Past the new firstMinThreshold, the vertical not preferred: horizontal, no cursor
+        engine.on_raw_motion(8, 6, 110, &mut host);
+        let calls = host.take_calls();
+        assert!(calls.contains(&HostCall::Wheel(WheelEvent::Horizontal(8))), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, HostCall::Cursor(_))));
     }
 
     #[test]
@@ -3047,6 +3192,36 @@ mod tests {
     }
 
     #[test]
+    fn an_up_a_little_before_the_start_of_the_scroll_is_a_short_press() {
+        // (the up's time, whether the scroll goes on): the start at 1000, also across the wrap of
+        // the time
+        for start in [1000, 5, u32::MAX] {
+            for (after, goes_on) in [(-16, true), (200, true), (201, false)] {
+                let time = start.wrapping_add_signed(after);
+
+                let (mut kb, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+                kb.handle_key(key(vk, KeyAction::Down, start), &mut host);
+                assert_eq!(kb.handle_key(key(vk, KeyAction::Up, time), &mut host), HookDecision::Suppress);
+                assert_eq!(kb.is_scrolling(), goes_on, "key, {start}, {after}");
+
+                let (mut single, _tags, mut host) = base_engine(Trigger::Middle);
+                phys(&mut single, &mut host, HookMouseKind::Down(MouseButton::Middle), start);
+                phys(&mut single, &mut host, HookMouseKind::Up(MouseButton::Middle), time);
+                assert_eq!(single.is_scrolling(), goes_on, "single, {start}, {after}");
+
+                let (mut pair, _tags, mut host) = base_engine(Trigger::Lr);
+                for button in [MouseButton::Left, MouseButton::Right] {
+                    phys(&mut pair, &mut host, HookMouseKind::Down(button), start);
+                }
+                for button in [MouseButton::Left, MouseButton::Right] {
+                    phys(&mut pair, &mut host, HookMouseKind::Up(button), time);
+                }
+                assert_eq!(pair.is_scrolling(), goes_on, "pair, {start}, {after}");
+            }
+        }
+    }
+
+    #[test]
     fn trigger_key_ends_a_mouse_scroll_and_is_suppressed_until_its_up() {
         let (mut kb, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
         kb.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Middle), 0, 0, 100), &mut host);
@@ -3217,6 +3392,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_pressed_in_a_keyboard_scroll_ends_it_and_starts_none() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        // The key released while the pair waits: past the locktime (its scroll ended), within it
+        // (released), or not yet
+        for key_up in [Some(500), Some(250), None] {
+            let (mut engine, mut host, vk) = lr_kb_engine();
+            engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+            let down = if key_up == Some(500) { 450 } else { 200 };
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(left), down), HookDecision::Suppress);
+            if let Some(time) = key_up {
+                engine.handle_key(key(vk, KeyAction::Up, time), &mut host);
+                assert_eq!(engine.is_scrolling(), time == 250);
+            }
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(right), down + 100), HookDecision::Suppress);
+            assert!(!engine.is_scrolling(), "{key_up:?}");
+            // Both buttons are the trigger's until their ups
+            for button in [left, right] {
+                assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), down + 150), HookDecision::Suppress);
+            }
+            assert!(!host.take_calls().iter().any(|c| matches!(c, HostCall::Down(..) | HostCall::Up(..) | HostCall::Click(..))));
+
+            // The next pair starts a scroll
+            phys(&mut engine, &mut host, HookMouseKind::Down(left), 1000);
+            phys(&mut engine, &mut host, HookMouseKind::Down(right), 1050);
+            assert!(engine.is_scrolling());
+        }
+    }
+
+    #[test]
     fn a_load_ends_the_scroll_and_keeps_the_lr_wait() {
         let (mut engine, mut host, _) = lr_kb_engine();
         engine.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Left), 10, 10, 100), &mut host);
@@ -3229,6 +3433,90 @@ mod tests {
             host.take_calls().as_slice(),
             [HostCall::KillTimer, HostCall::Down(MouseButton::Left, _, _)]
         ));
+    }
+
+    #[test]
+    fn a_load_that_excludes_the_program_under_the_lr_wait_ends_it() {
+        use crate::program_list::ProgramList;
+
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        for excluded in [true, false] {
+            let (mut engine, mut host, _) = lr_kb_engine();
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(left), 100), HookDecision::Suppress);
+            host.take_calls();
+            host.excluded_points.push(if excluded { PT } else { Point { x: 900, y: 900 } });
+            let matcher = ProgramList::from_lines(["C:\\Games\\game.exe"]).to_matcher();
+            let config = engine.config.clone().with_exclusions(matcher);
+            engine.set_config(config, &mut host);
+            engine.end_scroll_after_load(&mut host);
+            let calls = host.take_calls();
+            if !excluded {
+                // Over another program: the wait goes on
+                assert_eq!(calls, vec![]);
+                phys(&mut engine, &mut host, HookMouseKind::Down(right), 150);
+                assert!(engine.is_scrolling());
+                continue;
+            }
+            assert!(matches!(calls.as_slice(), [HostCall::KillTimer, HostCall::Down(MouseButton::Left, PT, _)]), "{calls:?}");
+            assert_eq!(feed_back(&mut engine, &mut host, &calls), vec![HookDecision::Pass]);
+            // The other button and both ups pass: no scroll
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(right), 150), HookDecision::Pass);
+            assert!(!engine.is_scrolling());
+            for button in [left, right] {
+                assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), 200), HookDecision::Pass);
+            }
+            assert_eq!(host.take_calls(), vec![]);
+        }
+    }
+
+    #[test]
+    fn the_wheel_events_queued_are_dropped_by_a_reset_but_not_by_the_end_of_the_scroll() {
+        type End = fn(&mut TriggerEngine, &mut MockHost);
+        let ends: [(&str, End, bool); 9] = [
+            ("the trigger's up", |e, h| {
+                phys(e, h, HookMouseKind::Up(MouseButton::Middle), 900);
+            }, false),
+            ("a load", |e, h| e.end_scroll_after_load(h), false),
+            ("another trigger", |e, h| {
+                let mut config = e.config.clone();
+                config.trigger.first_trigger = Trigger::RightDrag;
+                e.set_config(config, h);
+            }, false),
+            ("init_state", |e, h| e.init_state(h), true),
+            ("Esc", |e, h| {
+                h.escape_down = true;
+                phys(e, h, HookMouseKind::Up(MouseButton::Middle), 900);
+            }, true),
+            ("the pause", |e, h| e.set_paused(true, h), true),
+            ("the input lost", |e, h| e.on_input_lost(h), true),
+            ("the mouse hook lost", |e, h| e.on_mouse_hook_lost(h), true),
+            ("the exit", |e, h| e.shutdown(h), true),
+        ];
+        for (name, end, dropped) in ends {
+            let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |_| {});
+            phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 100);
+            engine.on_raw_motion(0, 20, 110, &mut host);
+            assert_eq!(host.wheel_generations, [host.sender_generation]);
+            end(&mut engine, &mut host);
+            assert!(!engine.is_scrolling(), "{name}");
+            assert_eq!(host.wheel_generations != [host.sender_generation], dropped, "{name}");
+        }
+
+        // The keyboard hook gone ends the scroll of its key only: not dropped either
+        let (mut engine, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        engine.on_raw_motion(0, 50, 110, &mut host);
+        assert_eq!(host.wheel_generations.len(), 1);
+        engine.on_keyboard_hook_removed(&mut host);
+        assert!(!engine.is_scrolling());
+        assert_eq!(host.wheel_generations, [host.sender_generation]);
+
+        // A keyboard scroll going on after the mouse hook was lost: its next events are sent
+        let (mut engine, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        engine.on_mouse_hook_lost(&mut host);
+        engine.on_raw_motion(0, 50, 110, &mut host);
+        assert_eq!(host.wheel_generations, [host.sender_generation]);
     }
 
     #[test]
@@ -3569,6 +3857,129 @@ mod tests {
             let calls: Vec<_> = host.take_calls().into_iter().filter(|c| matches!(c, HostCall::Click(..))).collect();
             assert!(is_click_of(&calls, right));
         }
+    }
+
+    #[test]
+    fn a_setting_other_than_the_trigger_keeps_the_press_and_the_scroll() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let changes: [fn(&mut TriggerConfig); 6] = [
+            |t| t.poll_timeout_ms = 300,
+            |t| t.scroll_locktime_ms = 300,
+            |t| t.dragged_lock = true,
+            |t| t.send_middle_click = true,
+            |t| t.keyboard_hook = true,
+            |t| t.target_vk_code = TriggerKey::VkLmenu,
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let set = |engine: &mut TriggerEngine, host: &mut MockHost| {
+                let mut config = engine.config.clone();
+                change(&mut config.trigger);
+                assert_ne!(config.trigger, engine.config.trigger, "{i}");
+                engine.set_config(config, host);
+            };
+
+            // A drag trigger pressed: its up resends the click
+            let (mut engine, _tags, mut host) = engine_with(Trigger::RightDrag, |_| {});
+            phys(&mut engine, &mut host, HookMouseKind::Down(right), 100);
+            set(&mut engine, &mut host);
+            assert!(engine.is_scrolling(), "{i}");
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(right), 150), HookDecision::Suppress);
+            assert!(!engine.is_scrolling());
+            assert!(has_click(&mut host), "{i}");
+
+            // A double trigger waiting: its up resends the click
+            let (mut engine, _tags, mut host) = engine_with(Trigger::Lr, |_| {});
+            phys(&mut engine, &mut host, HookMouseKind::Down(left), 100);
+            set(&mut engine, &mut host);
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(left), 150), HookDecision::Suppress);
+            assert!(has_click(&mut host), "{i}");
+
+            // A released scroll goes on
+            let (mut engine, _tags, mut host) = engine_with(Trigger::Middle, |_| {});
+            phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 100);
+            phys(&mut engine, &mut host, HookMouseKind::Up(MouseButton::Middle), 150);
+            set(&mut engine, &mut host);
+            assert!(engine.is_scrolling(), "{i}");
+        }
+    }
+
+    #[test]
+    fn poll_timeout_changed_while_waiting_applies_from_the_next_wait() {
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let (mut engine, _tags, mut host) = engine_with(Trigger::Lr, |c| c.poll_timeout = 200);
+        phys(&mut engine, &mut host, HookMouseKind::Down(left), 100);
+        let mut config = engine.config.clone();
+        config.trigger.poll_timeout_ms = 50;
+        engine.set_config(config, &mut host);
+        // Within the 200 ms of the wait: the pair
+        assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Down(right), 250), HookDecision::Suppress);
+        assert!(engine.is_scrolling());
+
+        engine.init_state(&mut host);
+        host.take_calls();
+        phys(&mut engine, &mut host, HookMouseKind::Down(left), 1000);
+        assert!(host.take_calls().contains(&HostCall::SetTimer(50)));
+        phys(&mut engine, &mut host, HookMouseKind::Down(right), 1080);
+        assert!(!engine.is_scrolling());
+    }
+
+    #[test]
+    fn another_mouse_trigger_keeps_the_keyboard_scroll_and_its_key() {
+        let (mut engine, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+        let change = |engine: &mut TriggerEngine, host: &mut MockHost, trigger| {
+            let mut config = engine.config.clone();
+            config.trigger.first_trigger = trigger;
+            engine.set_config(config, host);
+        };
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        change(&mut engine, &mut host, Trigger::Lr);
+        assert!(engine.is_scrolling());
+        // Still the trigger's: its repeats are suppressed, its up (past the locktime) ends it
+        assert_eq!(engine.handle_key(key(vk, KeyAction::Down, 500), &mut host), HookDecision::Suppress);
+        assert!(engine.is_scrolling());
+        assert_eq!(engine.handle_key(key(vk, KeyAction::Up, 600), &mut host), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
+
+        // The scroll of the old mouse trigger is ended, its up suppressed
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Left), 1000);
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Right), 1050);
+        assert!(engine.is_scrolling());
+        change(&mut engine, &mut host, Trigger::Middle);
+        assert!(!engine.is_scrolling());
+        for button in [MouseButton::Left, MouseButton::Right] {
+            assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(button), 1100), HookDecision::Suppress);
+        }
+    }
+
+    #[test]
+    fn another_trigger_key_ends_the_keyboard_scroll_only() {
+        let change = |engine: &mut TriggerEngine, host: &mut MockHost| {
+            let mut config = engine.config.clone();
+            config.trigger.target_vk_code = TriggerKey::VkPause;
+            engine.set_config(config, host);
+        };
+
+        // The scroll of the old key is ended; held, its repeats and its up are suppressed
+        let (mut engine, mut host, vk) = kb_engine(TriggerKey::VkLmenu);
+        engine.handle_key(key(vk, KeyAction::Down, 100), &mut host);
+        change(&mut engine, &mut host);
+        assert!(!engine.is_scrolling());
+        assert_eq!(engine.handle_key(key(vk, KeyAction::Down, 130), &mut host), HookDecision::Suppress);
+        assert_eq!(engine.handle_key(key(vk, KeyAction::Up, 160), &mut host), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
+        // Its next press passes, and the new key is the trigger
+        assert_eq!(engine.handle_key(key(vk, KeyAction::Down, 200), &mut host), HookDecision::Pass);
+        assert_eq!(engine.handle_key(key(vk, KeyAction::Up, 250), &mut host), HookDecision::Pass);
+        assert_eq!(engine.handle_key(key(VK_PAUSE, KeyAction::Down, 300), &mut host), HookDecision::Suppress);
+        assert!(engine.is_scrolling());
+
+        // A mouse scroll goes on, its up is the trigger's
+        let (mut engine, mut host, _) = kb_engine(TriggerKey::VkLmenu);
+        phys(&mut engine, &mut host, HookMouseKind::Down(MouseButton::Middle), 100);
+        change(&mut engine, &mut host);
+        assert!(engine.is_scrolling());
+        assert_eq!(phys(&mut engine, &mut host, HookMouseKind::Up(MouseButton::Middle), 900), HookDecision::Suppress);
+        assert!(!engine.is_scrolling());
     }
 
     #[test]

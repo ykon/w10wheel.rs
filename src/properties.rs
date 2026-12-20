@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config::{Config, CustomTableState, UiLanguage, keys};
-use crate::program_list::{ListKind, ProgramList, ProgramListFile};
+use crate::program_list::{ListKind, ProgramList, ProgramListFile, ntfs_upcase_utf16};
 use windows_sys::Win32::Foundation::{self, GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
@@ -28,20 +28,12 @@ const ERROR_CANT_RESOLVE_FILENAME: i32 = Foundation::ERROR_CANT_RESOLVE_FILENAME
 
 static TEMP_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextEncoding {
-    Utf8 { bom: bool },
-    Utf16Le,
-    Utf16Be,
-    Utf32Le,
-    Utf32Be,
-}
-
+/// The lines of a properties file or of a list of programs. Read in any encoding that its BOM tells
+/// (none: UTF-8) with any line endings, but always written in UTF-8 without a BOM, in CRLF, as
+/// .NET (File.ReadAllLines, Properties.writeLines): the format of the file read is not kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextFile {
     pub lines: Vec<String>,
-    pub newline: String,
-    pub encoding: TextEncoding,
 }
 
 impl TextFile {
@@ -51,23 +43,11 @@ impl TextFile {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        let (encoding, text) = decode_bytes(bytes);
-        let newline = detect_newline(&text).to_owned();
-        let lines = split_lines(&text);
-        Self {
-            lines,
-            newline,
-            encoding,
-        }
+        Self { lines: split_lines(&decode_bytes(bytes)) }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = String::new();
-        for line in &self.lines {
-            out.push_str(line);
-            out.push_str(&self.newline);
-        }
-        encode_text(&out, self.encoding)
+        self.lines.iter().flat_map(|line| [line.as_str(), "\r\n"]).collect::<String>().into_bytes()
     }
 
     /// Writes atomically via a temporary file in the target directory, following symlinks and
@@ -97,17 +77,23 @@ impl TextFile {
             return Err(err);
         }
 
-        let replaced = replace_with_retry(&temporary, &target, existed);
-        // Not left behind, also if ReplaceFile failed midway
-        let _ = fs::remove_file(&temporary);
-        match replaced {
-            Ok(()) => Ok(()),
-            // The replacement failed (e.g. the file is open in a program that does not share its
-            // deletion): written directly, as .NET does. The temporary file has been deleted, which
-            // gives its room back first.
-            Err(err) if existed => write_direct(&target, &payload).map_err(|_| err),
-            Err(err) => Err(err),
-        }
+        replace_or_write_direct(&temporary, &target, existed, &payload)
+    }
+}
+
+/// `target` replaced by the temporary file written with `payload`, else written directly with it if
+/// it `existed` before the write
+fn replace_or_write_direct(temporary: &Path, target: &Path, existed: bool, payload: &[u8]) -> io::Result<()> {
+    let replaced = replace_with_retry(temporary, target);
+    // Not left behind, also if ReplaceFile failed midway
+    let _ = fs::remove_file(temporary);
+    match replaced {
+        Ok(()) => Ok(()),
+        // The replacement failed (e.g. the file is open in a program that does not share its
+        // deletion): written directly, as .NET does. The temporary file has been deleted, which
+        // gives its room back first.
+        Err(err) if existed => write_direct(target, payload).map_err(|_| err),
+        Err(err) => Err(err),
     }
 }
 
@@ -176,13 +162,21 @@ fn long_path(path: Vec<u16>, absolute: impl FnOnce(&[u16]) -> Option<Vec<u16>>) 
     }
 }
 
+/// The file replaced by the temporary one, which is renamed if there is no file. Checked at each
+/// try: without a backup, ReplaceFile can fail with the file gone already and only the temporary one
+/// left (ERROR_UNABLE_TO_MOVE_REPLACEMENT), and would then fail again for want of a file.
+fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
+    if matches!(target.try_exists(), Ok(false)) {
+        fs::rename(temporary, target)
+    } else {
+        replace_existing(temporary, target)
+    }
+}
+
 /// The existing file replaced by the temporary one with ReplaceFile, as .NET File.Replace does: its
 /// attributes (e.g. hidden, which a new file would lose) and its permissions are kept; if they
-/// cannot be merged (e.g. a file system without them) it is still replaced. A new file is renamed.
-fn replace_file(temporary: &Path, target: &Path, existed: bool) -> io::Result<()> {
-    if !existed {
-        return fs::rename(temporary, target);
-    }
+/// cannot be merged (e.g. a file system without them) it is still replaced.
+fn replace_existing(temporary: &Path, target: &Path) -> io::Result<()> {
     let replaced = wide_path(target);
     let replacement = wide_path(temporary);
     let ok = unsafe {
@@ -202,9 +196,9 @@ fn replace_file(temporary: &Path, target: &Path, existed: bool) -> io::Result<()
     }
 }
 
-fn replace_with_retry(temporary: &Path, target: &Path, existed: bool) -> io::Result<()> {
+fn replace_with_retry(temporary: &Path, target: &Path) -> io::Result<()> {
     for attempt in 0..REPLACE_RETRY_COUNT {
-        match replace_file(temporary, target, existed) {
+        match replace_file(temporary, target) {
             Ok(()) => return Ok(()),
             Err(err) if attempt + 1 < REPLACE_RETRY_COUNT && is_transient_replace_error(&err) => {
                 thread::sleep(REPLACE_RETRY_DELAY);
@@ -215,10 +209,11 @@ fn replace_with_retry(temporary: &Path, target: &Path, existed: bool) -> io::Res
     unreachable!("retry loop returns on last attempt")
 }
 
-/// The existing file written in place (truncated, not created again: a hidden file can be opened
-/// so, and its attributes stay)
+/// The existing file written in place (opened then truncated, not created again: a hidden file can
+/// be opened so, and its attributes stay), or created if it is gone (see replace_file)
 fn write_direct(target: &Path, payload: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).truncate(true).open(target)?;
+    let mut file = OpenOptions::new().write(true).create(true).truncate(false).open(target)?;
+    file.set_len(0)?;
     file.write_all(payload)?;
     file.sync_all()
 }
@@ -289,42 +284,22 @@ fn resolve_write_target(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::from_raw_os_error(ERROR_CANT_RESOLVE_FILENAME))
 }
 
-fn decode_bytes(bytes: &[u8]) -> (TextEncoding, String) {
-    // Check longer 4-byte BOMs before 2-byte UTF-16 BOMs.
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return (
-            TextEncoding::Utf8 { bom: true },
-            String::from_utf8_lossy(rest).into_owned(),
-        );
-    }
+/// The text of a file in the encoding of its BOM (none: UTF-8). An invalid byte is not an error: it
+/// is read as U+FFFD, as .NET does.
+fn decode_bytes(bytes: &[u8]) -> String {
+    // The BOM of UTF-32 LE before that of UTF-16 LE, which it starts with
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE, 0x00, 0x00]) {
-        return (
-            TextEncoding::Utf32Le,
-            decode_utf32(rest, u32::from_le_bytes),
-        );
+        decode_utf32(rest, u32::from_le_bytes)
+    } else if let Some(rest) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
+        decode_utf32(rest, u32::from_be_bytes)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        decode_utf16(rest, u16::from_le_bytes)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        decode_utf16(rest, u16::from_be_bytes)
+    } else {
+        let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        String::from_utf8_lossy(rest).into_owned()
     }
-    if let Some(rest) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
-        return (
-            TextEncoding::Utf32Be,
-            decode_utf32(rest, u32::from_be_bytes),
-        );
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return (
-            TextEncoding::Utf16Le,
-            decode_utf16(rest, u16::from_le_bytes),
-        );
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return (
-            TextEncoding::Utf16Be,
-            decode_utf16(rest, u16::from_be_bytes),
-        );
-    }
-    (
-        TextEncoding::Utf8 { bom: false },
-        String::from_utf8_lossy(bytes).into_owned(),
-    )
 }
 
 fn decode_utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> String {
@@ -351,62 +326,8 @@ fn decode_utf32(bytes: &[u8], read: fn([u8; 4]) -> u32) -> String {
     out
 }
 
-fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
-    match encoding {
-        TextEncoding::Utf8 { bom: false } => text.as_bytes().to_vec(),
-        TextEncoding::Utf8 { bom: true } => {
-            let mut out = Vec::with_capacity(3 + text.len());
-            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-            out.extend_from_slice(text.as_bytes());
-            out
-        }
-        TextEncoding::Utf16Le => {
-            let mut out = Vec::with_capacity(2 + text.len() * 2);
-            out.extend_from_slice(&[0xFF, 0xFE]);
-            for unit in text.encode_utf16() {
-                out.extend_from_slice(&unit.to_le_bytes());
-            }
-            out
-        }
-        TextEncoding::Utf16Be => {
-            let mut out = Vec::with_capacity(2 + text.len() * 2);
-            out.extend_from_slice(&[0xFE, 0xFF]);
-            for unit in text.encode_utf16() {
-                out.extend_from_slice(&unit.to_be_bytes());
-            }
-            out
-        }
-        TextEncoding::Utf32Le => {
-            let mut out = Vec::with_capacity(4 + text.len() * 4);
-            out.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x00]);
-            for ch in text.chars() {
-                out.extend_from_slice(&(ch as u32).to_le_bytes());
-            }
-            out
-        }
-        TextEncoding::Utf32Be => {
-            let mut out = Vec::with_capacity(4 + text.len() * 4);
-            out.extend_from_slice(&[0x00, 0x00, 0xFE, 0xFF]);
-            for ch in text.chars() {
-                out.extend_from_slice(&(ch as u32).to_be_bytes());
-            }
-            out
-        }
-    }
-}
-
-fn detect_newline(text: &str) -> &'static str {
-    if text.contains("\r\n") {
-        "\r\n"
-    } else if text.contains('\n') {
-        "\n"
-    } else if text.contains('\r') {
-        "\r"
-    } else {
-        "\r\n"
-    }
-}
-
+/// The lines of a text, each ended by CRLF, LF or CR, as .NET File.ReadAllLines (str::lines does not
+/// end one at a CR alone)
 fn split_lines(text: &str) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
@@ -474,18 +395,13 @@ impl PropertiesFile {
         TextFile::write(path, &Self::text_of(map))
     }
 
-    /// A new properties file with all of `map` (UTF-8, CRLF, sorted)
+    /// A new properties file with all of `map` (sorted)
     fn text_of(map: &BTreeMap<String, String>) -> TextFile {
-        let lines = map.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        TextFile {
-            lines,
-            newline: "\r\n".to_owned(),
-            encoding: TextEncoding::Utf8 { bom: false },
-        }
+        TextFile { lines: map.iter().map(|(k, v)| format!("{k}={v}")).collect() }
     }
 
-    /// Updates only `keys` in `path`, preserving existing comments, formatting, line endings,
-    /// encoding, unknown keys, and line order.
+    /// Updates only `keys` in `path`, preserving existing comments, formatting, unknown keys,
+    /// and line order (not the encoding nor the line endings, see TextFile).
     pub fn update_keys(
         path: &Path,
         values: &BTreeMap<String, String>,
@@ -528,11 +444,7 @@ impl PropertiesFile {
             }
         }
 
-        TextFile {
-            lines: new_lines,
-            newline: file.newline,
-            encoding: file.encoding,
-        }
+        TextFile { lines: new_lines }
     }
 }
 
@@ -602,18 +514,24 @@ pub fn profile_exists(dir: &Path, name: &str) -> bool {
     profile_path(dir, name).is_file()
 }
 
+/// The name of existing properties as in their file name, `name` in any case (e.g. typed as an
+/// argument), compared as Windows compares the names of files: one it finds (profile_exists) is then
+/// the one listed. None if they do not exist. Default in another case is not a name of properties:
+/// a file named so is not listed (extract_profile_name), so the settings window could not show it
+/// selected.
 pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
     if name == DEFAULT_PROFILE {
         return Some(DEFAULT_PROFILE.to_owned());
     }
-    if !profile_exists(dir, name) {
+    if name.eq_ignore_ascii_case(DEFAULT_PROFILE) || !profile_exists(dir, name) {
         return None;
     }
     let names = list_profiles(dir);
+    let upcased = ntfs_upcase_utf16(name);
     names
         .iter()
         .find(|n| n.as_str() == name)
-        .or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(name)))
+        .or_else(|| names.iter().find(|n| ntfs_upcase_utf16(n) == upcased))
         .cloned()
         .or_else(|| Some(name.to_owned()))
 }
@@ -1391,7 +1309,7 @@ fn changed_keys(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::os::windows::fs::{OpenOptionsExt, symlink_file};
 
     use super::*;
@@ -1418,92 +1336,123 @@ mod tests {
         );
     }
 
+    /// `text` as a file in each encoding read: with its BOM, and UTF-8 also without one
+    pub(crate) fn in_all_encodings(text: &str) -> [Vec<u8>; 6] {
+        let with_bom = format!("\u{FEFF}{text}");
+        let utf16 = |to: fn(u16) -> [u8; 2]| with_bom.encode_utf16().flat_map(to).collect();
+        let utf32 = |to: fn(u32) -> [u8; 4]| with_bom.chars().flat_map(|c| to(c as u32)).collect();
+        [
+            text.as_bytes().to_vec(),
+            with_bom.clone().into_bytes(),
+            utf16(u16::to_le_bytes),
+            utf16(u16::to_be_bytes),
+            utf32(u32::to_le_bytes),
+            utf32(u32::to_be_bytes),
+        ]
+    }
+
     #[test]
-    fn text_file_round_trips_all_boms_and_line_endings() -> io::Result<()> {
+    fn a_file_is_read_in_the_encoding_of_its_bom_with_any_line_endings() {
+        let lines = ["# 日本語 😀", "a=1", "", "b=2"];
+        for newline in ["\r\n", "\n", "\r"] {
+            // The last line ended or not: the same lines
+            for text in [lines.join(newline), lines.join(newline) + newline] {
+                for bytes in in_all_encodings(&text) {
+                    assert_eq!(TextFile::from_bytes(&bytes).lines, lines, "{bytes:02X?}");
+                }
+            }
+        }
+        // Mixed
+        assert_eq!(TextFile::from_bytes(b"a\rb\n\r\nc\n\rd").lines, ["a", "b", "", "c", "", "d"]);
+        // No line, whatever the BOM
+        for bytes in in_all_encodings("") {
+            assert!(TextFile::from_bytes(&bytes).lines.is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_bytes_are_replaced_not_an_error() {
+        let lines = |bytes: &[u8]| TextFile::from_bytes(bytes).lines;
+        assert_eq!(lines(b"# \xFF\na=1\n"), ["# \u{FFFD}", "a=1"]);
+        // A lone surrogate, and a file cut in the middle of a unit
+        assert_eq!(lines(b"\xFF\xFE\x00\xD8a\x00b"), ["\u{FFFD}a\u{FFFD}"]);
+        assert_eq!(lines(b"\x00\x00\xFE\xFF\x00\x11\x00\x00\x00\x00\x00a\x00"), ["\u{FFFD}a\u{FFFD}"]);
+    }
+
+    #[test]
+    fn an_update_writes_utf8_without_a_bom_in_crlf_and_keeps_the_other_lines() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
-        let encodings = [
-            TextEncoding::Utf8 { bom: false },
-            TextEncoding::Utf8 { bom: true },
-            TextEncoding::Utf16Le,
-            TextEncoding::Utf16Be,
-            TextEncoding::Utf32Le,
-            TextEncoding::Utf32Be,
-        ];
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        let initial = "\
+# 日本語コメント
 
-        for (idx, (encoding, newline)) in encodings
-            .into_iter()
-            .zip(["\r\n", "\n", "\r", "\r\n", "\n", "\r"])
-            .enumerate()
-        {
-            let path = dir.path().join(format!("enc-{idx}.properties"));
-            let file = TextFile {
-                lines: vec![
-                    "# 日本語コメント".into(),
-                    "firstTrigger=RightDragTrigger".into(),
-                    String::new(),
-                    "horizontalScroll=false".into(),
-                ],
-                newline: newline.into(),
-                encoding,
-            };
-            TextFile::write(&path, &file)?;
+customKey = keep=me # keep unknown
+horizontalScroll = true # keep inline
+customAccelThreshold = 1, 5, 10
+customAccelMultiplier = 1.0, 2.0, 3.0
+horizontalScroll = false # duplicate also updated
+";
+        let updated = "\
+# 日本語コメント
 
-            let reread = TextFile::read(&path)?;
-            assert_eq!(reread, file);
+customKey = keep=me # keep unknown
+horizontalScroll=true # keep inline
+customAccelThreshold = 1, 5, 10
+customAccelMultiplier = 1.0, 2.0, 3.0
+horizontalScroll=true # duplicate also updated
+reverseScroll=true
+";
+        let values = BTreeMap::from([
+            (keys::HORIZONTAL_SCROLL.to_owned(), "true".to_owned()),
+            (keys::REVERSE_SCROLL.to_owned(), "true".to_owned()),
+        ]);
 
-            let map = PropertiesFile::read_map(&path)?;
-            assert_eq!(map.get("firstTrigger").map(String::as_str), Some("RightDragTrigger"));
-            assert_eq!(map.get("horizontalScroll").map(String::as_str), Some("false"));
+        for newline in ["\r\n", "\n", "\r"] {
+            for bytes in in_all_encodings(&initial.replace('\n', newline)) {
+                fs::write(&path, &bytes)?;
+                PropertiesFile::update_keys(
+                    &path,
+                    &values,
+                    &[keys::HORIZONTAL_SCROLL.into(), keys::REVERSE_SCROLL.into()],
+                )?;
+                assert_eq!(fs::read(&path)?, updated.replace('\n', "\r\n").as_bytes());
+            }
         }
         Ok(())
     }
 
     #[test]
-    fn partial_update_preserves_comments_order_unknown_keys_and_encoding() -> io::Result<()> {
+    fn a_file_is_converted_only_when_a_setting_is_stored_or_properties_are_added() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        let work = profile_path(dir.path(), "Work");
+        for bytes in in_all_encodings("# 日本語コメント\ncustomKey = 1\nreverseScroll = true\n") {
+            fs::write(&path, &bytes)?;
+            let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+            store.load_startup(None);
+            assert!(store.config.reverse_scroll);
+            // Read, nothing changed: left as it is
+            store.store()?;
+            assert_eq!(fs::read(&path)?, bytes);
 
-        let initial = TextFile {
-            lines: vec![
-                "# Header comment".into(),
-                String::new(),
-                "customKey = keep=me # keep unknown".into(),
-                "horizontalScroll = true # keep inline".into(),
-                "customAccelThreshold = 1, 5, 10".into(),
-                "customAccelMultiplier = 1.0, 2.0, 3.0".into(),
-                "horizontalScroll = false # duplicate also updated".into(),
-            ],
-            newline: "\n".into(),
-            encoding: TextEncoding::Utf16Le,
-        };
-        TextFile::write(&path, &initial)?;
+            store.add_profile("Work")?;
+            // The file copied from is still as it was
+            assert_eq!(fs::read(&path)?, bytes);
+            let check = |path: &Path, start: &str| -> io::Result<()> {
+                let text = String::from_utf8(fs::read(path)?).unwrap();
+                assert!(text.starts_with(start), "{text}");
+                assert!(text.ends_with("\r\n"));
+                assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
+                Ok(())
+            };
+            check(&work, "# 日本語コメント\r\ncustomKey = 1\r\nreverseScroll=true\r\n")?;
 
-        let mut new_values = BTreeMap::new();
-        new_values.insert(keys::HORIZONTAL_SCROLL.into(), "true".into());
-        new_values.insert(keys::REVERSE_SCROLL.into(), "true".into());
-
-        PropertiesFile::update_keys(
-            &path,
-            &new_values,
-            &[keys::HORIZONTAL_SCROLL.into(), keys::REVERSE_SCROLL.into()],
-        )?;
-
-        let updated = TextFile::read(&path)?;
-        assert_eq!(updated.encoding, TextEncoding::Utf16Le);
-        assert_eq!(updated.newline, "\n");
-        assert_eq!(
-            updated.lines,
-            vec![
-                "# Header comment",
-                "",
-                "customKey = keep=me # keep unknown",
-                "horizontalScroll=true # keep inline",
-                "customAccelThreshold = 1, 5, 10",
-                "customAccelMultiplier = 1.0, 2.0, 3.0",
-                "horizontalScroll=true # duplicate also updated",
-                "reverseScroll=true",
-            ]
-        );
+            store.switch_profile(DEFAULT_PROFILE)?;
+            store.config.reverse_scroll = false;
+            store.store()?;
+            check(&path, "# 日本語コメント\r\ncustomKey = 1\r\nreverseScroll=false\r\n")?;
+            fs::remove_file(&work)?;
+        }
         Ok(())
     }
 
@@ -1585,6 +1534,15 @@ mod tests {
         );
         assert_eq!(find_profile_name(dir.path(), "Missing"), None);
 
+        // A file named Default in any case is not listed, so not found either: as if there were none
+        for name in ["default", "DEFAULT"] {
+            assert!(profile_exists(dir.path(), name));
+            assert_eq!(find_profile_name(dir.path(), name), None);
+            let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+            assert_eq!(store.load_startup(Some(name)).missing_profile.as_deref(), Some(name));
+            assert_eq!(store.selected_profile(), DEFAULT_PROFILE);
+        }
+
         assert_eq!(
             validate_profile_name(" bad"),
             Err(ProfileNameError::LeadingOrTrailingSpaces)
@@ -1606,6 +1564,27 @@ mod tests {
             Err(ProfileNameError::AlreadyExists)
         );
         assert_eq!(validate_new_profile_name(dir.path(), "Custom"), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_name_is_found_without_case_as_windows_compares_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let make = |name: &str| fs::write(profile_path(dir.path(), name), "");
+        let find = |name: &str| find_profile_name(dir.path(), name);
+
+        // A full-width A, typed as a small one
+        make("\u{FF21}")?;
+        assert!(profile_exists(dir.path(), "\u{FF41}"));
+        assert_eq!(find("\u{FF41}").as_deref(), Some("\u{FF21}"));
+
+        // The micro sign and the capital mu are two files: the small mu is the latter only (Unicode
+        // case folding would take it for the micro sign too)
+        make("\u{00B5}")?;
+        make("\u{039C}")?;
+        assert_eq!(list_profiles(dir.path()), ["\u{00B5}", "\u{039C}", "\u{FF21}"]);
+        assert_eq!(find("\u{03BC}").as_deref(), Some("\u{039C}"));
+        assert_eq!(find("\u{00B5}").as_deref(), Some("\u{00B5}"));
         Ok(())
     }
 
@@ -1957,7 +1936,7 @@ mod tests {
         fs::write(&path, "a=0\r\n")?;
         let temporary = deep.join("long.properties.tmp");
         fs::write(&temporary, "a=1\r\n")?;
-        replace_file(&temporary, &path, true)?;
+        replace_existing(&temporary, &path)?;
         assert_eq!(fs::read_to_string(&path)?, "a=1\r\n");
         assert!(!temporary.exists());
 
@@ -1976,7 +1955,7 @@ mod tests {
                 plain.join(path.strip_prefix(dir.path()).unwrap()).display()
             ));
             fs::write(&temporary, "a=2\r\n")?;
-            replace_file(&temporary, &device, true)?;
+            replace_existing(&temporary, &device)?;
             assert_eq!(fs::read_to_string(&path)?, "a=2\r\n");
         }
         let short = dir.path().join("short.properties");
@@ -1990,9 +1969,39 @@ mod tests {
         assert!(detour.as_os_str().len() > 300);
         let short_tmp = dir.path().join("short.properties.tmp");
         fs::write(&short_tmp, "b=1\r\n")?;
-        replace_file(&short_tmp, &detour, true)?;
+        replace_existing(&short_tmp, &detour)?;
         assert_eq!(fs::read_to_string(&short)?, "b=1\r\n");
         assert!(!short_tmp.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_gone_during_its_replacement_is_still_written() -> io::Result<()> {
+        // As ReplaceFile can leave it: the file existed, only the temporary one is left
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("gone.properties");
+        let temporary = dir.path().join("gone.properties.tmp");
+        let payload = b"a=1\r\n";
+        fs::write(&temporary, payload)?;
+        replace_or_write_direct(&temporary, &path, true, payload)?;
+        assert_eq!(fs::read(&path)?, payload);
+        assert!(!temporary.exists());
+
+        // The temporary one cannot be moved either (e.g. being scanned): written directly
+        fs::remove_file(&path)?;
+        fs::write(&temporary, payload)?;
+        let scanned = OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&temporary)?;
+        replace_or_write_direct(&temporary, &path, true, payload)?;
+        assert_eq!(fs::read(&path)?, payload);
+
+        // No file before the write: not written directly, the error is told
+        fs::remove_file(&path)?;
+        assert!(replace_or_write_direct(&temporary, &path, false, payload).is_err());
+        assert!(!path.exists());
+        drop(scanned);
         Ok(())
     }
 
@@ -2007,14 +2016,13 @@ mod tests {
 
         // A hidden file stays hidden (ReplaceFile keeps the attributes)
         set_attributes(&path, FILE_ATTRIBUTE_HIDDEN)?;
-        map.insert("a".into(), "2".into());
+        map.insert("a".into(), "22".into());
         PropertiesFile::store_map(&path, &map)?;
         assert_ne!(fs::metadata(&path)?.file_attributes() & FILE_ATTRIBUTE_HIDDEN, 0);
-        assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("2"));
-        set_attributes(&path, FILE_ATTRIBUTE_NORMAL)?;
+        assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("22"));
 
         // Open in a program that shares reading and writing but not deleting: it cannot be
-        // replaced, so it is written directly
+        // replaced, so it is written directly (truncated, still hidden)
         let open = OpenOptions::new()
             .read(true)
             .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
@@ -2022,7 +2030,8 @@ mod tests {
         map.insert("a".into(), "3".into());
         PropertiesFile::store_map(&path, &map)?;
         drop(open);
-        assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("3"));
+        assert_eq!(fs::read(&path)?, b"a=3\r\n");
+        assert_ne!(fs::metadata(&path)?.file_attributes() & FILE_ATTRIBUTE_HIDDEN, 0);
         // No temporary file left
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())

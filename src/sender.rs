@@ -223,7 +223,8 @@ enum SenderMsg {
 /// Pause and the generation of the wheel events that may be sent, set by the hook thread and read
 /// by the sender when it sends a wheel event, as .NET (Windows.sendUnlessPaused): not queued
 /// behind the wheel events, which would be sent before them (e.g. after Pause was turned on, or the
-/// scroll mode they were for has ended)
+/// state was initialized). The end of a scroll does not change the generation: its wheel events
+/// still queued are sent (TriggerEngine::reset).
 #[derive(Default)]
 struct SendGate {
     paused: AtomicBool,
@@ -484,19 +485,26 @@ impl<S: SendSink> SenderWorker<S> {
                 self.drain_buttons();
             }
             SenderMsg::BeginClose => {
+                // An up waiting for the click delay is still sent when it is due (process_deadlines)
                 self.closing = true;
-                self.flush_pending_and_queue();
+                self.drain_buttons();
             }
             SenderMsg::Close => return true,
         }
         false
     }
 
-    fn flush_pending_and_queue(&mut self) {
-        if let Some(pending) = self.pending_up.take() {
-            self.send_up_or_queue(pending.button, pending.point, pending.extra_info);
-        }
+    /// At exit, the ups left are sent (see is_sendable_at_exit), each still at least the click
+    /// delay after its down: tools that remap injected input may miss one sent sooner. No down is
+    /// sent any more, so this waits for the click delay at most in all.
+    fn finish(&mut self) {
+        self.closing = true;
         self.drain_buttons();
+        while let Some(pending) = &self.pending_up {
+            thread::sleep(pending.due.saturating_duration_since(Instant::now()));
+            self.process_deadlines(Instant::now());
+        }
+        self.process_deadlines(Instant::now());
     }
 
     fn drain_buttons(&mut self) {
@@ -532,8 +540,13 @@ impl<S: SendSink> SenderWorker<S> {
                 point,
                 extra_info,
             } => {
-                self.send_down_now(button, point, extra_info);
-                if self.closing || self.click_delay.is_zero() {
+                // Not sent: its up is not sent either, as .NET (Windows.sendBatch). Tried again
+                // until it is sent, it would reach the application alone later (e.g. a right up
+                // opens a context menu).
+                if !self.send_down_now(button, point, extra_info) {
+                    return;
+                }
+                if self.click_delay.is_zero() {
                     self.send_up_or_queue(button, point, extra_info);
                 } else {
                     self.pending_up = Some(PendingUp {
@@ -550,8 +563,11 @@ impl<S: SendSink> SenderWorker<S> {
                 up_point,
                 extra_info,
             } => {
-                self.send_down_now(button, down_point, extra_info);
-                if self.closing || self.click_delay.is_zero() {
+                // As Click
+                if !self.send_down_now(button, down_point, extra_info) {
+                    return;
+                }
+                if self.click_delay.is_zero() {
                     self.send_up_or_queue(button, up_point, extra_info);
                 } else {
                     self.pending_up = Some(PendingUp {
@@ -574,8 +590,7 @@ impl<S: SendSink> SenderWorker<S> {
                 point,
                 extra_info,
             } => {
-                if !self.closing
-                    && !self.click_delay.is_zero()
+                if !self.click_delay.is_zero()
                     && let Some(sent_at) = self.last_down_sent[button.index()]
                 {
                     let due = sent_at + self.click_delay;
@@ -594,17 +609,20 @@ impl<S: SendSink> SenderWorker<S> {
         }
     }
 
-    fn send_down_now(&mut self, button: MouseButton, point: Point, extra_info: usize) {
-        if self.sink.send(SendPacket::ButtonDown {
+    /// false if it could not be sent (not tried again)
+    fn send_down_now(&mut self, button: MouseButton, point: Point, extra_info: usize) -> bool {
+        let sent = self.sink.send(SendPacket::ButtonDown {
             button,
             point,
             extra_info,
-        }) {
+        });
+        if sent {
             self.last_down_sent[button.index()] = Some(Instant::now());
             if kind_of(extra_info) == Some(ResendKind::Down) {
                 self.sent_down_id[source_index(button, extra_info)] = press_id_of(extra_info);
             }
         }
+        sent
     }
 
     fn send_up_or_queue(&mut self, button: MouseButton, point: Point, extra_info: usize) {
@@ -659,7 +677,7 @@ impl<S: SendSink> SenderWorker<S> {
 
     fn process_deadlines(&mut self, now: Instant) {
         if let Some(pending) = &self.pending_up
-            && (now >= pending.due || self.closing)
+            && now >= pending.due
         {
             let pending = self.pending_up.take().unwrap();
             self.send_up_or_queue(pending.button, pending.point, pending.extra_info);
@@ -708,9 +726,7 @@ fn run_sender_loop(
             Err(RecvTimeoutError::Disconnected) => true,
         };
         if close {
-            worker.closing = true;
-            worker.flush_pending_and_queue();
-            worker.process_deadlines(Instant::now());
+            worker.finish();
             break;
         }
     }
@@ -823,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_wheel_events_are_not_sent_after_pause_or_the_end_of_their_scroll() {
+    fn queued_wheel_events_are_not_sent_after_pause_or_a_reset() {
         // Pause turned on while wheel events are still queued: none of them is sent
         let (mut sender, packets, entered, release) = start_held();
         let handle = sender.handle();
@@ -844,7 +860,7 @@ mod tests {
             }]
         );
 
-        // The scroll mode ended (a new generation) while its wheel events are queued: neither
+        // The state reset (a new generation) while its wheel events are queued: neither
         let (mut sender, packets, entered, release) = start_held();
         let handle = sender.handle();
         handle.send_wheel(WheelEvent::Vertical(1), 0); // held in the sink
@@ -961,6 +977,61 @@ mod tests {
                     point: Point { x: 100, y: 200 },
                     extra_info: tags.click_tag(),
                 },
+            ]
+        );
+    }
+
+    /// The downs cannot be sent the first `fail_downs` times (e.g. the secure desktop shown)
+    struct FailingDownSink {
+        packets: Arc<Mutex<Vec<SendPacket>>>,
+        fail_downs: usize,
+    }
+
+    impl SendSink for FailingDownSink {
+        fn send(&mut self, packet: SendPacket) -> bool {
+            if matches!(packet, SendPacket::ButtonDown { .. }) && self.fail_downs > 0 {
+                self.fail_downs -= 1;
+                return false;
+            }
+            self.packets.lock().unwrap().push(packet);
+            true
+        }
+    }
+
+    #[test]
+    fn a_click_whose_down_could_not_be_sent_sends_no_up() {
+        let packets = Arc::new(Mutex::new(Vec::new()));
+        let sink = FailingDownSink {
+            packets: Arc::clone(&packets),
+            fail_downs: 2,
+        };
+        let gate = Arc::new(SendGate::default());
+        let mut worker = SenderWorker::new(sink, gate, Duration::ZERO, Duration::from_millis(1));
+        let tags = ResendTags::next_unique();
+        let (at, to) = (Point { x: 1, y: 2 }, Point { x: 3, y: 4 });
+        let click = |button| {
+            SenderMsg::Button(ButtonAction::Click { button, point: at, extra_info: tags.click_tag() })
+        };
+        worker.handle_message(click(MouseButton::Right));
+        worker.handle_message(SenderMsg::Button(ButtonAction::DiffPointClick {
+            button: MouseButton::Left,
+            down_point: at,
+            up_point: to,
+            extra_info: tags.encode(ResendKind::Plain, MouseButton::Left, 0),
+        }));
+        // Nothing sent, and nothing left to be sent later
+        assert!(packets.lock().unwrap().is_empty());
+        assert!(worker.next_deadline().is_none());
+
+        // The next click is whole, at once
+        worker.handle_message(click(MouseButton::Middle));
+        let button = MouseButton::Middle;
+        let extra_info = tags.click_tag();
+        assert_eq!(
+            *packets.lock().unwrap(),
+            vec![
+                SendPacket::ButtonDown { button, point: at, extra_info },
+                SendPacket::ButtonUp { button, point: at, extra_info },
             ]
         );
     }
@@ -1117,6 +1188,62 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Records when each packet is sent
+    struct TimedSink(Arc<Mutex<Vec<(SendPacket, Instant)>>>);
+
+    impl SendSink for TimedSink {
+        fn send(&mut self, packet: SendPacket) -> bool {
+            self.0.lock().unwrap().push((packet, Instant::now()));
+            true
+        }
+    }
+
+    #[test]
+    fn an_up_at_exit_still_waits_for_the_click_delay_after_its_down() {
+        let delay = Duration::from_millis(50);
+        let tags = ResendTags::next_unique();
+        let (button, point) = (MouseButton::Left, Point { x: 1, y: 1 });
+        let down_info = tags.encode(ResendKind::Down, button, 5);
+        let up_info = tags.encode(ResendKind::Release, button, 5);
+        let click = tags.click_tag();
+
+        type Case<'a> = (&'a str, &'a dyn Fn(&InputSenderHandle), usize, usize);
+        let cases: [Case; 3] = [
+            // Its up already waiting when the exit begins
+            ("up before the exit", &|h| {
+                h.send_down(button, point, down_info);
+                h.send_up(button, point, up_info);
+            }, down_info, up_info),
+            // Released by the exit itself (TriggerEngine::shutdown)
+            ("up at the exit", &|h| {
+                h.send_down(button, point, down_info);
+                h.begin_close();
+                h.send_up(button, point, up_info);
+            }, down_info, up_info),
+            ("click", &|h| h.send_click(button, point, click), click, click),
+        ];
+        for (name, send, down_info, up_info) in cases {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let mut sender =
+                InputSender::start_with_intervals(TimedSink(Arc::clone(&sent)), delay, Duration::from_millis(20));
+            send(&sender.handle());
+            sender.close();
+
+            let sent = sent.lock().unwrap();
+            let packets: Vec<SendPacket> = sent.iter().map(|(packet, _)| *packet).collect();
+            assert_eq!(
+                packets,
+                vec![
+                    SendPacket::ButtonDown { button, point, extra_info: down_info },
+                    SendPacket::ButtonUp { button, point, extra_info: up_info },
+                ],
+                "{name}"
+            );
+            let interval = sent[1].1 - sent[0].1;
+            assert!(interval >= delay, "{name}: {interval:?}");
+        }
     }
 
     #[test]

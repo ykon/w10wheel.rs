@@ -92,7 +92,8 @@ impl AppState {
         let _ = self.control.load_config(EngineConfig::from_store(&self.store));
     }
 
-    /// A setting changed (or a list of programs): applied at once (a scroll goes on), and stored
+    /// A setting changed (or a list of programs): applied at once (a scroll goes on, with most of
+    /// the scroll settings it started with: see TriggerEngine::set_config), and stored
     pub fn apply_change(&mut self) {
         let _ = self.control.set_config(EngineConfig::from_store(&self.store));
         let _ = self.store.store();
