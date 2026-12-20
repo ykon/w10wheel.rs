@@ -499,11 +499,11 @@ pub fn list_profiles(dir: &Path) -> Vec<String> {
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().map(|ft| ft.is_file()).unwrap_or_else(|_| entry.path().is_file()))
         .filter_map(|entry| {
             let name = entry.file_name();
-            let s = name.to_str()?;
-            extract_profile_name(s).map(str::to_owned)
+            let name = extract_profile_name(name.to_str()?)?;
+            // As profile_exists: also a symbolic link to a file (its file_type is not a file)
+            entry.path().is_file().then(|| name.to_owned())
         })
         .collect();
     names.sort();
@@ -1564,6 +1564,23 @@ reverseScroll=true
             Err(ProfileNameError::AlreadyExists)
         );
         assert_eq!(validate_new_profile_name(dir.path(), "Custom"), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn properties_that_are_a_link_to_a_file_are_listed() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let others = tempfile::tempdir()?;
+        let target = others.path().join("shared.properties");
+        fs::write(&target, "")?;
+        if symlink_file(&target, profile_path(dir.path(), "Linked")).is_err() {
+            // Symlink creation can require Developer Mode or elevation on Windows.
+            return Ok(());
+        }
+        // Not one whose file is gone: it does not exist for profile_exists either
+        symlink_file(others.path().join("gone"), profile_path(dir.path(), "Gone"))?;
+        assert_eq!(list_profiles(dir.path()), ["Linked"]);
+        assert_eq!(find_profile_name(dir.path(), "linked").as_deref(), Some("Linked"));
         Ok(())
     }
 
