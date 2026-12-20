@@ -514,11 +514,14 @@ pub fn profile_exists(dir: &Path, name: &str) -> bool {
     profile_path(dir, name).is_file()
 }
 
+/// The name of existing properties as in their file name, `name` in any case (e.g. typed as an
+/// argument); None if they do not exist. Default in another case is not a name of properties: a file
+/// named so is not listed (extract_profile_name), so the settings window could not show it selected.
 pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
     if name == DEFAULT_PROFILE {
         return Some(DEFAULT_PROFILE.to_owned());
     }
-    if !profile_exists(dir, name) {
+    if name.eq_ignore_ascii_case(DEFAULT_PROFILE) || !profile_exists(dir, name) {
         return None;
     }
     let names = list_profiles(dir);
@@ -1527,6 +1530,15 @@ reverseScroll=true
             Some(DEFAULT_PROFILE.to_owned())
         );
         assert_eq!(find_profile_name(dir.path(), "Missing"), None);
+
+        // A file named Default in any case is not listed, so not found either: as if there were none
+        for name in ["default", "DEFAULT"] {
+            assert!(profile_exists(dir.path(), name));
+            assert_eq!(find_profile_name(dir.path(), name), None);
+            let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+            assert_eq!(store.load_startup(Some(name)).missing_profile.as_deref(), Some(name));
+            assert_eq!(store.selected_profile(), DEFAULT_PROFILE);
+        }
 
         assert_eq!(
             validate_profile_name(" bad"),
