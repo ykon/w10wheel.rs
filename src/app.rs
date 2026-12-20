@@ -3,6 +3,7 @@
 //! Win32 window beside it (host) for what Windows and the hook thread send.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -193,6 +194,17 @@ fn quit_failed(cx: &mut App) {
     cx.quit();
 }
 
+/// The heading (not translated) and the detail of an error of InstanceLock::acquire: another
+/// instance running is told alone; another error (e.g. no temp folder) with its reason and the lock
+/// file, as the Java version
+fn lock_error_text(error: &std::io::Error, path: &Path) -> (&'static str, String) {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        ("W10Wheel is already running. This instance will exit.", String::new())
+    } else {
+        ("The lock file could not be opened", format!("{error}\n{}", path.display()))
+    }
+}
+
 /// The buttons of the question at startup when W10Wheel is not running as administrator
 const ADMIN_RESTART: usize = 0;
 const ADMIN_CONTINUE: usize = 1;
@@ -220,14 +232,8 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
     let lock = match lock {
         Ok(lock) => lock,
         Err(error) => {
-            // As .NET: the message alone; an unexpected error with its Windows message
-            let detail = if error.kind() == std::io::ErrorKind::AlreadyExists {
-                String::new()
-            } else {
-                error.to_string()
-            };
-            let heading = tr(lang, "W10Wheel is already running. This instance will exit.");
-            return show_and_quit(cx, lang, heading, detail).await;
+            let (heading, detail) = lock_error_text(&error, &InstanceLock::path());
+            return show_and_quit(cx, lang, tr(lang, heading), detail).await;
         }
     };
 
@@ -747,8 +753,36 @@ fn tray_icon(id: u16) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ADMIN_CONTINUE, ADMIN_RESTART, resume_resets_input, turns_off_admin_check};
+    use std::time::Duration;
+
+    use w10wheel::InstanceLock;
+    use w10wheel::config::UiLanguage;
+    use w10wheel::locale::tr;
+
+    use super::{
+        ADMIN_CONTINUE, ADMIN_RESTART, lock_error_text, resume_resets_input, turns_off_admin_check,
+    };
     use crate::gui::dialog::Answer;
+
+    #[test]
+    fn only_a_conflict_of_the_lock_file_is_told_as_already_running() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let error_at = |path: &std::path::Path| InstanceLock::acquire_at(path, Duration::ZERO).err().unwrap();
+
+        let path = dir.path().join("W10Wheel.lock");
+        let _running = InstanceLock::acquire_at(&path, Duration::ZERO)?;
+        let (heading, detail) = lock_error_text(&error_at(&path), &path);
+        assert_eq!(tr(UiLanguage::Ja, heading), "二重起動を検出したため終了します。");
+        assert_eq!(detail, "");
+
+        // Its folder is missing
+        let path = dir.path().join("none").join("W10Wheel.lock");
+        let error = error_at(&path);
+        let (heading, detail) = lock_error_text(&error, &path);
+        assert_eq!(tr(UiLanguage::Ja, heading), "ロックファイルを開けませんでした");
+        assert_eq!(detail, format!("{error}\n{}", path.display()));
+        Ok(())
+    }
 
     #[test]
     fn do_not_ask_again_is_stored_with_continue_only() {

@@ -29,6 +29,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
 
         // Startup & Dialog Errors
         "W10Wheel is already running. This instance will exit." => "二重起動を検出したため終了します。",
+        "The lock file could not be opened" => "ロックファイルを開けませんでした",
         "Failed to create system tray icon" => "タスクトレイのアイコンを作成できませんでした",
         "The settings folder is not available" => "設定フォルダーを利用できません",
         "Default properties cannot be deleted" => "既定の設定ファイルは削除できません",
