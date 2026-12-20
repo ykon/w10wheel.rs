@@ -49,7 +49,8 @@ pub(crate) struct AppState {
     /// Shared by all the properties: loaded at startup only, as .NET
     pub remap: RemapStore,
     pub paused: bool,
-    /// Restarting as administrator: the buttons that do it are disabled until the answer
+    /// Restarting as administrator: the buttons that do it are disabled until the answers (to the
+    /// question about the changes not saved, and to UAC)
     pub restarting_admin: bool,
     pub settings: Option<AnyWindowHandle>,
     pub remap_window: Option<AnyWindowHandle>,
@@ -647,17 +648,15 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
     let unsaved = unsaved_loss(state, "Restarting loses the changes that could not be saved.");
+    set_restarting_admin(cx, true);
     cx.spawn(async move |cx| {
         if let Some(message) = unsaved {
             let answer = dialog::ask(cx, message.buttons([tr(lang, "Restart as administrator"), tr(lang, "Cancel")])).await;
             if answer.button != Some(0) {
+                cx.update(|cx| set_restarting_admin(cx, false));
                 return;
             }
         }
-        cx.update(|cx| {
-            cx.global_mut::<AppState>().restarting_admin = true;
-            cx.refresh_windows();
-        });
         let result = cx
             .background_executor()
             .spawn(async move {
@@ -666,8 +665,7 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
             })
             .await;
         cx.update(|cx| {
-            cx.global_mut::<AppState>().restarting_admin = false;
-            cx.refresh_windows();
+            set_restarting_admin(cx, false);
             match result {
                 AdminStartResult::Started => exit(cx),
                 AdminStartResult::Canceled => {}
@@ -678,6 +676,11 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
         });
     })
     .detach();
+}
+
+fn set_restarting_admin(cx: &mut App, restarting: bool) {
+    cx.global_mut::<AppState>().restarting_admin = restarting;
+    cx.refresh_windows();
 }
 
 /// Before leaving the selected properties (switching, restarting as administrator), once they
