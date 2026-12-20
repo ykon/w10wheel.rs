@@ -297,6 +297,11 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
         }
     }
 
+    // Again, as .NET and Java: the file may have been edited or deleted while a question was shown
+    store.load_selected();
+    let lang = store.config().ui_language;
+    gpui_kit::component::set_locale(locale_of(lang));
+
     let _ = set_process_priority(store.config().process_priority);
     let engine = match InputEngine::start(EngineConfig::from_store(&store)) {
         Ok(engine) => engine,
