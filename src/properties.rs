@@ -77,17 +77,23 @@ impl TextFile {
             return Err(err);
         }
 
-        let replaced = replace_with_retry(&temporary, &target, existed);
-        // Not left behind, also if ReplaceFile failed midway
-        let _ = fs::remove_file(&temporary);
-        match replaced {
-            Ok(()) => Ok(()),
-            // The replacement failed (e.g. the file is open in a program that does not share its
-            // deletion): written directly, as .NET does. The temporary file has been deleted, which
-            // gives its room back first.
-            Err(err) if existed => write_direct(&target, &payload).map_err(|_| err),
-            Err(err) => Err(err),
-        }
+        replace_or_write_direct(&temporary, &target, existed, &payload)
+    }
+}
+
+/// `target` replaced by the temporary file written with `payload`, else written directly with it if
+/// it `existed` before the write
+fn replace_or_write_direct(temporary: &Path, target: &Path, existed: bool, payload: &[u8]) -> io::Result<()> {
+    let replaced = replace_with_retry(temporary, target);
+    // Not left behind, also if ReplaceFile failed midway
+    let _ = fs::remove_file(temporary);
+    match replaced {
+        Ok(()) => Ok(()),
+        // The replacement failed (e.g. the file is open in a program that does not share its
+        // deletion): written directly, as .NET does. The temporary file has been deleted, which
+        // gives its room back first.
+        Err(err) if existed => write_direct(target, payload).map_err(|_| err),
+        Err(err) => Err(err),
     }
 }
 
@@ -156,13 +162,21 @@ fn long_path(path: Vec<u16>, absolute: impl FnOnce(&[u16]) -> Option<Vec<u16>>) 
     }
 }
 
+/// The file replaced by the temporary one, which is renamed if there is no file. Checked at each
+/// try: without a backup, ReplaceFile can fail with the file gone already and only the temporary one
+/// left (ERROR_UNABLE_TO_MOVE_REPLACEMENT), and would then fail again for want of a file.
+fn replace_file(temporary: &Path, target: &Path) -> io::Result<()> {
+    if matches!(target.try_exists(), Ok(false)) {
+        fs::rename(temporary, target)
+    } else {
+        replace_existing(temporary, target)
+    }
+}
+
 /// The existing file replaced by the temporary one with ReplaceFile, as .NET File.Replace does: its
 /// attributes (e.g. hidden, which a new file would lose) and its permissions are kept; if they
-/// cannot be merged (e.g. a file system without them) it is still replaced. A new file is renamed.
-fn replace_file(temporary: &Path, target: &Path, existed: bool) -> io::Result<()> {
-    if !existed {
-        return fs::rename(temporary, target);
-    }
+/// cannot be merged (e.g. a file system without them) it is still replaced.
+fn replace_existing(temporary: &Path, target: &Path) -> io::Result<()> {
     let replaced = wide_path(target);
     let replacement = wide_path(temporary);
     let ok = unsafe {
@@ -182,9 +196,9 @@ fn replace_file(temporary: &Path, target: &Path, existed: bool) -> io::Result<()
     }
 }
 
-fn replace_with_retry(temporary: &Path, target: &Path, existed: bool) -> io::Result<()> {
+fn replace_with_retry(temporary: &Path, target: &Path) -> io::Result<()> {
     for attempt in 0..REPLACE_RETRY_COUNT {
-        match replace_file(temporary, target, existed) {
+        match replace_file(temporary, target) {
             Ok(()) => return Ok(()),
             Err(err) if attempt + 1 < REPLACE_RETRY_COUNT && is_transient_replace_error(&err) => {
                 thread::sleep(REPLACE_RETRY_DELAY);
@@ -195,10 +209,11 @@ fn replace_with_retry(temporary: &Path, target: &Path, existed: bool) -> io::Res
     unreachable!("retry loop returns on last attempt")
 }
 
-/// The existing file written in place (truncated, not created again: a hidden file can be opened
-/// so, and its attributes stay)
+/// The existing file written in place (opened then truncated, not created again: a hidden file can
+/// be opened so, and its attributes stay), or created if it is gone (see replace_file)
 fn write_direct(target: &Path, payload: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).truncate(true).open(target)?;
+    let mut file = OpenOptions::new().write(true).create(true).truncate(false).open(target)?;
+    file.set_len(0)?;
     file.write_all(payload)?;
     file.sync_all()
 }
@@ -1885,7 +1900,7 @@ reverseScroll=true
         fs::write(&path, "a=0\r\n")?;
         let temporary = deep.join("long.properties.tmp");
         fs::write(&temporary, "a=1\r\n")?;
-        replace_file(&temporary, &path, true)?;
+        replace_existing(&temporary, &path)?;
         assert_eq!(fs::read_to_string(&path)?, "a=1\r\n");
         assert!(!temporary.exists());
 
@@ -1904,7 +1919,7 @@ reverseScroll=true
                 plain.join(path.strip_prefix(dir.path()).unwrap()).display()
             ));
             fs::write(&temporary, "a=2\r\n")?;
-            replace_file(&temporary, &device, true)?;
+            replace_existing(&temporary, &device)?;
             assert_eq!(fs::read_to_string(&path)?, "a=2\r\n");
         }
         let short = dir.path().join("short.properties");
@@ -1918,9 +1933,39 @@ reverseScroll=true
         assert!(detour.as_os_str().len() > 300);
         let short_tmp = dir.path().join("short.properties.tmp");
         fs::write(&short_tmp, "b=1\r\n")?;
-        replace_file(&short_tmp, &detour, true)?;
+        replace_existing(&short_tmp, &detour)?;
         assert_eq!(fs::read_to_string(&short)?, "b=1\r\n");
         assert!(!short_tmp.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_gone_during_its_replacement_is_still_written() -> io::Result<()> {
+        // As ReplaceFile can leave it: the file existed, only the temporary one is left
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("gone.properties");
+        let temporary = dir.path().join("gone.properties.tmp");
+        let payload = b"a=1\r\n";
+        fs::write(&temporary, payload)?;
+        replace_or_write_direct(&temporary, &path, true, payload)?;
+        assert_eq!(fs::read(&path)?, payload);
+        assert!(!temporary.exists());
+
+        // The temporary one cannot be moved either (e.g. being scanned): written directly
+        fs::remove_file(&path)?;
+        fs::write(&temporary, payload)?;
+        let scanned = OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&temporary)?;
+        replace_or_write_direct(&temporary, &path, true, payload)?;
+        assert_eq!(fs::read(&path)?, payload);
+
+        // No file before the write: not written directly, the error is told
+        fs::remove_file(&path)?;
+        assert!(replace_or_write_direct(&temporary, &path, false, payload).is_err());
+        assert!(!path.exists());
+        drop(scanned);
         Ok(())
     }
 
@@ -1935,14 +1980,13 @@ reverseScroll=true
 
         // A hidden file stays hidden (ReplaceFile keeps the attributes)
         set_attributes(&path, FILE_ATTRIBUTE_HIDDEN)?;
-        map.insert("a".into(), "2".into());
+        map.insert("a".into(), "22".into());
         PropertiesFile::store_map(&path, &map)?;
         assert_ne!(fs::metadata(&path)?.file_attributes() & FILE_ATTRIBUTE_HIDDEN, 0);
-        assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("2"));
-        set_attributes(&path, FILE_ATTRIBUTE_NORMAL)?;
+        assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("22"));
 
         // Open in a program that shares reading and writing but not deleting: it cannot be
-        // replaced, so it is written directly
+        // replaced, so it is written directly (truncated, still hidden)
         let open = OpenOptions::new()
             .read(true)
             .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
@@ -1950,7 +1994,8 @@ reverseScroll=true
         map.insert("a".into(), "3".into());
         PropertiesFile::store_map(&path, &map)?;
         drop(open);
-        assert_eq!(PropertiesFile::read_map(&path)?.get("a").map(String::as_str), Some("3"));
+        assert_eq!(fs::read(&path)?, b"a=3\r\n");
+        assert_ne!(fs::metadata(&path)?.file_attributes() & FILE_ATTRIBUTE_HIDDEN, 0);
         // No temporary file left
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
