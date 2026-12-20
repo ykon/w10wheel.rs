@@ -4,13 +4,16 @@
 //! xorshift32). Played as a WAV in memory by PlaySound (winmm) on a thread of its own: the hook
 //! thread only counts the notches (play), it never waits for the sound. PlaySound plays one sound
 //! at a time, a new one stops the one playing: the notches of a move are one sound, a click each,
-//! CLICK_INTERVAL_MS apart (no more than MAX_CLICKS). So a fast scroll plays fewer clicks than its
-//! notches (those over MAX_CLICKS, and those of a sound stopped by the next): not heard as wrong,
-//! the clicks need not match the notches exactly.
+//! CLICK_INTERVAL_MS apart (no more than MAX_CLICKS). Sounds started faster than it can play them
+//! are queued by Windows instead, and go on after the scroll (for seconds): the player starts them
+//! SOUND_INTERVAL apart at least. So a fast scroll plays fewer clicks than its notches (those over
+//! MAX_CLICKS, and those of a sound stopped by the next): not heard as wrong, the clicks need not
+//! match the notches exactly.
 
 use std::f64::consts::PI;
 use std::sync::{Condvar, Mutex, Once};
 use std::thread;
+use std::time::Duration;
 
 use crate::config::{Config, NOTCH_SOUND_VOLUME_RANGE, NotchSoundKind};
 use crate::win32;
@@ -18,6 +21,8 @@ use crate::win32;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const MAX_CLICKS: usize = 4;
 pub const CLICK_INTERVAL_MS: f64 = 15.0;
+/// Measured (.NET version): sounds started every 20 ms are not queued, every 8 ms they are
+const SOUND_INTERVAL: Duration = Duration::from_millis(30);
 
 /// The settings of the notch sound, as the hook thread plays it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +290,8 @@ fn player_loop() {
             // SAFETY: the image is kept (current, then previous) until a later play stops it
             unsafe { win32::play_sound_async(image) };
         }
+        // The notches meanwhile are played as one sound, next
+        thread::sleep(SOUND_INTERVAL);
     }
 }
 
