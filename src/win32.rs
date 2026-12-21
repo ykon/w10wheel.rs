@@ -81,6 +81,23 @@ const INITIAL_IMAGE_PATH_LEN: usize = 512;
 const MAX_IMAGE_PATH_LEN: usize = 32768;
 const KEY_INJECTED_FLAGS: u32 = LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED;
 const MOUSE_INJECTED_FLAGS: u32 = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED;
+
+/// The E2E test build only (`cargo build --features e2e`), never a release: the inputs of the test
+/// agent (the E2E tests of W10Wheel.NET, run in Windows Sandbox), injected with this marker in
+/// dwExtraInfo, are taken as physical (injected input is ignored). A release must not have it:
+/// running as administrator, W10Wheel would then resend the input of any program of a lower
+/// integrity, which Windows keeps from the windows of administrator. Its top bit is set: no tag of a
+/// resend has it (sender.rs).
+#[cfg(feature = "e2e")]
+fn is_e2e_input(extra_info: usize) -> bool {
+    extra_info == 0x80E2_E000
+}
+
+#[cfg(not(feature = "e2e"))]
+fn is_e2e_input(_extra_info: usize) -> bool {
+    false
+}
+
 const POLL_WAIT_TIMER: usize = 1;
 const LOCK_FILE_NAME: &str = "W10Wheel.lock";
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
@@ -373,7 +390,8 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) ->
                 kind,
                 point: Point { x: info.pt.x, y: info.pt.y },
                 time: info.time,
-                injected: (info.flags & MOUSE_INJECTED_FLAGS) != 0,
+                injected: (info.flags & MOUSE_INJECTED_FLAGS) != 0
+                    && !is_e2e_input(info.dwExtraInfo),
                 extra_info: info.dwExtraInfo,
             };
             if matches!(crate::handle_mouse(event), HookDecision::Suppress) {
@@ -387,7 +405,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: usize, lparam: isize) ->
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: usize, lparam: isize) -> isize {
     if code == HC_ACTION as i32 && lparam != 0 {
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if (info.flags & KEY_INJECTED_FLAGS) == 0 {
+        if (info.flags & KEY_INJECTED_FLAGS) == 0 || is_e2e_input(info.dwExtraInfo) {
             let action = match wparam as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => Some(KeyAction::Down),
                 WM_KEYUP | WM_SYSKEYUP => Some(KeyAction::Up),

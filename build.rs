@@ -32,6 +32,14 @@ fn main() {
     let numbers = version_numbers(&version);
     let version4 = numbers.map(|n| n.to_string()).join(".");
     let version_commas = numbers.map(|n| n.to_string()).join(",");
+    // The E2E test build (--features e2e, never a release) told by its product version, which
+    // build/package.ps1 then refuses: not the version of Cargo.toml (e.g. one built with
+    // --all-features, then packaged with -SkipBuild)
+    let product_version = if env::var_os("CARGO_FEATURE_E2E").is_some() {
+        format!("{version}-e2e")
+    } else {
+        version.clone()
+    };
     // VS_FF_DEBUG in a debug build
     let file_flags = if env::var("PROFILE").as_deref() == Ok("debug") {
         "0x1L"
@@ -46,7 +54,7 @@ fn main() {
         .replace("@TRAY_STOP_ICON@", &rc_path_literal(&assets_dir.join("TrayIcon-Stop.ico")))
         .replace("@VERSION_COMMAS@", &version_commas)
         .replace("@VERSION4@", &version4)
-        .replace("@VERSION@", &version)
+        .replace("@VERSION@", &product_version)
         .replace("@FILE_FLAGS@", file_flags);
     // UTF-16LE with a BOM: the paths may have any characters
     let mut rc_bytes = vec![0xFF, 0xFE];
