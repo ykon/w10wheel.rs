@@ -64,6 +64,10 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[features]
+# The E2E test build (cargo build --features e2e, see win32::is_e2e_input), never a release
+e2e = []
+
 [dev-dependencies]
 tempfile = "3"
 
