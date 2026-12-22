@@ -1832,6 +1832,7 @@ mod tests {
             horizontal_threshold: 5,
             cursor_change: true,
             vh_adjuster_mode: false,
+            drag_threshold: 0,
             ..Config::default()
         };
         let engine_cfg = EngineConfig::from_config(&cfg, &CustomTableState::default());
@@ -1991,6 +1992,7 @@ mod tests {
             horizontal_threshold: 5,
             cursor_change: true,
             vh_adjuster_mode: false,
+            drag_threshold: 0,
             ..Config::default()
         };
         let tags = ResendTags::next_unique();
@@ -2171,6 +2173,7 @@ mod tests {
             dragged_lock: true,
             accel_table: false,
             vertical_threshold: 5,
+            drag_threshold: 0,
             ..Config::default()
         };
         let tags = ResendTags::next_unique();
@@ -3808,6 +3811,7 @@ mod tests {
             vertical_threshold: 5,
             horizontal_threshold: 5,
             vh_adjuster_mode: false,
+            drag_threshold: 0,
             ..Config::default()
         };
         set(&mut cfg);
@@ -4083,6 +4087,7 @@ mod tests {
             vertical_threshold: 5,
             horizontal_threshold: 5,
             vh_adjuster_mode: false,
+            drag_threshold: 0,
             ..Config::default()
         };
         let tags = ResendTags::next_unique();
@@ -4633,6 +4638,7 @@ mod tests {
                 vertical_threshold: 5,
                 horizontal_threshold: 5,
                 vh_adjuster_mode: false,
+                drag_threshold: 0,
                 ..Config::default()
             },
             targets,
