@@ -4,6 +4,7 @@
 //! light as Windows, followed while open.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::SelectAll;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingItem, Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
@@ -136,6 +137,7 @@ pub(crate) struct SettingsView {
     /// The page shown (and the search), kept here to show a page (About from the tray)
     state: Entity<SettingsState>,
     _appearance: Subscription,
+    _find: Subscription,
 }
 
 /// The page of About (the last)
@@ -192,6 +194,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
             state.update(cx, select);
+            let find = find_on_ctrl_f(&state, window, cx);
             SettingsView {
                 state,
                 autostart: None,
@@ -201,6 +204,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                 lists: lists::ListsState::default(),
                 title_lang: None,
                 _appearance: appearance,
+                _find: find,
             }
         })
     });
@@ -214,6 +218,27 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
         OPENING.set(false);
     })
     .detach();
+}
+
+/// Ctrl+F in the settings window, wherever the focus is (or nowhere): to the search box, the text of
+/// the last search selected, to be typed over (as the .NET version). Before the bindings of the
+/// keys: a box of text has its own of Ctrl+F.
+fn find_on_ctrl_f(state: &Entity<SettingsState>, window: &Window, cx: &mut App) -> Subscription {
+    let id = window.window_handle().window_id();
+    let state = state.downgrade();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if window.window_handle().window_id() != id
+            || event.keystroke.key != "f"
+            || event.keystroke.modifiers != Modifiers::control()
+        {
+            return;
+        }
+        if let Some(state) = state.upgrade() {
+            state.focus_handle(cx).focus(window, cx);
+            window.dispatch_action(Box::new(SelectAll), cx);
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// The auto start read for the settings window just opened (once it is the one open now), off the
