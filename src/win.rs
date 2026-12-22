@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::RenderImage;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -41,22 +41,31 @@ pub(crate) fn sync_menu_theme() {
     // As the apps are. (Before 1903, the function takes whether dark is allowed: the same value)
     const ALLOW_DARK: i32 = 1;
 
-    unsafe {
+    type SetMode = unsafe extern "system" fn(i32) -> i32;
+    type Flush = unsafe extern "system" fn();
+    static FUNCTIONS: OnceLock<Option<(SetMode, Flush)>> = OnceLock::new();
+
+    let functions = FUNCTIONS.get_or_init(|| unsafe {
         let mut version: OSVERSIONINFOW = std::mem::zeroed();
         version.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
         if RtlGetVersion(&mut version) != 0 || version.dwBuildNumber < WINDOWS_10_1809 {
-            return;
+            return None;
         }
-        // Never freed: loaded by the windows of W10Wheel anyway
+        // Never freed: the functions are kept
         let uxtheme = LoadLibraryExW(to_wide("uxtheme.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         if uxtheme.is_null() {
-            return;
+            return None;
         }
         // A number (an ordinal) in place of the name
         let function = |ordinal: usize| GetProcAddress(uxtheme, ordinal as *const u8);
-        if let (Some(set_mode), Some(flush)) = (function(SET_PREFERRED_APP_MODE), function(FLUSH_MENU_THEMES)) {
-            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
-            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+        let (set_mode, flush) = (function(SET_PREFERRED_APP_MODE)?, function(FLUSH_MENU_THEMES)?);
+        Some((
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetMode>(set_mode),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Flush>(flush),
+        ))
+    });
+    if let Some((set_mode, flush)) = functions {
+        unsafe {
             set_mode(ALLOW_DARK);
             flush();
         }
