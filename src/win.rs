@@ -27,6 +27,42 @@ pub(crate) fn kill_timer(hwnd: Handle, id: usize) {
     unsafe { KillTimer(hwnd, id) };
 }
 
+/// The menus of Windows (that of the tray) dark or light as its apps are, as they are now: at
+/// startup, and when the mode changes. Also the file dialog. There is no documented way: functions
+/// of uxtheme.dll without a name, of Windows 10 1809 or later (before, the menus stay light).
+pub(crate) fn sync_menu_theme() {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    const WINDOWS_10_1809: u32 = 17763;
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FLUSH_MENU_THEMES: usize = 136;
+    // As the apps are. (Before 1903, the function takes whether dark is allowed: the same value)
+    const ALLOW_DARK: i32 = 1;
+
+    unsafe {
+        let mut version: OSVERSIONINFOW = std::mem::zeroed();
+        version.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+        if RtlGetVersion(&mut version) != 0 || version.dwBuildNumber < WINDOWS_10_1809 {
+            return;
+        }
+        // Never freed: loaded by the windows of W10Wheel anyway
+        let uxtheme = LoadLibraryExW(to_wide("uxtheme.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if uxtheme.is_null() {
+            return;
+        }
+        // A number (an ordinal) in place of the name
+        let function = |ordinal: usize| GetProcAddress(uxtheme, ordinal as *const u8);
+        if let (Some(set_mode), Some(flush)) = (function(SET_PREFERRED_APP_MODE), function(FLUSH_MENU_THEMES)) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+            set_mode(ALLOW_DARK);
+            flush();
+        }
+    }
+}
+
 pub(crate) struct IconHandle(Handle);
 
 // An icon is of the process, not of a thread: one made on a thread of its own (e.g. the icons of

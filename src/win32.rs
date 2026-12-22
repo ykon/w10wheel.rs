@@ -70,7 +70,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, SetTimer, SetWindowsHookExW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
     SW_SHOWNORMAL, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WindowFromPoint, WM_ENDSESSION,
     WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
     WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, XBUTTON1, XBUTTON2,
 };
 
@@ -691,6 +691,12 @@ pub(crate) fn post_scroll(window: usize, axis: Option<ScrollAxis>) -> bool {
 pub fn allow_taskbar_created_message() -> bool {
     let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     msg != 0 && unsafe { ChangeWindowMessageFilter(msg, MSGFLT_ADD) } != 0
+}
+
+/// The change of a setting of Windows (dark or light) taken from the programs that do not run as
+/// administrator, by all the windows: running as administrator, W10Wheel would not get it (UIPI)
+pub fn allow_setting_change_message() -> bool {
+    unsafe { ChangeWindowMessageFilter(WM_SETTINGCHANGE, MSGFLT_ADD) != 0 }
 }
 
 /// RegisterWindowMessage: the number of the message, the same in all the processes of the session
@@ -1508,6 +1514,7 @@ mod tests {
     fn elevation_uipi_and_top_level_input_window_work() -> io::Result<()> {
         let _ = is_process_elevated();
         assert!(allow_taskbar_created_message());
+        assert!(allow_setting_change_message());
         let first = InputWindow::new()?;
         let second = InputWindow::new()?;
         drop(first);

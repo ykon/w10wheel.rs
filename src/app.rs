@@ -17,8 +17,8 @@ use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
 use w10wheel::remap::RemapStore;
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, InputEngine, InstanceLock,
-    allow_taskbar_created_message, ipc, is_process_elevated, restart_as_admin, set_process_priority,
-    system_ui_language,
+    allow_setting_change_message, allow_taskbar_created_message, ipc, is_process_elevated,
+    restart_as_admin, set_process_priority, system_ui_language,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -129,6 +129,7 @@ fn locale_of(lang: UiLanguage) -> &'static str {
 
 pub(crate) fn main() -> ExitCode {
     let _ = allow_taskbar_created_message();
+    let _ = allow_setting_change_message();
     let action = parse_args(std::env::args().skip(1));
     // A command to each W10Wheel running (see ipc): 1 if none has taken it, nothing shown
     if let CliAction::Command(command) = &action {
@@ -145,6 +146,7 @@ pub(crate) fn main() -> ExitCode {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             crate::gui::sync_theme(None, cx);
+            crate::win::sync_menu_theme();
             dialog::init(cx);
             cx.spawn(async move |cx| match action {
                 CliAction::Run(options) => start(cx, options).await,
