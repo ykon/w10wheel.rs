@@ -148,10 +148,12 @@ pub(crate) fn open(cx: &mut App) {
     open_page(cx, None);
 }
 
-/// Opens the settings window at a page (None: as it is, or the first), or brings it to the front
+/// Opens the settings window at a page (None: as it is, or the first), or brings it to the front. A
+/// search is ended for the page: it may not be among those found.
 pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
-    let select = move |state: &mut SettingsState, cx: &mut Context<SettingsState>| {
+    let select = move |state: &mut SettingsState, window: &mut Window, cx: &mut Context<SettingsState>| {
         if let Some(page_ix) = page {
+            state.set_query("", window, cx);
             state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx);
         }
     };
@@ -163,7 +165,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                     && let Ok(view) = root.read(cx).view().clone().downcast::<SettingsView>()
                 {
                     let state = view.read(cx).state.clone();
-                    state.update(cx, select);
+                    state.update(cx, |state, cx| select(state, window, cx));
                 }
             })
             .is_ok()
@@ -193,7 +195,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             });
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
-            state.update(cx, select);
+            state.update(cx, |state, cx| select(state, window, cx));
             let search_keys = search_keys(&state, window, cx);
             SettingsView {
                 state,
