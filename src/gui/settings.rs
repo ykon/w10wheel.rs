@@ -137,7 +137,7 @@ pub(crate) struct SettingsView {
     /// The page shown (and the search), kept here to show a page (About from the tray)
     state: Entity<SettingsState>,
     _appearance: Subscription,
-    _find: Subscription,
+    _search_keys: Subscription,
 }
 
 /// The page of About (the last)
@@ -194,7 +194,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
             state.update(cx, select);
-            let find = find_on_ctrl_f(&state, window, cx);
+            let search_keys = search_keys(&state, window, cx);
             SettingsView {
                 state,
                 autostart: None,
@@ -204,7 +204,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                 lists: lists::ListsState::default(),
                 title_lang: None,
                 _appearance: appearance,
-                _find: find,
+                _search_keys: search_keys,
             }
         })
     });
@@ -220,22 +220,32 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
     .detach();
 }
 
-/// Ctrl+F in the settings window, wherever the focus is (or nowhere): to the search box, the text of
-/// the last search selected, to be typed over (as the .NET version). Before the bindings of the
-/// keys: a box of text has its own of Ctrl+F.
-fn find_on_ctrl_f(state: &Entity<SettingsState>, window: &Window, cx: &mut App) -> Subscription {
+/// The keys of the search, wherever the focus is in the settings window (or nowhere), as the .NET
+/// version. Ctrl+F: to the search box, the text of the last search selected, to be typed over. Esc:
+/// the search ended, the focus in its box (what has it may be hidden then); in a menu, it closes the
+/// menu. Before the bindings of the keys: a box of text has its own of Ctrl+F.
+fn search_keys(state: &Entity<SettingsState>, window: &Window, cx: &mut App) -> Subscription {
     let id = window.window_handle().window_id();
     let state = state.downgrade();
     cx.intercept_keystrokes(move |event, window, cx| {
-        if window.window_handle().window_id() != id
-            || event.keystroke.key != "f"
-            || event.keystroke.modifiers != Modifiers::control()
-        {
+        if window.window_handle().window_id() != id {
             return;
         }
-        if let Some(state) = state.upgrade() {
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        if key == "f" && modifiers == Modifiers::control() {
             state.focus_handle(cx).focus(window, cx);
             window.dispatch_action(Box::new(SelectAll), cx);
+            cx.stop_propagation();
+        } else if key == "escape"
+            && modifiers == Modifiers::none()
+            && !state.read(cx).query(cx).is_empty()
+            && !event.context_stack.iter().any(|context| context.contains("PopupMenu"))
+        {
+            state.update(cx, |state, cx| state.set_query("", window, cx));
+            state.focus_handle(cx).focus(window, cx);
             cx.stop_propagation();
         }
     })
