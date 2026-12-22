@@ -15,7 +15,9 @@ use w10wheel::config::{
     AccelPreset, CustomTableState, NotchSoundKind, ProcessPriority, Trigger, TriggerKey, UiLanguage,
     VhAdjusterMethod,
 };
-use w10wheel::locale::{format_custom_table_status, remap_paused_text, store_status_key, tr};
+use w10wheel::locale::{
+    PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
+};
 use w10wheel::properties::{DEFAULT_PROFILE, list_profiles, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
@@ -1108,7 +1110,8 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> Cards {
     )
 }
 
-/// About: the version, as administrator or not, and the architecture (a page here, not a dialog)
+/// About: the version, as administrator or not, the architecture (a page here, not a dialog), and
+/// the pages of W10Wheel opened in the browser
 fn about_page(lang: UiLanguage) -> Cards {
     let admin = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
     let rows: [(&'static str, String); 4] = [
@@ -1121,7 +1124,13 @@ fn about_page(lang: UiLanguage) -> Cards {
     let item = SettingItem::render(move |_, _, cx| {
         v_flex()
             .gap_2()
-            .child(div().text_lg().child("W10Wheel"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_lg().child("W10Wheel"))
+                    .child(link_button("about-github", "GitHub", PROJECT_URL))
+                    .child(link_button("about-readme", "README", readme_url(lang))),
+            )
             .children(rows.iter().map(|(key, value)| {
                 h_flex()
                     .gap_4()
@@ -1147,7 +1156,7 @@ fn about_page(lang: UiLanguage) -> Cards {
             )
     });
     let item = item.keywords(
-        [tr(lang, "About"), "W10Wheel"]
+        [tr(lang, "About"), "W10Wheel", "GitHub", "README"]
             .into_iter()
             .chain(rows_keys.iter().map(|key| tr(lang, key))),
     );
@@ -1159,6 +1168,16 @@ fn about_page(lang: UiLanguage) -> Cards {
     Cards::new(tr(lang, "About"))
         .card(item)
         .titled(tr(lang, "Libraries"), libraries)
+}
+
+/// A button that opens a page in the browser
+fn link_button(id: &'static str, text: &'static str, url: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::ExternalLink)
+        .label(text)
+        .small()
+        .outline()
+        .on_click(move |_, _, cx| cx.open_url(url))
 }
 
 const LIBRARIES: [(&str, &str); 8] = [

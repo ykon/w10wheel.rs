@@ -4,6 +4,16 @@ use crate::properties::{ProfileNameError, StoreStatus};
 use crate::remap::{RemapError, RemapTarget};
 use crate::sender::MouseButton;
 
+pub const PROJECT_URL: &str = "https://github.com/ykon/w10wheel.rs";
+
+/// The documentation in the language
+pub fn readme_url(lang: UiLanguage) -> &'static str {
+    match lang {
+        UiLanguage::En => "https://github.com/ykon/w10wheel.rs/blob/master/README.md",
+        UiLanguage::Ja => "https://github.com/ykon/w10wheel.rs/blob/master/README.ja.md",
+    }
+}
+
 pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
     if lang == UiLanguage::En {
         return key;
@@ -669,6 +679,15 @@ mod tests {
                 "Loaded: 3 steps (thresholds 1 ... 20, multipliers 1.0 ... 4.0)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn readme_is_the_file_of_the_repository_in_the_language() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (lang, file) in [(UiLanguage::En, "README.md"), (UiLanguage::Ja, "README.ja.md")] {
+            assert_eq!(readme_url(lang), format!("{PROJECT_URL}/blob/master/{file}"));
+            assert!(root.join(file).is_file(), "{file}");
+        }
     }
 
     #[test]
