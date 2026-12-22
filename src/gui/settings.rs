@@ -43,7 +43,6 @@ const PAGE_TITLES: [&str; 8] = [
 ];
 
 const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)";
-const DRAG_THRESHOLD_TIP: &str = "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click";
 const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)";
 const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
 
@@ -650,10 +649,7 @@ impl SettingsView {
 
         let double = trigger.is_double();
         let locks = trigger.is_single() || double || kb_active;
-        // Any move of a left click makes it a drag then, and the click is lost in all the programs (it
-        // looked like a bug of W10Wheel)
-        let loses_clicks = trigger == Trigger::LeftDrag && cfg.drag_threshold == 0;
-        let mut times = Cards::default()
+        let times = Cards::default()
             .card_if(double, number(
                 "pollTimeout",
                 lang,
@@ -678,22 +674,12 @@ impl SettingsView {
                 "dragThreshold",
                 lang,
                 "Drag threshold",
-                DRAG_THRESHOLD_TIP,
+                "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
                 (0, 500, None),
                 |c| c.drag_threshold,
                 |c, v| c.drag_threshold = v,
                 trigger.is_drag(),
             ));
-        if loses_clicks {
-            // In the card, not at the top as the status of the page: it goes while the number is typed.
-            // Found by the search with the number.
-            let text = "A left click is lost if the mouse moves even slightly (Drag threshold: 3 or more is recommended)";
-            times = times.item_if(true, note(Note::Warning, tr(lang, text)).keywords([
-                tr(lang, "Drag threshold"),
-                tr(lang, DRAG_THRESHOLD_TIP),
-                "dragThreshold",
-            ]));
-        }
 
         // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
         // (as .NET: only as administrator, where it works)

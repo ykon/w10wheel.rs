@@ -211,9 +211,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",
         "Scrolling is disabled" => "スクロール機能が無効になっています",
-        "A left click is lost if the mouse moves even slightly (Drag threshold: 3 or more is recommended)" => {
-            "わずかに動いただけで左クリックが効かなくなります (ドラッグ閾値は 3 以上を推奨)"
-        }
         "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)" => {
             "スクロールモードを始めるマウスのボタンです\nオフにするとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
         }
