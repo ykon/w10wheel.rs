@@ -1,13 +1,12 @@
 <#
 .SYNOPSIS
-    Builds W10Wheel.exe and packages it with its documents into a zip, and into an installer.
+    Builds W10Wheel.exe and packages it with the licenses into a zip, and into an installer.
 
 .DESCRIPTION
     The version is that of Cargo.toml (the one source: the exe, its version information and About
-    use it). dist/Readme.ja.txt must have the same version and a history line for it.
-    Written to artifacts/:
-      W10Wheel.rs-<version>.zip        W10Wheel.exe, Readme.ja.txt, License.txt, Library.txt,
-                                       AccelTable.txt (in a folder of the same name)
+    use it). Written to artifacts/:
+      W10Wheel.rs-<version>.zip        W10Wheel.exe, License.txt, Library.txt (in a folder of the
+                                       same name)
     And, with Inno Setup 6 (build/W10Wheel.iss), the installer of the same files:
       W10Wheel.rs-<version>-setup.exe  installs in Program Files, with an uninstaller
     Library.txt is written by cargo-about (about.toml, build/about.hbs): the licenses of all the
@@ -24,7 +23,6 @@
     pwsh build/package.ps1 -Offline
 #>
 #Requires -Version 7
-# PowerShell 7 (pwsh): this file is UTF-8 without a BOM (it matches Japanese text of the Readme)
 param(
     [string]$OutDir,
     [switch]$Offline,
@@ -50,17 +48,6 @@ if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
 }
 $version = $Matches[1]
 Write-Host "Version: $version"
-
-# The Readme tells the same version, and what it brings (as the Java version checks it)
-$readmePath = Join-Path $root 'dist/Readme.ja.txt'
-$readme = [System.IO.File]::ReadAllText($readmePath, [System.Text.Encoding]::UTF8)
-$readmeVersion = [regex]::Match($readme, '(?m)^バージョン:\r?\n\s+(\S+)\s*$').Groups[1].Value
-if ($readmeVersion -ne $version) {
-    throw "Version mismatch: dist/Readme.ja.txt has '$readmeVersion', Cargo.toml has '$version'."
-}
-if (-not $readme.Contains(": v${version}:")) {
-    throw "dist/Readme.ja.txt has no history line for v${version}."
-}
 
 if (-not $SkipBuild) {
     $cargoArgs = @('build', '--release', '--locked')
@@ -95,8 +82,6 @@ foreach ($old in $staging, $zip, $setupPath) {
 New-Item $staging -ItemType Directory -Force | Out-Null
 
 Copy-Item $exe $staging
-# By name: dist also holds what is not distributed (release-notes)
-Copy-Item (Join-Path $root 'dist/Readme.ja.txt') $staging
 Copy-Item (Join-Path $root 'License.txt') $staging
 # The licenses of the crates compiled in, as Cargo.lock has them
 $aboutArgs = @('about', 'generate', '--locked', '-m', (Join-Path $root 'Cargo.toml'),
@@ -105,7 +90,6 @@ $aboutArgs = @('about', 'generate', '--locked', '-m', (Join-Path $root 'Cargo.to
 if ($Offline) { $aboutArgs += '--offline' }
 & cargo @aboutArgs | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "cargo about failed (exit code $LASTEXITCODE): cargo install cargo-about --locked --features cli" }
-Copy-Item (Join-Path $root 'AccelTable.txt') $staging
 
 Compress-Archive -Path $staging -DestinationPath $zip -CompressionLevel Optimal
 

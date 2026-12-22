@@ -1,6 +1,6 @@
 ﻿; The installer of W10Wheel.rs (Inno Setup 6), built by build/package.ps1:
 ;   ISCC.exe /DAppVersion=<version> /DSourceDir=<folder> /DOutputDir=<folder> build\W10Wheel.iss
-; SourceDir: the folder packaged into the zip (W10Wheel.exe with the documents), so that the
+; SourceDir: the folder packaged into the zip (W10Wheel.exe with the licenses), so that the
 ; installer and the zip hold the same files.
 ; Writes W10Wheel.rs-<version>-setup.exe to OutputDir.
 ;
@@ -65,6 +65,11 @@ ja.RestartPending=W10Wheel.rs のファイルの変更が Windows の再起動�
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; The documents installed by the versions before the documentation was moved to GitHub
+Type: files; Name: "{app}\Readme.ja.txt"
+Type: files; Name: "{app}\AccelTable.txt"
 
 [Files]
 ; A W10Wheel.exe still held after ExitW10Wheel and the Restart Manager (e.g. running in another
