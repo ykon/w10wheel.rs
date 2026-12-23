@@ -4,6 +4,7 @@
 //! light as Windows, followed while open.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::SelectAll;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingItem, Settings, SettingsState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
@@ -15,7 +16,9 @@ use w10wheel::config::{
     AccelPreset, CustomTableState, NotchSoundKind, ProcessPriority, Trigger, TriggerKey, UiLanguage,
     VhAdjusterMethod,
 };
-use w10wheel::locale::{format_custom_table_status, remap_paused_text, store_status_key, tr};
+use w10wheel::locale::{
+    PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
+};
 use w10wheel::properties::{DEFAULT_PROFILE, list_profiles, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
@@ -43,7 +46,6 @@ const PAGE_TITLES: [&str; 8] = [
 ];
 
 const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)";
-const DRAG_THRESHOLD_TIP: &str = "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click";
 const MOUSE_TIP: &str = "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)";
 const KEYBOARD_TIP: &str = "The key that starts scroll mode\nThe keys sent by other software (autofill, macros, key remapping tools) are not triggers";
 
@@ -135,6 +137,7 @@ pub(crate) struct SettingsView {
     /// The page shown (and the search), kept here to show a page (About from the tray)
     state: Entity<SettingsState>,
     _appearance: Subscription,
+    _search_keys: Subscription,
 }
 
 /// The page of About (the last)
@@ -145,10 +148,12 @@ pub(crate) fn open(cx: &mut App) {
     open_page(cx, None);
 }
 
-/// Opens the settings window at a page (None: as it is, or the first), or brings it to the front
+/// Opens the settings window at a page (None: as it is, or the first), or brings it to the front. A
+/// search is ended for the page: it may not be among those found.
 pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
-    let select = move |state: &mut SettingsState, cx: &mut Context<SettingsState>| {
+    let select = move |state: &mut SettingsState, window: &mut Window, cx: &mut Context<SettingsState>| {
         if let Some(page_ix) = page {
+            state.set_query("", window, cx);
             state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx);
         }
     };
@@ -160,7 +165,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                     && let Ok(view) = root.read(cx).view().clone().downcast::<SettingsView>()
                 {
                     let state = view.read(cx).state.clone();
-                    state.update(cx, select);
+                    state.update(cx, |state, cx| select(state, window, cx));
                 }
             })
             .is_ok()
@@ -190,7 +195,8 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
             });
             let trigger = config(cx).first_trigger;
             let state = cx.new(|cx| SettingsState::new(window, cx));
-            state.update(cx, select);
+            state.update(cx, |state, cx| select(state, window, cx));
+            let search_keys = search_keys(&state, window, cx);
             SettingsView {
                 state,
                 autostart: None,
@@ -200,6 +206,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                 lists: lists::ListsState::default(),
                 title_lang: None,
                 _appearance: appearance,
+                _search_keys: search_keys,
             }
         })
     });
@@ -213,6 +220,37 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
         OPENING.set(false);
     })
     .detach();
+}
+
+/// The keys of the search, wherever the focus is in the settings window (or nowhere), as the .NET
+/// version. Ctrl+F: to the search box, the text of the last search selected, to be typed over. Esc:
+/// the search ended, the focus in its box (what has it may be hidden then); in a menu, it closes the
+/// menu. Before the bindings of the keys: a box of text has its own of Ctrl+F.
+fn search_keys(state: &Entity<SettingsState>, window: &Window, cx: &mut App) -> Subscription {
+    let id = window.window_handle().window_id();
+    let state = state.downgrade();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if window.window_handle().window_id() != id {
+            return;
+        }
+        let Some(state) = state.upgrade() else {
+            return;
+        };
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        if key == "f" && modifiers == Modifiers::control() {
+            state.focus_handle(cx).focus(window, cx);
+            window.dispatch_action(Box::new(SelectAll), cx);
+            cx.stop_propagation();
+        } else if key == "escape"
+            && modifiers == Modifiers::none()
+            && !state.read(cx).query(cx).is_empty()
+            && !event.context_stack.iter().any(|context| context.contains("PopupMenu"))
+        {
+            state.update(cx, |state, cx| state.set_query("", window, cx));
+            state.focus_handle(cx).focus(window, cx);
+            cx.stop_propagation();
+        }
+    })
 }
 
 /// The auto start read for the settings window just opened (once it is the one open now), off the
@@ -650,10 +688,7 @@ impl SettingsView {
 
         let double = trigger.is_double();
         let locks = trigger.is_single() || double || kb_active;
-        // Any move of a left click makes it a drag then, and the click is lost in all the programs (it
-        // looked like a bug of W10Wheel)
-        let loses_clicks = trigger == Trigger::LeftDrag && cfg.drag_threshold == 0;
-        let mut times = Cards::default()
+        let times = Cards::default()
             .card_if(double, number(
                 "pollTimeout",
                 lang,
@@ -678,22 +713,12 @@ impl SettingsView {
                 "dragThreshold",
                 lang,
                 "Drag threshold",
-                DRAG_THRESHOLD_TIP,
+                "A move of a Drag trigger up to this is not a drag: it does not scroll, and its release sends a click",
                 (0, 500, None),
                 |c| c.drag_threshold,
                 |c, v| c.drag_threshold = v,
                 trigger.is_drag(),
             ));
-        if loses_clicks {
-            // In the card, not at the top as the status of the page: it goes while the number is typed.
-            // Found by the search with the number.
-            let text = "A left click is lost if the mouse moves even slightly (Drag threshold: 3 or more is recommended)";
-            times = times.item_if(true, note(Note::Warning, tr(lang, text)).keywords([
-                tr(lang, "Drag threshold"),
-                tr(lang, DRAG_THRESHOLD_TIP),
-                "dragThreshold",
-            ]));
-        }
 
         // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
         // (as .NET: only as administrator, where it works)
@@ -1122,7 +1147,8 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> Cards {
     )
 }
 
-/// About: the version, as administrator or not, and the architecture (a page here, not a dialog)
+/// About: the version, as administrator or not, the architecture (a page here, not a dialog), and
+/// the pages of W10Wheel opened in the browser
 fn about_page(lang: UiLanguage) -> Cards {
     let admin = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
     let rows: [(&'static str, String); 4] = [
@@ -1135,7 +1161,13 @@ fn about_page(lang: UiLanguage) -> Cards {
     let item = SettingItem::render(move |_, _, cx| {
         v_flex()
             .gap_2()
-            .child(div().text_lg().child("W10Wheel"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_lg().child("W10Wheel"))
+                    .child(link_button("about-github", "GitHub", PROJECT_URL))
+                    .child(link_button("about-readme", "README", readme_url(lang))),
+            )
             .children(rows.iter().map(|(key, value)| {
                 h_flex()
                     .gap_4()
@@ -1161,7 +1193,7 @@ fn about_page(lang: UiLanguage) -> Cards {
             )
     });
     let item = item.keywords(
-        [tr(lang, "About"), "W10Wheel"]
+        [tr(lang, "About"), "W10Wheel", "GitHub", "README"]
             .into_iter()
             .chain(rows_keys.iter().map(|key| tr(lang, key))),
     );
@@ -1173,6 +1205,16 @@ fn about_page(lang: UiLanguage) -> Cards {
     Cards::new(tr(lang, "About"))
         .card(item)
         .titled(tr(lang, "Libraries"), libraries)
+}
+
+/// A button that opens a page in the browser
+fn link_button(id: &'static str, text: &'static str, url: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::ExternalLink)
+        .label(text)
+        .small()
+        .outline()
+        .on_click(move |_, _, cx| cx.open_url(url))
 }
 
 const LIBRARIES: [(&str, &str); 8] = [

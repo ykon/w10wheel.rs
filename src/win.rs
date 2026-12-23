@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::RenderImage;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -25,6 +25,51 @@ pub(crate) fn set_timer(hwnd: Handle, id: usize, ms: u32) {
 
 pub(crate) fn kill_timer(hwnd: Handle, id: usize) {
     unsafe { KillTimer(hwnd, id) };
+}
+
+/// The menus of Windows (that of the tray) dark or light as its apps are, as they are now: at
+/// startup, and when the mode changes. Also the file dialog. There is no documented way: functions
+/// of uxtheme.dll without a name, of Windows 10 1809 or later (before, the menus stay light).
+pub(crate) fn sync_menu_theme() {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    const WINDOWS_10_1809: u32 = 17763;
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FLUSH_MENU_THEMES: usize = 136;
+    // As the apps are. (Before 1903, the function takes whether dark is allowed: the same value)
+    const ALLOW_DARK: i32 = 1;
+
+    type SetMode = unsafe extern "system" fn(i32) -> i32;
+    type Flush = unsafe extern "system" fn();
+    static FUNCTIONS: OnceLock<Option<(SetMode, Flush)>> = OnceLock::new();
+
+    let functions = FUNCTIONS.get_or_init(|| unsafe {
+        let mut version: OSVERSIONINFOW = std::mem::zeroed();
+        version.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+        if RtlGetVersion(&mut version) != 0 || version.dwBuildNumber < WINDOWS_10_1809 {
+            return None;
+        }
+        // Never freed: the functions are kept
+        let uxtheme = LoadLibraryExW(to_wide("uxtheme.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if uxtheme.is_null() {
+            return None;
+        }
+        // A number (an ordinal) in place of the name
+        let function = |ordinal: usize| GetProcAddress(uxtheme, ordinal as *const u8);
+        let (set_mode, flush) = (function(SET_PREFERRED_APP_MODE)?, function(FLUSH_MENU_THEMES)?);
+        Some((
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetMode>(set_mode),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Flush>(flush),
+        ))
+    });
+    if let Some((set_mode, flush)) = functions {
+        unsafe {
+            set_mode(ALLOW_DARK);
+            flush();
+        }
+    }
 }
 
 pub(crate) struct IconHandle(Handle);

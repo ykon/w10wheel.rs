@@ -364,7 +364,8 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
 /// A setting without a use is not shown if it depends on a setting of its page (card_if, item_if:
 /// used), which shows it when it is turned on or chosen; it is disabled if it depends on something
 /// else (a setting of another page), which a text of the page tells. The search shows it also without
-/// a use, disabled: it was looked for.
+/// a use, disabled: it was looked for. A page found by its name is shown as without a search (e.g.
+/// Real Wheel Mode: the name of its switch is only Enabled).
 ///
 /// All the cards are drawn here as one item of gpui-component. Its page is a list of the groups, which
 /// keeps the height of those out of the window: one not shown before, then shown under the window,
@@ -394,9 +395,9 @@ struct CardItem {
 }
 
 impl CardItem {
-    fn is_shown(&self, query: &str) -> bool {
+    fn is_shown(&self, search: &Search) -> bool {
         match &self.item {
-            SettingItem::Element { keywords, .. } => is_shown(self.used, keywords, query),
+            SettingItem::Element { keywords, .. } => is_shown(self.used, keywords, search),
             SettingItem::Item { .. } => unreachable!("the items are all SettingItem::render"),
         }
     }
@@ -409,17 +410,36 @@ impl CardItem {
     }
 }
 
-/// An item is shown while it has a use; while searching (query), if it is found
-fn is_shown(used: bool, keywords: &[SharedString], query: &str) -> bool {
-    if query.is_empty() {
-        return used;
+/// The search in a page
+#[derive(Clone)]
+struct Search {
+    /// The text of the search box
+    query: SharedString,
+    /// Found by its name, or no search: all that has a use is shown
+    whole_page: bool,
+}
+
+impl Search {
+    fn new(query: &SharedString, page_title: &str) -> Self {
+        Self {
+            query: query.clone(),
+            whole_page: query.is_empty() || is_found(page_title, query),
+        }
     }
-    let query = query.to_lowercase();
-    keywords.iter().any(|keyword| keyword.to_lowercase().contains(&query))
+}
+
+fn is_found(text: &str, query: &str) -> bool {
+    text.to_lowercase().contains(&query.to_lowercase())
+}
+
+/// An item is shown while it has a use; while searching, if it or its page is found
+fn is_shown(used: bool, keywords: &[SharedString], search: &Search) -> bool {
+    (used && search.whole_page)
+        || (!search.query.is_empty() && keywords.iter().any(|keyword| is_found(keyword, &search.query)))
 }
 
 impl Section {
-    fn build(self, query: &SharedString) -> SettingGroup {
+    fn build(self, search: &Search) -> SettingGroup {
         let Self { title, cards } = self;
         // Closer: gpui-component puts 16 px above and under each group
         let mut group = SettingGroup::new().variant(GroupBoxVariant::Normal).gap_3().my(px(-10.));
@@ -427,10 +447,10 @@ impl Section {
             group = group.title(title);
         }
         // Without an item, the group is not shown
-        if !cards.iter().flat_map(|card| &card.items).any(|item| item.is_shown(query)) {
+        if !cards.iter().flat_map(|card| &card.items).any(|item| item.is_shown(search)) {
             return group;
         }
-        let searched = query.clone();
+        let searched = search.clone();
         let item = SettingItem::render(move |options, window, cx| {
             // The item that Tab has moved to (its card, its index), to be scrolled to: it may be out of
             // the window
@@ -475,7 +495,7 @@ impl Section {
             v_flex().gap_3().children(cards.collect::<Vec<_>>())
         });
         // What is found is chosen here: found by gpui-component whatever is searched
-        group.item(item.keywords([query.clone()]))
+        group.item(item.keywords([search.query.clone()]))
     }
 }
 
@@ -543,23 +563,39 @@ impl Cards {
 
     /// query: the text of the search box
     pub fn build(self, query: &SharedString) -> SettingPage {
-        SettingPage::new(self.title).groups(self.sections.into_iter().map(|section| section.build(query)))
+        let search = Search::new(query, &self.title);
+        SettingPage::new(self.title).groups(self.sections.into_iter().map(|section| section.build(&search)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_shown;
+    use super::{Search, is_shown};
+
+    fn search(query: &'static str) -> Search {
+        Search::new(&query.into(), "Real Wheel Mode")
+    }
 
     #[test]
     fn an_item_without_a_use_is_shown_only_if_searched_for() {
         let keywords = ["Dragged Lock".into(), "draggedLock".into()];
-        assert!(is_shown(true, &keywords, ""));
-        assert!(!is_shown(false, &keywords, ""));
-        assert!(is_shown(false, &keywords, "dragged l"));
-        assert!(!is_shown(true, &keywords, "wheel"));
+        assert!(is_shown(true, &keywords, &search("")));
+        assert!(!is_shown(false, &keywords, &search("")));
+        assert!(is_shown(false, &keywords, &search("dragged l")));
+        assert!(!is_shown(true, &keywords, &search("cursor")));
         // A note: not found
-        assert!(is_shown(true, &[], ""));
-        assert!(!is_shown(true, &[], "wheel"));
+        assert!(is_shown(true, &[], &search("")));
+        assert!(!is_shown(true, &[], &search("cursor")));
+    }
+
+    #[test]
+    fn a_page_found_by_its_name_is_shown_as_without_a_search() {
+        let keywords = ["Enabled".into(), "realWheelMode".into()];
+        assert!(is_shown(true, &keywords, &search("wheel mode")));
+        assert!(is_shown(true, &[], &search("wheel mode")));
+        // Without a use: only if it is found itself
+        assert!(!is_shown(false, &keywords, &search("wheel mode")));
+        assert!(is_shown(false, &keywords, &search("wheelmode")));
+        assert!(is_shown(false, &["Wheel delta".into()], &search("wheel")));
     }
 }

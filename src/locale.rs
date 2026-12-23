@@ -4,6 +4,16 @@ use crate::properties::{ProfileNameError, StoreStatus};
 use crate::remap::{RemapError, RemapTarget};
 use crate::sender::MouseButton;
 
+pub const PROJECT_URL: &str = "https://github.com/ykon/w10wheel.rs";
+
+/// The documentation in the language
+pub fn readme_url(lang: UiLanguage) -> &'static str {
+    match lang {
+        UiLanguage::En => "https://github.com/ykon/w10wheel.rs/blob/master/README.md",
+        UiLanguage::Ja => "https://github.com/ykon/w10wheel.rs/blob/master/README.ja.md",
+    }
+}
+
 pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
     if lang == UiLanguage::En {
         return key;
@@ -211,9 +221,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Scroll mode lock time" => "スクロールモード固定判定時間",
         "Drag threshold" => "ドラッグ閾値",
         "Scrolling is disabled" => "スクロール機能が無効になっています",
-        "A left click is lost if the mouse moves even slightly (Drag threshold: 3 or more is recommended)" => {
-            "わずかに動いただけで左クリックが効かなくなります (ドラッグ閾値は 3 以上を推奨)"
-        }
         "The mouse buttons that start scroll mode\nOff: no mouse trigger (the keyboard trigger only)" => {
             "スクロールモードを始めるマウスのボタンです\nオフにするとマウスのトリガーを使いません (キーボードトリガーのみの場合)"
         }
@@ -282,7 +289,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Multiplier" => "倍率",
         "Insert Row" => "行を挿入",
         "Delete Row" => "行を削除",
-        "Copy from" => "コピー元",
+        "Copy from:" => "コピー元:",
+        "Copy" => "コピー",
         "The thresholds must be whole numbers" => "閾値は整数にしてください",
         "The multipliers must be numbers" => "倍率は数値にしてください",
         "Enter at least one row" => "1 行以上入力してください",
@@ -672,6 +680,15 @@ mod tests {
                 "Loaded: 3 steps (thresholds 1 ... 20, multipliers 1.0 ... 4.0)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn readme_is_the_file_of_the_repository_in_the_language() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (lang, file) in [(UiLanguage::En, "README.md"), (UiLanguage::Ja, "README.ja.md")] {
+            assert_eq!(readme_url(lang), format!("{PROJECT_URL}/blob/master/{file}"));
+            assert!(root.join(file).is_file(), "{file}");
+        }
     }
 
     #[test]

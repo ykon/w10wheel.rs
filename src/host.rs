@@ -22,12 +22,12 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, PBT_APMRESUMEAUTOMATIC,
-    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, RegisterClassW, WM_POWERBROADCAST, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, RegisterClassW, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use crate::cursor::{RESTORE_TIMER, ScrollCursor};
-use crate::win::{Handle, kill_timer, set_timer, to_wide};
+use crate::win::{Handle, kill_timer, set_timer, sync_menu_theme, to_wide};
 
 pub(crate) enum HostEvent {
     Command(IpcCommand),
@@ -179,6 +179,18 @@ fn send(event: HostEvent) {
     });
 }
 
+/// Whether a WM_SETTINGCHANGE is for the colors of Windows, dark or light too: its lparam is the name
+/// of what was changed
+fn is_immersive_color_set(lparam: isize) -> bool {
+    if lparam == 0 {
+        return false;
+    }
+    let name = lparam as *const u16;
+    // Up to the first unit that differs: never past the end of a shorter name
+    let mut expected = "ImmersiveColorSet".encode_utf16().chain([0]).enumerate();
+    expected.all(|(i, unit)| unsafe { *name.add(i) } == unit)
+}
+
 unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize {
     match msg {
         IPC_COMMAND_MESSAGE => {
@@ -218,6 +230,8 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
             send(HostEvent::RetrySessionNotification);
             return 0;
         }
+        // The windows follow it by themselves (GPUI)
+        WM_SETTINGCHANGE if wparam == 0 && is_immersive_color_set(lparam) => sync_menu_theme(),
         WM_WTSSESSION_CHANGE => match wparam as u32 {
             WTS_SESSION_LOCK => send(HostEvent::Lock),
             WTS_SESSION_UNLOCK => send(HostEvent::Unlock),
@@ -232,4 +246,19 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_immersive_color_set, to_wide};
+
+    #[test]
+    fn only_the_change_of_the_colors_is_told_from_the_name() {
+        let is = |name: &str| is_immersive_color_set(to_wide(name).as_ptr() as isize);
+        assert!(is("ImmersiveColorSet"));
+        for name in ["", "Immersive", "ImmersiveColorSetting", "immersivecolorset", "Policy"] {
+            assert!(!is(name), "{name}");
+        }
+        assert!(!is_immersive_color_set(0));
+    }
 }

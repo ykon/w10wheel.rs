@@ -42,15 +42,6 @@ fn choices_of(physical: MouseButton) -> Vec<RemapTarget> {
     choices
 }
 
-/// A choice as shown: as .NET, none for "as it is", here a dash (an empty item of a menu is not
-/// seen)
-fn target_text(lang: UiLanguage, target: RemapTarget) -> &'static str {
-    match target {
-        RemapTarget::NoChange => "—",
-        target => remap_target_label(lang, target),
-    }
-}
-
 fn window_title(lang: UiLanguage) -> String {
     format!("W10Wheel - {}", tr(lang, "Remap Settings"))
 }
@@ -260,13 +251,15 @@ impl Render for RemapView {
 
         let rows = MouseButton::ALL.iter().enumerate().map(|(i, &button)| {
             let current = self.targets[i];
-            let label = target_text(lang, current);
+            let label = remap_target_label(lang, current);
             let view = cx.entity();
             h_flex()
                 .gap_4()
                 .child(div().w(px(120.)).child(remap_button_label(lang, button)))
                 .child(
                     Button::new(("target", i))
+                        // The label is empty for a button as it is
+                        .accessibility_label(format!("{}: {label}", remap_button_label(lang, button)))
                         .label(label)
                         .outline()
                         .dropdown_caret(true)
@@ -275,7 +268,7 @@ impl Render for RemapView {
                         .dropdown_menu(move |mut menu, _, _| {
                             for target in choices_of(button) {
                                 let view = view.clone();
-                                let text = target_text(lang, target);
+                                let text = remap_target_label(lang, target);
                                 menu = menu.item(PopupMenuItem::new(text).checked(target == current).on_click(
                                     move |_, _, cx| {
                                         view.update(cx, |view, cx| {
