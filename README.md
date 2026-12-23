@@ -66,9 +66,7 @@ W10Wheel is used in the same way as the .NET version. For the triggers, the sett
 
 ## Differences from the .NET version
 
-- The dialogs and the tray menu follow the dark or light mode of Windows even if you change it while W10Wheel is running. Dark mode is also available on Windows 10.
-- When you edit the custom table, choosing a table in **Copy from** copies it immediately. There is no **Copy** button.
-- In the remap settings, **—** is the same as a blank in the .NET version: the button is not replaced.
+The dialogs and the tray menu follow the dark or light mode of Windows even if you change it while W10Wheel is running. Dark mode is also available on Windows 10.
 
 ## Reporting a problem
 
