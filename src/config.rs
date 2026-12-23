@@ -375,6 +375,7 @@ pub struct Config {
     pub first_min_threshold: i32,
     pub switching_threshold: i32,
     pub notch_sound_volume: i32,
+    /// 3 by default: a click with a slight move (e.g. a quick one) is a click, not a drag
     pub drag_threshold: i32,
 }
 
@@ -428,7 +429,7 @@ impl Config {
             first_min_threshold: 5,
             switching_threshold: 50,
             notch_sound_volume: 50,
-            drag_threshold: 0,
+            drag_threshold: 3,
         }
     }
 
@@ -796,7 +797,7 @@ mod tests {
         assert!(!cfg.notch_sound);
         assert_eq!(cfg.notch_sound_type, NotchSoundKind::Ratchet);
         assert_eq!(cfg.notch_sound_volume, 50);
-        assert_eq!(cfg.drag_threshold, 0);
+        assert_eq!(cfg.drag_threshold, 3);
         assert!(!cfg.ignore_drag_with_shift);
         assert!(!cfg.ignore_drag_with_ctrl);
         assert!(!cfg.ignore_drag_with_alt);
@@ -984,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn drag_threshold_is_loaded_in_0_500_else_its_default_0() {
+    fn drag_threshold_is_loaded_in_0_500_else_its_default_3() {
         let load = |value: Option<&str>| {
             let map: BTreeMap<String, String> = value
                 .map(|v| (keys::DRAG_THRESHOLD.to_owned(), v.to_owned()))
@@ -992,14 +993,16 @@ mod tests {
                 .collect();
             Config::from_property_map(&map, UiLanguage::En).0.drag_threshold
         };
-        assert_eq!(Config::default().drag_threshold, 0);
+        assert_eq!(Config::default().drag_threshold, 3);
         assert_eq!(load(Some("500")), 500);
         assert_eq!(load(Some("7")), 7);
-        assert_eq!(load(Some("501")), 0);
-        assert_eq!(load(Some("-1")), 0);
-        assert_eq!(load(Some("x")), 0);
+        // 0 stored (the default before 3) is kept
+        assert_eq!(load(Some("0")), 0);
+        assert_eq!(load(Some("501")), 3);
+        assert_eq!(load(Some("-1")), 3);
+        assert_eq!(load(Some("x")), 3);
         // Missing (the properties of 2.16.0 and before)
-        assert_eq!(load(None), 0);
+        assert_eq!(load(None), 3);
 
         let cfg = Config {
             drag_threshold: 7,

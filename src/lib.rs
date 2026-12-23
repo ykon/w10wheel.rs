@@ -31,8 +31,9 @@ pub use trigger::{EngineConfig, TriggerConfig};
 use trigger::{HookDecision, HookKeyEvent, HookMouseEvent, TriggerEngine, TriggerHost};
 use win32::{Command, LoopEvent};
 pub use win32::{
-    AdminStartResult, ComApartment, InstanceLock, allow_taskbar_created_message, is_process_elevated,
-    post_window_message, restart_as_admin, set_process_priority, system_ui_language,
+    AdminStartResult, ComApartment, InstanceLock, allow_setting_change_message,
+    allow_taskbar_created_message, is_process_elevated, post_window_message, restart_as_admin,
+    set_process_priority, system_ui_language,
 };
 /// The program of a window as the settings dialog adds it to the excluded programs
 pub use win32::{
