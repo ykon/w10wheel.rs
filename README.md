@@ -35,7 +35,7 @@ Download one of these from the [latest release](https://github.com/ykon/w10wheel
 
 `W10Wheel.exe` runs on its own: there is no runtime to install.
 
-Only one of the Java, .NET and Rust versions can run at a time. To switch from another version, exit it first. They also share one auto start registration: if you used **Auto start** in the other version, run the new one as administrator and turn it on again on the General page of the settings.
+Only one of the Rust, Java and .NET versions can run at a time. To switch from another version, exit it first. They also share one auto start registration: if you used **Auto start** in the other version, run the new one as administrator and turn it on again on the General page of the settings.
 
 ### Installer
 
