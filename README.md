@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 W10Wheel.rs is a mouse wheel simulator for Windows 10 / 11. It turns the movement of a mouse or trackball into scrolling. You can choose how to scroll: hold a button and move, click a button and then move, or use the keyboard.
 
-This is the Rust version of W10Wheel. There are also a [Java version](https://github.com/ykon/w10wheel) and a [.NET version](https://github.com/ykon/w10wheel.net). They work in almost the same way and share the settings files.
+This is the Rust version of W10Wheel. There are also [Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions. They work in almost the same way and share the settings files.
 
 To build from source, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
@@ -49,14 +49,14 @@ Run `setup.exe`. W10Wheel.rs is installed in Program Files and added to the Star
 
 Extract it to any folder and run `W10Wheel.exe`.
 
-- **Update**: exit W10Wheel, then replace the files with the new ones. If you extract the new version to another folder instead, turn on **Auto start** again in the new one if you use it.
+- **Update**: exit W10Wheel, then replace the files with the new ones. If you use **Auto start** and extract the new version to another folder, turn it on again in the new one.
 - **Uninstall**: turn off **Auto start** if you use it, exit W10Wheel, then delete the folder. The settings files (`.W10Wheel.*`) are kept in your user folder (`%USERPROFILE%`).
 
 ### SmartScreen
 
 `W10Wheel.exe` and `setup.exe` are not code-signed, so Windows may show "Windows protected your PC" the first time you run them. If you downloaded the file from the release page above, click "More info" and then "Run anyway".
 
-Microsoft Edge may block the download of `setup.exe` as "not commonly downloaded". In the list of downloads, choose "Keep" from the "..." menu of the file, then click the arrow to the right of "Delete" and choose "Keep anyway". The zip is not blocked this way.
+Microsoft Edge may block the download of `setup.exe` as "not commonly downloaded". In the list of downloads, choose "Keep" from the "..." menu next to the file, then click the arrow to the right of "Delete" and choose "Keep anyway". The zip is not blocked this way.
 
 ## Usage
 
@@ -67,8 +67,8 @@ W10Wheel is used in the same way as the .NET version. For the triggers, the sett
 ## Differences from the .NET version
 
 - The dialogs and the tray menu follow the dark or light mode of Windows even if you change it while W10Wheel is running. Dark mode is also available on Windows 10.
-- When you edit the custom table, choosing a table in **Copy from** copies it at once. There is no **Copy** button.
-- In the remap settings, **—** is shown instead of a blank for a button that stays as it is.
+- When you edit the custom table, choosing a table in **Copy from** copies it immediately. There is no **Copy** button.
+- In the remap settings, **—** is the same as a blank in the .NET version: the button is not replaced.
 
 ## Reporting a problem
 

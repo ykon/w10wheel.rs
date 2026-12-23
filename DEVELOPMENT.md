@@ -21,7 +21,7 @@ W10Wheel.rs is written in Rust with GPUI ([GPUI Kit](https://github.com/longbrid
 
 | Folder | |
 |---|---|
-| `src/` | The program, with the tests in the same files |
+| `src/` | The program, with its unit tests |
 | `src/gui/` | The dialogs |
 | `assets/` | The icons and the resource script |
 | `build/` | The packaging script, the installer (Inno Setup) and the template of `Library.txt` |
@@ -33,7 +33,7 @@ W10Wheel also has a [Java version](https://github.com/ykon/w10wheel) and a [.NET
 
 How the code is organized:
 
-- `src/lib.rs` is the library: the hooks, the triggers, the scrolling and the settings files. `src/main.rs` is the program on it: the tray icon and the dialogs.
+- `src/lib.rs` is the library: the hooks, the triggers, the scrolling and the settings files. `src/main.rs` is the executable built on it, with the tray icon (`src/app.rs`) and the dialogs (`src/gui/`).
 - The main thread manages the tray icon and the dialogs. The hook thread (`src/lib.rs`) owns the hooks and updates the state of the triggers. The sender thread (`src/sender.rs`) sends the simulated input.
 - The triggers call Windows through `TriggerHost` (`src/trigger.rs`), which the tests replace.
 
@@ -43,9 +43,9 @@ How the code is organized:
 cargo build --release --locked
 ```
 
-This writes `target/release/W10Wheel.exe`. The C runtime and the icons are in it, so it runs on its own.
+This writes `target/release/W10Wheel.exe`. The C runtime is statically linked and the icons are embedded, so it runs on its own.
 
-Only one W10Wheel can run at a time, so exit the running one before you start it.
+Only one W10Wheel can run at a time, so exit the running one before starting the new build.
 
 ## Test
 
@@ -76,7 +76,7 @@ This writes the distribution files to `artifacts/`:
 - `W10Wheel.rs-<version>.zip`
 - `W10Wheel.rs-<version>-setup.exe`
 
-Without Inno Setup 6, only the zip is made. cargo-about writes `Library.txt`, the licenses of the crates in `W10Wheel.exe`. It stops at a license that is not in `about.toml`: check the license, then add it there.
+Without Inno Setup 6, only the zip is made. cargo-about writes `Library.txt`, the licenses of the crates in `W10Wheel.exe`. It fails if a crate has a license that is not in `about.toml`: check the license, then add it there.
 
 ## Icons
 
@@ -86,7 +86,7 @@ The icons are those of the .NET version, drawn by its [build/IconGen](https://gi
 
 - `README.md` is the documentation for users. It describes the latest release: how to get W10Wheel, and what differs from the .NET version.
 - `README.ja.md` is its translation, with the same sections in the same order. Update both together.
-- How to use W10Wheel is only in the [README of the .NET version](https://github.com/ykon/w10wheel.net/blob/master/README.md). If this version does not work as described there, add it to the differences, and remove it when it does.
+- How to use W10Wheel is only in the [README of the .NET version](https://github.com/ykon/w10wheel.net/blob/master/README.md). If this version works differently from what is described there, list it under "Differences from the .NET version", and remove it once they work the same.
 - W10Wheel opens these two files on GitHub from its About page (`locale::readme_url`), so do not rename them.
 - The master branch is what users read, so push documentation of new features together with their release.
 
