@@ -86,6 +86,7 @@ pub(crate) fn open(cx: &mut App) {
             let mut view = CustomTableView {
                 rows: Vec::new(),
                 current: None,
+                copy_from: 0,
                 scroll: ScrollHandle::new(),
                 profile,
                 loads,
@@ -197,6 +198,8 @@ struct CustomTableView {
     rows: Vec<Row>,
     /// The row of the cell focused last (Insert Row, Delete Row)
     current: Option<usize>,
+    /// The table chosen in Copy from (ACCEL_PRESETS), copied by Copy
+    copy_from: usize,
     /// Of the rows (a row focused is shown)
     scroll: ScrollHandle,
     /// The properties edited: OK does not set the table of others switched to meanwhile
@@ -206,8 +209,8 @@ struct CustomTableView {
     loads: u64,
     /// The language of the title of the window
     title_lang: Option<UiLanguage>,
-    /// Of the buttons (Insert Row, Delete Row, OK, Cancel): Enter on one of them is its own
-    button_focus: [FocusHandle; 4],
+    /// Of the buttons (Insert Row, Delete Row, Copy, OK, Cancel): Enter on one of them is its own
+    button_focus: [FocusHandle; 5],
     _appearance: Subscription,
 }
 
@@ -295,10 +298,10 @@ impl CustomTableView {
         }
     }
 
-    /// The rows of a table, the first focused: the cells focused are gone (and so the menu does not
-    /// give the focus back to one of them as it closes)
-    fn copy(&mut self, thresholds: &[i32], multipliers: &[f64], window: &mut Window, cx: &mut Context<Self>) {
-        let (t, m) = texts(thresholds, multipliers);
+    /// The rows of the table chosen in Copy from, the first focused: the cells before are gone
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (preset, _) = ACCEL_PRESETS[self.copy_from];
+        let (t, m) = texts(&DEFAULT_ACCEL_THRESHOLD, preset.multipliers());
         self.set_rows(&t, &m, window, cx);
         self.focus_row(0, window, cx);
     }
@@ -358,16 +361,20 @@ impl Render for CustomTableView {
                 .child(Input::new(&row.multiplier).flex_1().when(bad_m, |this| this.border_color(danger)))
         });
         let view = cx.entity();
+        let copy_from = self.copy_from;
+        let (_, copy_label) = ACCEL_PRESETS[copy_from];
         let copy_menu = Button::new("copy-from")
-            .label(tr(lang, "Copy from"))
+            .accessibility_label(format!("{} {copy_label}", tr(lang, "Copy from:")))
+            .label(copy_label)
             .dropdown_caret(true)
             .outline()
             .dropdown_menu(move |mut menu, _, _| {
-                for (preset, label) in ACCEL_PRESETS {
+                for (i, (_, label)) in ACCEL_PRESETS.into_iter().enumerate() {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    menu = menu.item(PopupMenuItem::new(label).checked(i == copy_from).on_click(move |_, _, cx| {
                         view.update(cx, |view, cx| {
-                            view.copy(&DEFAULT_ACCEL_THRESHOLD, preset.multipliers(), window, cx);
+                            view.copy_from = i;
+                            cx.notify();
                         });
                     }));
                 }
@@ -382,7 +389,8 @@ impl Render for CustomTableView {
                 match view.button_focus.iter().position(|focus| focus.is_focused(window)) {
                     Some(0) => view.insert_row(window, cx),
                     Some(1) => view.delete_row(window, cx),
-                    Some(3) => window.remove_window(),
+                    Some(2) => view.copy(window, cx),
+                    Some(4) => window.remove_window(),
                     _ => view.ok(window, cx),
                 }
             }))
@@ -435,9 +443,19 @@ impl Render for CustomTableView {
                             .label(tr(lang, "Delete Row"))
                             .disabled(current.is_none())
                             .on_click(cx.listener(|view, _, window, cx| view.delete_row(window, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(copy_menu),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(tr(lang, "Copy from:")))
+                    .child(copy_menu)
+                    .child(
+                        Button::new("copy")
+                            .track_focus(&self.button_focus[2])
+                            .label(tr(lang, "Copy"))
+                            .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
+                    ),
             )
             // Why the rows cannot be used, a line kept when there is none (the window does not
             // change as they are typed)
@@ -450,7 +468,7 @@ impl Render for CustomTableView {
                     .justify_end()
                     .child(
                         Button::new("ok")
-                            .track_focus(&self.button_focus[2])
+                            .track_focus(&self.button_focus[3])
                             .primary()
                             .min_w(px(88.))
                             .label(tr(lang, "OK"))
@@ -459,7 +477,7 @@ impl Render for CustomTableView {
                     )
                     .child(
                         Button::new("cancel")
-                            .track_focus(&self.button_focus[3])
+                            .track_focus(&self.button_focus[4])
                             .min_w(px(88.))
                             .label(tr(lang, "Cancel"))
                             .on_click(|_, window, _| window.remove_window()),
