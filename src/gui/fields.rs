@@ -255,7 +255,8 @@ pub(crate) fn slider(
             SliderField { slider, pressed, _subscription: subscription }
         });
         let slider = state.read(cx).slider.clone();
-        let (pressed, released) = (state.read(cx).pressed.clone(), state.read(cx).pressed.clone());
+        let pressed = state.read(cx).pressed.clone();
+        let (released, left) = (pressed.clone(), pressed.clone());
         // Changed elsewhere (a reload, other properties, Reset to defaults)
         if slider.read(cx).value().end() != value as f32 {
             slider.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
@@ -292,6 +293,7 @@ pub(crate) fn slider(
                                 chosen(config(cx));
                             }
                         })
+                        .on_mouse_up_out(MouseButton::Left, move |_, _, _| left.set(false))
                     })
                     .child(
                         div().w(px(200.)).child(

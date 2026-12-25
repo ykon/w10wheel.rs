@@ -33,7 +33,7 @@ use super::switch::Switch;
 use super::{custom_table, lists};
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
-    show_error, show_properties_read_error, unsaved_loss,
+    show_error, show_properties_read_error, store_config, unsaved_loss,
 };
 
 const PAGE_TITLES: [&str; 8] = [
@@ -289,11 +289,14 @@ thread_local! {
 
 /// A window was closed (any way, even while a task still holds the view): if it is the settings
 /// window, what was opened from it goes with it (else a new settings window and a dialog of the
-/// closed one would be open together)
+/// closed one would be open together). A slider still dragged has not stored its setting: stored here.
 pub(crate) fn on_window_closed(cx: &mut App, closed: WindowId) {
     if cx.global::<AppState>().settings.is_some_and(|handle| handle.window_id() == closed) {
         lists::close_choosers(cx);
         custom_table::close(cx);
+        if cx.global::<AppState>().store.has_unsaved_changes() {
+            store_config(cx);
+        }
     }
     custom_table::on_window_closed(cx, closed);
 }
