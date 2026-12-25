@@ -97,8 +97,12 @@ impl AppState {
     /// A setting changed (or a list of programs): applied at once (a scroll goes on, with most of
     /// the scroll settings it started with: see TriggerEngine::set_config), and stored
     pub fn apply_change(&mut self) {
-        let _ = self.control.set_config(EngineConfig::from_store(&self.store));
+        self.apply_unstored();
         let _ = self.store.store();
+    }
+
+    fn apply_unstored(&self) {
+        let _ = self.control.set_config(EngineConfig::from_store(&self.store));
     }
 }
 
@@ -108,6 +112,21 @@ pub(crate) fn mutate_config(cx: &mut App, edit: impl FnOnce(&mut w10wheel::confi
     let state = cx.global_mut::<AppState>();
     edit(state.store.config_mut());
     state.apply_change();
+    on_settings_changed(cx);
+}
+
+/// As mutate_config, but not stored yet: a slider being dragged changes its setting many times, and
+/// stores it at the end (store_config)
+pub(crate) fn mutate_config_unstored(cx: &mut App, edit: impl FnOnce(&mut w10wheel::config::Config)) {
+    let state = cx.global_mut::<AppState>();
+    edit(state.store.config_mut());
+    state.apply_unstored();
+    cx.refresh_windows();
+}
+
+/// Stores the settings changed by mutate_config_unstored
+pub(crate) fn store_config(cx: &mut App) {
+    let _ = cx.global_mut::<AppState>().store.store();
     on_settings_changed(cx);
 }
 

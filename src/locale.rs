@@ -256,6 +256,12 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "The thresholds are not used while VH Adjuster is enabled" => {
             "縦/横スクロール調整が有効な場合、閾値は使われません"
         }
+        "Inertial Scroll" => "慣性スクロール",
+        "Strength" => "強さ",
+        "Keeps scrolling after a flick of the ball" => "ボールをはじくとスクロールが続きます",
+        "Inertial Scroll is not used while Real Wheel Mode is enabled" => {
+            "リアルホイールモードが有効な場合は慣性スクロールは使われません"
+        }
         "Changes the cursor in scroll mode" => "スクロールモードのカーソルを変更します",
         "Scrolls horizontally too (disable it if you do not use it)" => {
             "横にもスクロールします (使わない場合は無効にしてください)"
