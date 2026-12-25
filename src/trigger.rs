@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 
 use crate::config::{Config, CustomTableState, NotchSoundKind, Trigger, TriggerKey};
+use crate::inertia::{Clock, Inertia};
 use crate::notch_sound::NotchSoundConfig;
 use crate::program_list::{ListKind, ProgramMatcher};
 use crate::properties::ConfigStore;
@@ -145,6 +146,11 @@ pub trait TriggerHost {
     fn stop_raw_input(&mut self);
     fn set_poll_timer(&mut self, timeout_ms: u32);
     fn kill_poll_timer(&mut self);
+    /// The timer of the inertial scroll (TriggerEngine::on_glide_tick), until killed
+    fn set_glide_timer(&mut self);
+    fn kill_glide_timer(&mut self);
+    /// The time now, for the inertial scroll
+    fn clock(&self) -> Clock;
     fn update_cursor(&mut self, axis: Option<ScrollAxis>);
     fn notify_scroll_activity(&mut self);
     /// When scroll mode starts at `point` (None: not known, see cursor_pos): the horizontal scroll sent as WM_HSCROLL if the window
@@ -513,6 +519,8 @@ struct ActiveScroll {
     /// The scroll settings when it started: a change applies from the next scroll, but for those
     /// read each time (ScrollConfig::update_in_scroll), as .NET (Windows.initScroll)
     config: ScrollConfig,
+    /// Made when the scroll starts (start_scroll), if it has it
+    inertia: Option<Inertia>,
 }
 
 impl ActiveScroll {
@@ -525,6 +533,7 @@ impl ActiveScroll {
             started_at,
             session,
             config: config.clone(),
+            inertia: None,
         }
     }
 
@@ -540,6 +549,7 @@ impl ActiveScroll {
             started_at,
             session: ScrollSession::new(config),
             config: config.clone(),
+            inertia: None,
         }
     }
 
@@ -683,6 +693,8 @@ pub struct TriggerEngine {
     keys: KeyStates,
     pair_wait: Option<PairWait>,
     scroll: Option<ActiveScroll>,
+    /// The timer of the inertial scroll runs (sync_glide_timer)
+    glide_timer: bool,
     active_cursor_axis: Option<ScrollAxis>,
     /// The remap settings (see set_remap)
     remap: RemapConfig,
@@ -700,6 +712,7 @@ impl TriggerEngine {
             keys: KeyStates::default(),
             pair_wait: None,
             scroll: None,
+            glide_timer: false,
             active_cursor_axis: None,
             remap: RemapConfig::default(),
         }
@@ -808,6 +821,11 @@ impl TriggerEngine {
         // missed): that button is released first
         if is_down {
             self.release_remapped(btn, event.point, host);
+            // A button pressed stops the inertial scroll, and acts as always
+            if let Some(inertia) = self.scroll.as_mut().and_then(|scroll| scroll.inertia.as_mut()) {
+                inertia.stop(event.time);
+                self.sync_glide_timer(host);
+            }
         }
         self.tracker.on_before_physical(btn, is_down);
 
@@ -1381,7 +1399,26 @@ impl TriggerEngine {
         {
             return;
         }
+        if let Some(inertia) = &mut scroll.inertia {
+            let (x, y) = scroll.config.swap_if(dx, dy);
+            inertia.moved(host.clock(), time, x, y);
+        }
+        let vh_axis = scroll.session.vh_axis();
         let events = scroll.session.process_raw_motion(dx, dy, &scroll.config);
+        if let Some(inertia) = &mut scroll.inertia {
+            if let Some(axis) = scroll.session.vh_axis()
+                && Some(axis) != vh_axis
+            {
+                inertia.switch_to(axis);
+            }
+            for event in &events {
+                match *event {
+                    WheelEvent::Vertical(delta) => inertia.record(ScrollAxis::Vertical, delta),
+                    WheelEvent::Horizontal(delta) => inertia.record(ScrollAxis::Horizontal, delta),
+                }
+            }
+            inertia.after_move();
+        }
         let real_wheel_mode = scroll.config.real_wheel_mode;
         if !events.is_empty() {
             if let ScrollKind::Drag { moved, .. } = &mut scroll.kind {
@@ -1389,6 +1426,7 @@ impl TriggerEngine {
             }
             scroll.session.on_drag_cursor_move(&scroll.config);
         }
+        self.sync_glide_timer(host);
         self.sync_cursor(host);
         // The same deltas of a move together (to the scroll bar of H-Scroll Compatibility as one)
         for run in events.chunk_by(|a, b| a == b) {
@@ -1406,6 +1444,40 @@ impl TriggerEngine {
             }
             for _ in 0..count {
                 host.notify_scroll_activity();
+            }
+        }
+    }
+
+    /// The timer of the inertial scroll: what goes on is sent as the wheel events of the moves
+    pub fn on_glide_tick(&mut self, host: &mut impl TriggerHost) {
+        let sent = self
+            .scroll
+            .as_mut()
+            .and_then(|scroll| scroll.inertia.as_mut())
+            .and_then(|inertia| inertia.tick(host.clock()));
+        self.sync_glide_timer(host);
+        if let Some((axis, delta)) = sent {
+            let event = match axis {
+                ScrollAxis::Vertical => WheelEvent::Vertical(delta),
+                ScrollAxis::Horizontal => WheelEvent::Horizontal(delta),
+            };
+            host.send_wheels(event, 1, self.generation);
+        }
+    }
+
+    /// The timer of the inertial scroll runs while it needs it
+    fn sync_glide_timer(&mut self, host: &mut impl TriggerHost) {
+        let needed = self
+            .scroll
+            .as_ref()
+            .and_then(|scroll| scroll.inertia.as_ref())
+            .is_some_and(Inertia::is_ticking);
+        if needed != self.glide_timer {
+            self.glide_timer = needed;
+            if needed {
+                host.set_glide_timer();
+            } else {
+                host.kill_glide_timer();
             }
         }
     }
@@ -1450,6 +1522,9 @@ impl TriggerEngine {
         }
         if let Some(scroll) = &mut self.scroll {
             scroll.config.update_in_scroll(&self.config.scroll);
+            if let Some(inertia) = &mut scroll.inertia {
+                inertia.set_strength(scroll.config.inertial_scroll_strength);
+            }
             if !scroll.config.cursor_change {
                 self.update_cursor_axis(None, host);
             }
@@ -1589,7 +1664,7 @@ impl TriggerEngine {
     /// would be suppressed with no scroll, and the mouse would seem to stop).
     fn start_scroll(
         &mut self,
-        scroll: ActiveScroll,
+        mut scroll: ActiveScroll,
         point: Option<Point>,
         host: &mut impl TriggerHost,
     ) -> bool {
@@ -1600,7 +1675,12 @@ impl TriggerEngine {
         let hscroll = &self.config.hscroll;
         let used = self.config.scroll.horizontal_scroll && !hscroll.is_empty();
         host.begin_hscroll(point, used.then_some(hscroll));
+        scroll.inertia = scroll
+            .config
+            .is_inertia_active()
+            .then(|| Inertia::new(host.clock(), scroll.config.inertial_scroll_strength));
         self.scroll = Some(scroll);
+        self.sync_glide_timer(host);
         self.sync_cursor(host);
         true
     }
@@ -1610,6 +1690,7 @@ impl TriggerEngine {
         if self.scroll.take().is_some() {
             host.stop_raw_input();
         }
+        self.sync_glide_timer(host);
         self.update_cursor_axis(None, host);
     }
 
@@ -1676,6 +1757,7 @@ impl TriggerEngine {
 mod tests {
     use super::*;
 
+    mod inertia;
     mod pairs;
 
     const VK_PAUSE: u32 = 0x13;
@@ -1716,6 +1798,9 @@ mod tests {
         /// The generation told to the sender last, and that of each send_wheels
         sender_generation: u64,
         wheel_generations: Vec<u64>,
+        /// The clock of the inertial scroll, and whether its timer runs
+        clock: Clock,
+        glide_timer: bool,
     }
 
     impl MockHost {
@@ -1735,6 +1820,8 @@ mod tests {
                 notches_played: Vec::new(),
                 sender_generation: 0,
                 wheel_generations: Vec::new(),
+                clock: Clock::default(),
+                glide_timer: false,
             }
         }
 
@@ -1759,6 +1846,15 @@ mod tests {
         }
         fn kill_poll_timer(&mut self) {
             self.calls.push(HostCall::KillTimer);
+        }
+        fn set_glide_timer(&mut self) {
+            self.glide_timer = true;
+        }
+        fn kill_glide_timer(&mut self) {
+            self.glide_timer = false;
+        }
+        fn clock(&self) -> Clock {
+            self.clock
         }
         fn update_cursor(&mut self, axis: Option<ScrollAxis>) {
             self.calls.push(HostCall::Cursor(axis));
