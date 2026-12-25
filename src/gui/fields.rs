@@ -236,9 +236,12 @@ pub(crate) fn slider(
         let value = get(config(cx));
         let (low, high) = (*range.start() as f32, *range.end() as f32);
         let state = window.use_keyed_state(key, cx, |_, cx| {
+            let pressed = Rc::new(Cell::new(false));
+            let unmoved = pressed.clone();
             let slider = cx.new(|_| SliderState::new().min(low).max(high).step(1.0).default_value(value as f32));
             let subscription = cx.subscribe(&slider, move |_: &mut SliderField, _, event: &SliderEvent, cx| match event {
                 SliderEvent::Change(value) => {
+                    unmoved.set(false);
                     let value = value.end().round() as i32;
                     if get(config(cx)) != value {
                         mutate_config_unstored(cx, |c| set(c, value));
@@ -249,9 +252,10 @@ pub(crate) fn slider(
                     chosen(config(cx));
                 }
             });
-            SliderField { slider, _subscription: subscription }
+            SliderField { slider, pressed, _subscription: subscription }
         });
         let slider = state.read(cx).slider.clone();
+        let (pressed, released) = (state.read(cx).pressed.clone(), state.read(cx).pressed.clone());
         // Changed elsewhere (a reload, other properties, Reset to defaults)
         if slider.read(cx).value().end() != value as f32 {
             slider.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
@@ -272,16 +276,32 @@ pub(crate) fn slider(
             // As wide as 3 digits: the slider keeps its place
             .child(div().flex_none().w(px(32.)).text_right().text_sm().child(value.to_string()))
             .child(
+                // As wide as the thumb at both ends, half of it out of the rail
                 div()
                     .flex_none()
-                    .w(px(200.))
+                    .mx_neg_2()
+                    .px_2()
+                    // The thumb pressed and released where it is chooses its number again (e.g. to
+                    // hear it): the slider tells nothing of it
+                    .when(enabled, |this| {
+                        this.capture_any_mouse_down(move |event, _, _| {
+                            pressed.set(event.button == MouseButton::Left);
+                        })
+                        .capture_any_mouse_up(move |event, _, cx| {
+                            if event.button == MouseButton::Left && released.take() {
+                                chosen(config(cx));
+                            }
+                        })
+                    })
                     .child(
-                        // The colors of the rail and of the thumb: as the switches
-                        Slider::new(&slider)
-                            .bg(if enabled { cx.theme().primary } else { cx.theme().muted_foreground })
-                            .text_color(cx.theme().primary_foreground)
-                            .accessibility_label(title)
-                            .disabled(!enabled),
+                        div().w(px(200.)).child(
+                            // The colors of the rail and of the thumb: as the switches
+                            Slider::new(&slider)
+                                .bg(if enabled { cx.theme().primary } else { cx.theme().muted_foreground })
+                                .text_color(cx.theme().primary_foreground)
+                                .accessibility_label(title)
+                                .disabled(!enabled),
+                        ),
                     ),
             )
     })
@@ -291,6 +311,8 @@ pub(crate) fn slider(
 
 struct SliderField {
     slider: Entity<SliderState>,
+    /// Pressed by the mouse, its value not told since (SliderEvent::Change)
+    pressed: Rc<Cell<bool>>,
     _subscription: Subscription,
 }
 
