@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod cli;
 pub mod config;
 mod hscroll;
+pub mod inertia;
 pub mod ipc;
 pub mod locale;
 pub mod notch_sound;
@@ -21,7 +22,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMatcher};
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
@@ -68,6 +69,8 @@ struct Win32Host {
     pending_hook_failure: Option<(usize, isize)>,
     /// The scroll bar of H-Scroll Compatibility of the scroll mode, None to send WM_MOUSEHWHEEL
     hscroll: Option<hscroll::HScroll>,
+    /// The start of the fine clock (TriggerHost::clock)
+    clock_start: Instant,
 }
 
 impl Win32Host {
@@ -79,6 +82,7 @@ impl Win32Host {
             reported_axis: None,
             pending_hook_failure: None,
             hscroll: None,
+            clock_start: Instant::now(),
         }
     }
 
@@ -129,6 +133,21 @@ impl TriggerHost for Win32Host {
 
     fn kill_poll_timer(&mut self) {
         self.window.kill_poll_timer();
+    }
+
+    fn set_glide_timer(&mut self) {
+        self.window.set_glide_timer();
+    }
+
+    fn kill_glide_timer(&mut self) {
+        self.window.kill_glide_timer();
+    }
+
+    fn clock(&self) -> inertia::Clock {
+        inertia::Clock {
+            ms: self.clock_start.elapsed().as_secs_f64() * 1000.0,
+            ticks: win32::tick_count(),
+        }
     }
 
     fn update_cursor(&mut self, axis: Option<ScrollAxis>) {
@@ -256,6 +275,9 @@ impl HookApp {
             }
             LoopEvent::PollTimeout => {
                 self.engine.on_poll_timeout(&mut self.host);
+            }
+            LoopEvent::GlideTick => {
+                self.engine.on_glide_tick(&mut self.host);
             }
             LoopEvent::Wake => {
                 while let Ok(command) = self.commands.try_recv() {

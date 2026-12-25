@@ -51,6 +51,8 @@ pub struct ScrollConfig {
     pub first_prefer_vertical: bool,
     pub first_min_threshold: i32,
     pub switching_threshold: i32,
+    pub inertial_scroll: bool,
+    pub inertial_scroll_strength: i32,
 }
 
 impl Default for ScrollConfig {
@@ -83,6 +85,8 @@ impl ScrollConfig {
             first_prefer_vertical: config.first_prefer_vertical,
             first_min_threshold: config.first_min_threshold,
             switching_threshold: config.switching_threshold,
+            inertial_scroll: config.inertial_scroll,
+            inertial_scroll_strength: config.inertial_scroll_strength,
         }
     }
 
@@ -92,6 +96,17 @@ impl ScrollConfig {
         self.cursor_change = new.cursor_change;
         self.first_prefer_vertical = new.first_prefer_vertical;
         self.first_min_threshold = new.first_min_threshold;
+        self.inertial_scroll_strength = new.inertial_scroll_strength;
+    }
+
+    /// Whether a scroll that starts now has inertia (inertia): not in Real Wheel Mode
+    pub fn is_inertia_active(&self) -> bool {
+        self.inertial_scroll && !self.real_wheel_mode
+    }
+
+    /// A move by the axis it scrolls: (horizontal, vertical)
+    pub fn swap_if(&self, x: i32, y: i32) -> (i32, i32) {
+        if self.swap_scroll { (y, x) } else { (x, y) }
     }
 
     pub fn is_vh_adjuster_active(&self) -> bool {
@@ -211,11 +226,16 @@ impl ScrollSession {
         config.cursor_change.then_some(self.cursor_axis).flatten()
     }
 
+    /// The axis the VH Adjuster scrolls (None: not decided yet, or not used)
+    pub fn vh_axis(&self) -> Option<ScrollAxis> {
+        self.latest_vhd
+    }
+
     pub fn process_raw_motion(&mut self, x: i32, y: i32, config: &ScrollConfig) -> Vec<WheelEvent> {
         if x == 0 && y == 0 {
             return Vec::new();
         }
-        let (dx, dy) = if config.swap_scroll { (y, x) } else { (x, y) };
+        let (dx, dy) = config.swap_if(x, y);
         let mut events = Vec::new();
 
         if config.is_vh_adjuster_active() {

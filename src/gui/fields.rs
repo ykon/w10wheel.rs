@@ -3,6 +3,7 @@
 //! stored at once (mutate_config).
 
 use std::cell::Cell;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
@@ -11,6 +12,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::setting::{RenderOptions, SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,7 +21,7 @@ use w10wheel::config::{Config, UiLanguage};
 use w10wheel::locale::tr;
 
 use super::switch::Switch;
-use crate::app::{AppState, mutate_config};
+use crate::app::{AppState, mutate_config, mutate_config_unstored, store_config};
 
 pub(crate) fn config(cx: &App) -> &Config {
     cx.global::<AppState>().store.config()
@@ -211,6 +213,108 @@ struct NumberState {
     input: Entity<InputState>,
     /// AppState::loads when the value was last shown
     loads: u64,
+    _subscription: Subscription,
+}
+
+/// A number set with a slider, shown before it: for one that means little by itself (a strength, a
+/// volume); for the others: number. A drag is applied at once and stored at its end. chosen: called
+/// when the user has chosen a number, by a key or at the end of a drag (e.g. to play it).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn slider(
+    key: &'static str,
+    lang: UiLanguage,
+    title: &'static str,
+    tip: &'static str,
+    range: RangeInclusive<i32>,
+    get: fn(&Config) -> i32,
+    set: fn(&mut Config, i32),
+    chosen: fn(&Config),
+    enabled: bool,
+) -> SettingItem {
+    let (title, tip) = (tr(lang, title), if tip.is_empty() { "" } else { tr(lang, tip) });
+    let item = SettingItem::render(move |_, window, cx| {
+        let value = get(config(cx));
+        let (low, high) = (*range.start() as f32, *range.end() as f32);
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            let pressed = Rc::new(Cell::new(false));
+            let unmoved = pressed.clone();
+            let slider = cx.new(|_| SliderState::new().min(low).max(high).step(1.0).default_value(value as f32));
+            let subscription = cx.subscribe(&slider, move |_: &mut SliderField, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(value) => {
+                    unmoved.set(false);
+                    let value = value.end().round() as i32;
+                    if get(config(cx)) != value {
+                        mutate_config_unstored(cx, |c| set(c, value));
+                    }
+                }
+                SliderEvent::Release(_) => {
+                    store_config(cx);
+                    chosen(config(cx));
+                }
+            });
+            SliderField { slider, pressed, _subscription: subscription }
+        });
+        let slider = state.read(cx).slider.clone();
+        let pressed = state.read(cx).pressed.clone();
+        let (released, left) = (pressed.clone(), pressed.clone());
+        // Changed elsewhere (a reload, other properties, Reset to defaults)
+        if slider.read(cx).value().end() != value as f32 {
+            slider.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
+        }
+        h_flex()
+            .gap_4()
+            .items_center()
+            .when(!enabled, |this| this.opacity(0.5))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(title))
+                    .when(!tip.is_empty(), |this| {
+                        this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
+                    }),
+            )
+            // As wide as 3 digits: the slider keeps its place
+            .child(div().flex_none().w(px(32.)).text_right().text_sm().child(value.to_string()))
+            .child(
+                // As wide as the thumb at both ends, half of it out of the rail
+                div()
+                    .flex_none()
+                    .mx_neg_2()
+                    .px_2()
+                    // The thumb pressed and released where it is chooses its number again (e.g. to
+                    // hear it): the slider tells nothing of it
+                    .when(enabled, |this| {
+                        this.capture_any_mouse_down(move |event, _, _| {
+                            pressed.set(event.button == MouseButton::Left);
+                        })
+                        .capture_any_mouse_up(move |event, _, cx| {
+                            if event.button == MouseButton::Left && released.take() {
+                                chosen(config(cx));
+                            }
+                        })
+                        .on_mouse_up_out(MouseButton::Left, move |_, _, _| left.set(false))
+                    })
+                    .child(
+                        div().w(px(200.)).child(
+                            // The colors of the rail and of the thumb: as the switches
+                            Slider::new(&slider)
+                                .bg(if enabled { cx.theme().primary } else { cx.theme().muted_foreground })
+                                .text_color(cx.theme().primary_foreground)
+                                .accessibility_label(title)
+                                .disabled(!enabled),
+                        ),
+                    ),
+            )
+    })
+    .keywords([title, tip]);
+    keyed(key, item)
+}
+
+struct SliderField {
+    slider: Entity<SliderState>,
+    /// Pressed by the mouse, its value not told since (SliderEvent::Change)
+    pressed: Rc<Cell<bool>>,
     _subscription: Subscription,
 }
 

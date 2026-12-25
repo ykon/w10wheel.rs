@@ -42,6 +42,7 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::SystemServices::LANG_JAPANESE;
 use windows_sys::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThreadId, HIGH_PRIORITY_CLASS,
@@ -99,6 +100,9 @@ fn is_e2e_input(_extra_info: usize) -> bool {
 }
 
 const POLL_WAIT_TIMER: usize = 1;
+const GLIDE_TIMER: usize = 2;
+// Its ticks come as often as Windows gives them (about 16 ms)
+const GLIDE_TIMER_MS: u32 = 10;
 const LOCK_FILE_NAME: &str = "W10Wheel.lock";
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -122,6 +126,7 @@ pub(crate) enum Command {
 pub(crate) enum LoopEvent {
     RawMotion { x: i32, y: i32, time: u32 },
     PollTimeout,
+    GlideTick,
     Wake,
 }
 
@@ -294,11 +299,20 @@ impl InputWindow {
     pub(crate) fn kill_poll_timer(&self) {
         unsafe { KillTimer(self.0, POLL_WAIT_TIMER) };
     }
+
+    pub(crate) fn set_glide_timer(&self) {
+        unsafe { SetTimer(self.0, GLIDE_TIMER, GLIDE_TIMER_MS, None) };
+    }
+
+    pub(crate) fn kill_glide_timer(&self) {
+        unsafe { KillTimer(self.0, GLIDE_TIMER) };
+    }
 }
 
 impl Drop for InputWindow {
     fn drop(&mut self) {
         self.kill_poll_timer();
+        self.kill_glide_timer();
         self.unregister_mouse();
         unsafe { DestroyWindow(self.0) };
     }
@@ -653,6 +667,9 @@ pub(crate) fn message_loop(
             WM_TIMER if message.wParam == POLL_WAIT_TIMER => {
                 on_event(LoopEvent::PollTimeout, &mut hooks);
             }
+            WM_TIMER if message.wParam == GLIDE_TIMER => {
+                on_event(LoopEvent::GlideTick, &mut hooks);
+            }
             COMMAND_WAKE_MESSAGE if message.hwnd.is_null() => {
                 on_event(LoopEvent::Wake, &mut hooks);
             }
@@ -836,6 +853,11 @@ pub(crate) fn stop_sound() {
     unsafe {
         PlaySoundW(null(), null_mut(), 0);
     }
+}
+
+/// The time now of the messages and of the hooks (MSG::time), in ms
+pub(crate) fn tick_count() -> u32 {
+    unsafe { GetTickCount() }
 }
 
 /// None if it cannot be read (e.g. while another desktop has the input)

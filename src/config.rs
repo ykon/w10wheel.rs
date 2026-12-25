@@ -37,6 +37,7 @@ pub mod keys {
     pub const FIRST_PREFER_VERTICAL: &str = "firstPreferVertical";
     pub const ADMIN_CHECK: &str = "adminCheck";
     pub const NOTCH_SOUND: &str = "notchSound";
+    pub const INERTIAL_SCROLL: &str = "inertialScroll";
     pub const IGNORE_DRAG_WITH_SHIFT: &str = "ignoreDragWithShift";
     pub const IGNORE_DRAG_WITH_CTRL: &str = "ignoreDragWithCtrl";
     pub const IGNORE_DRAG_WITH_ALT: &str = "ignoreDragWithAlt";
@@ -54,6 +55,7 @@ pub mod keys {
     pub const FIRST_MIN_THRESHOLD: &str = "firstMinThreshold";
     pub const SWITCHING_THRESHOLD: &str = "switchingThreshold";
     pub const NOTCH_SOUND_VOLUME: &str = "notchSoundVolume";
+    pub const INERTIAL_SCROLL_STRENGTH: &str = "inertialScrollStrength";
     pub const DRAG_THRESHOLD: &str = "dragThreshold";
 
     // Read-only custom acceleration table arrays
@@ -71,6 +73,7 @@ pub const H_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
 pub const FIRST_MIN_THRESHOLD_RANGE: RangeInclusive<i32> = 1..=10;
 pub const SWITCHING_THRESHOLD_RANGE: RangeInclusive<i32> = 10..=500;
 pub const NOTCH_SOUND_VOLUME_RANGE: RangeInclusive<i32> = 1..=100;
+pub const INERTIAL_SCROLL_STRENGTH_RANGE: RangeInclusive<i32> = 1..=10;
 pub const DRAG_THRESHOLD_RANGE: RangeInclusive<i32> = 0..=500;
 
 /// Kensington MouseWorks default acceleration thresholds.
@@ -354,6 +357,8 @@ pub struct Config {
     pub first_prefer_vertical: bool,
     pub admin_check: bool,
     pub notch_sound: bool,
+    /// The scroll goes on after a flick of the ball (inertia)
+    pub inertial_scroll: bool,
     /// The modifier keys that, pressed with a drag trigger, keep it from being one (e.g. Alt with
     /// RightDrag for a window tool's Alt + right drag): the button works as it is
     pub ignore_drag_with_shift: bool,
@@ -375,6 +380,8 @@ pub struct Config {
     pub first_min_threshold: i32,
     pub switching_threshold: i32,
     pub notch_sound_volume: i32,
+    /// How long the inertial scroll goes on
+    pub inertial_scroll_strength: i32,
     /// 3 by default: a click with a slight move (e.g. a quick one) is a click, not a drag
     pub drag_threshold: i32,
 }
@@ -413,6 +420,7 @@ impl Config {
             first_prefer_vertical: true,
             admin_check: true,
             notch_sound: false,
+            inertial_scroll: false,
             ignore_drag_with_shift: false,
             ignore_drag_with_ctrl: false,
             ignore_drag_with_alt: false,
@@ -429,6 +437,7 @@ impl Config {
             first_min_threshold: 5,
             switching_threshold: 50,
             notch_sound_volume: 50,
+            inertial_scroll_strength: 5,
             drag_threshold: 3,
         }
     }
@@ -500,6 +509,7 @@ impl Config {
         );
         apply_bool(map, keys::ADMIN_CHECK, &mut config.admin_check);
         apply_bool(map, keys::NOTCH_SOUND, &mut config.notch_sound);
+        apply_bool(map, keys::INERTIAL_SCROLL, &mut config.inertial_scroll);
         apply_bool(map, keys::IGNORE_DRAG_WITH_SHIFT, &mut config.ignore_drag_with_shift);
         apply_bool(map, keys::IGNORE_DRAG_WITH_CTRL, &mut config.ignore_drag_with_ctrl);
         apply_bool(map, keys::IGNORE_DRAG_WITH_ALT, &mut config.ignore_drag_with_alt);
@@ -568,6 +578,12 @@ impl Config {
         );
         apply_int(
             map,
+            keys::INERTIAL_SCROLL_STRENGTH,
+            INERTIAL_SCROLL_STRENGTH_RANGE,
+            &mut config.inertial_scroll_strength,
+        );
+        apply_int(
+            map,
             keys::DRAG_THRESHOLD,
             DRAG_THRESHOLD_RANGE,
             &mut config.drag_threshold,
@@ -577,7 +593,7 @@ impl Config {
         (config, custom_table)
     }
 
-    /// Serializes all 34 persisted settings into sorted property pairs.
+    /// Serializes all the persisted settings into sorted property pairs.
     pub fn to_property_map(&self) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
         map.insert(
@@ -626,6 +642,7 @@ impl Config {
             (keys::FIRST_PREFER_VERTICAL, self.first_prefer_vertical),
             (keys::ADMIN_CHECK, self.admin_check),
             (keys::NOTCH_SOUND, self.notch_sound),
+            (keys::INERTIAL_SCROLL, self.inertial_scroll),
             (keys::IGNORE_DRAG_WITH_SHIFT, self.ignore_drag_with_shift),
             (keys::IGNORE_DRAG_WITH_CTRL, self.ignore_drag_with_ctrl),
             (keys::IGNORE_DRAG_WITH_ALT, self.ignore_drag_with_alt),
@@ -646,6 +663,7 @@ impl Config {
             (keys::FIRST_MIN_THRESHOLD, self.first_min_threshold),
             (keys::SWITCHING_THRESHOLD, self.switching_threshold),
             (keys::NOTCH_SOUND_VOLUME, self.notch_sound_volume),
+            (keys::INERTIAL_SCROLL_STRENGTH, self.inertial_scroll_strength),
             (keys::DRAG_THRESHOLD, self.drag_threshold),
         ] {
             map.insert(key.into(), value.to_string());
@@ -805,7 +823,7 @@ mod tests {
         assert!(cfg.reinstall_hooks);
 
         let serialized = cfg.to_property_map();
-        assert_eq!(serialized.len(), 39);
+        assert_eq!(serialized.len(), 41);
         assert!(!serialized.contains_key("passMode"));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_THRESHOLD));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_MULTIPLIER));
@@ -981,6 +999,30 @@ mod tests {
         assert_eq!(map.get(keys::NOTCH_SOUND).map(String::as_str), Some("true"));
         assert_eq!(map.get(keys::NOTCH_SOUND_TYPE).map(String::as_str), Some("Click"));
         assert_eq!(map.get(keys::NOTCH_SOUND_VOLUME).map(String::as_str), Some("1"));
+        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
+    }
+
+    #[test]
+    fn inertial_scroll_settings_are_loaded_an_invalid_one_is_its_default_and_stored_as_set() {
+        let load = |on: &str, strength: &str| {
+            let map = [(keys::INERTIAL_SCROLL, on), (keys::INERTIAL_SCROLL_STRENGTH, strength)]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into();
+            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
+            (cfg.inertial_scroll, cfg.inertial_scroll_strength)
+        };
+        let default = Config::default();
+        assert_eq!((default.inertial_scroll, default.inertial_scroll_strength), (false, 5));
+        assert_eq!(load("true", "1"), (true, 1));
+        assert_eq!(load("True", "10"), (true, 10));
+        for strength in ["0", "11", "Strong"] {
+            assert_eq!(load("yes", strength), (false, 5));
+        }
+
+        let cfg = Config { inertial_scroll: true, inertial_scroll_strength: 2, ..default };
+        let map = cfg.to_property_map();
+        assert_eq!(map.get("inertialScroll").map(String::as_str), Some("true"));
+        assert_eq!(map.get("inertialScrollStrength").map(String::as_str), Some("2"));
         assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
     }
 
