@@ -653,7 +653,8 @@ impl Section {
                         .children(items)
                 })
             });
-            v_flex().gap_3().children(shown.collect::<Vec<_>>())
+            // As W10Wheel.NET: 4 px between the cards, 16 px between the groups (mt_3 above)
+            v_flex().gap_1().children(shown.collect::<Vec<_>>())
         });
         // What is found is chosen here: found by gpui-component whatever is searched
         group.item(item.keywords([search.query.clone()]))
