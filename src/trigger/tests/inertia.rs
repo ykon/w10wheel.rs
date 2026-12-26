@@ -239,6 +239,51 @@ fn a_stronger_setting_goes_on_longer() {
 }
 
 #[test]
+fn it_goes_on_at_the_speed_of_its_direction_not_taken_twice() {
+    let total = |axis, strength, vertical, horizontal| {
+        let mut b = Bench::start_with(|c| {
+            c.horizontal_threshold = 0;
+            c.vertical_scroll_speed = vertical;
+            c.horizontal_scroll_speed = horizontal;
+            c.accel_table = false;
+            c.inertial_scroll_strength = strength;
+        });
+        let (dx, dy) = if axis == Vertical { (0, 20) } else { (20, 0) };
+        b.roll(3, dx, dy);
+        let total = way(&b.coast_of(axis, 1000));
+        assert!(!b.host.glide_timer);
+        total
+    };
+    // A little less than the proportion at a low speed: it ends at the same speed. None at all if it
+    // starts below that.
+    for (strength, ways) in [(1, [0, 11, 27, 57]), (5, [2, 48, 106, 220])] {
+        for (speed, way) in [10, 50, 100, 200].into_iter().zip(ways) {
+            let vertical = total(Vertical, strength, speed, 100);
+            let horizontal = total(Horizontal, strength, 100, speed);
+            assert!((way - 1..=way + 1).contains(&vertical), "{strength}, {speed}: {vertical}");
+            assert!((way - 1..=way + 1).contains(&horizontal), "{strength}, {speed}: {horizontal}");
+        }
+    }
+}
+
+#[test]
+fn it_goes_on_the_way_of_the_moves_reversed_and_a_move_back_stops_it_still() {
+    for (axis, dx, dy, sign) in [(Vertical, 0, 30, 1), (Horizontal, 30, 0, -1)] {
+        let mut b = Bench::start_with(|c| {
+            c.horizontal_threshold = 0;
+            c.reverse_scroll = axis == Vertical;
+            c.reverse_horizontal_scroll = axis == Horizontal;
+        });
+        b.roll(15, dx, dy);
+        let glided = b.coast_of(axis, 6);
+        assert!(!glided.is_empty());
+        assert!(glided.iter().all(|d| d.signum() == sign), "{glided:?}");
+        b.roll(1, -dx / 10, -dy / 10);
+        assert!(b.coast_of(axis, 100).is_empty());
+    }
+}
+
+#[test]
 fn the_strength_changed_applies_to_the_scroll_going_on() {
     let total = |changed: bool| {
         let mut b = Bench::start_strength(1);

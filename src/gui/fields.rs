@@ -217,20 +217,23 @@ struct NumberState {
 }
 
 /// A number set with a slider, shown before it: for one that means little by itself (a strength, a
-/// volume); for the others: number. A drag is applied at once and stored at its end. chosen: called
-/// when the user has chosen a number, by a key or at the end of a drag (e.g. to play it).
+/// volume); for the others: number. A drag is applied at once and stored at its end. range: with its
+/// step and its unit (e.g. %); a value between the steps (set in the file) is shown as it is, until
+/// it is moved. chosen: called when the user has chosen a number, by a key or at the end of a drag
+/// (e.g. to play it).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
     key: &'static str,
     lang: UiLanguage,
     title: &'static str,
     tip: &'static str,
-    range: RangeInclusive<i32>,
+    range: (RangeInclusive<i32>, i32, &'static str),
     get: fn(&Config) -> i32,
     set: fn(&mut Config, i32),
     chosen: fn(&Config),
     enabled: bool,
 ) -> SettingItem {
+    let (range, step, unit) = range;
     let (title, tip) = (tr(lang, title), if tip.is_empty() { "" } else { tr(lang, tip) });
     let item = SettingItem::render(move |_, window, cx| {
         let value = get(config(cx));
@@ -238,7 +241,7 @@ pub(crate) fn slider(
         let state = window.use_keyed_state(key, cx, |_, cx| {
             let pressed = Rc::new(Cell::new(false));
             let unmoved = pressed.clone();
-            let slider = cx.new(|_| SliderState::new().min(low).max(high).step(1.0).default_value(value as f32));
+            let slider = cx.new(|_| SliderState::new().min(low).max(high).step(step as f32).default_value(value as f32));
             let subscription = cx.subscribe(&slider, move |_: &mut SliderField, _, event: &SliderEvent, cx| match event {
                 SliderEvent::Change(value) => {
                     unmoved.set(false);
@@ -274,8 +277,15 @@ pub(crate) fn slider(
                         this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
                     }),
             )
-            // As wide as 3 digits: the slider keeps its place
-            .child(div().flex_none().w(px(32.)).text_right().text_sm().child(value.to_string()))
+            // As wide as 3 digits and the unit: the slider keeps its place
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(if unit.is_empty() { 32. } else { 48. }))
+                    .text_right()
+                    .text_sm()
+                    .child(format!("{value}{unit}")),
+            )
             .child(
                 // As wide as the thumb at both ends, half of it out of the rail
                 div()
@@ -469,7 +479,8 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
 /// used), which shows it when it is turned on or chosen; it is disabled if it depends on something
 /// else (a setting of another page), which a text of the page tells. The search shows it also without
 /// a use, disabled: it was looked for. A page found by its name is shown as without a search (e.g.
-/// Real Wheel Mode: the name of its switch is only Enabled).
+/// Real Wheel Mode: the name of its switch is only Enabled). A note is not searched: it is shown with
+/// the settings it is of (NoteOf).
 ///
 /// All the cards are drawn here as one item of gpui-component. Its page is a list of the groups, which
 /// keeps the height of those out of the window: one not shown before, then shown under the window,
@@ -488,14 +499,55 @@ struct Section {
 }
 
 struct Card {
-    filled: bool,
+    /// None: the card of a setting
+    note: Option<NoteOf>,
     items: Vec<CardItem>,
+    /// The last of its group of settings: more space after it (is_after_gap)
+    gap_after: bool,
+}
+
+/// The settings a note is of: it is shown with any of them (e.g. found by the search)
+#[derive(Clone, Copy)]
+enum NoteOf {
+    Page,
+    /// Of this many cards above it
+    Above(usize),
 }
 
 struct CardItem {
     /// Whether it has a use now
     used: bool,
     item: SettingItem,
+}
+
+impl Card {
+    /// Whether it is of a setting, and shown
+    fn is_setting_shown(&self, search: &Search) -> bool {
+        self.note.is_none() && self.items.iter().any(|item| item.is_shown(search))
+    }
+}
+
+/// Whether an item of the card at card_ix is shown: that of a note with the settings it is of
+fn is_shown_in(cards: &[Card], card_ix: usize, item: &CardItem, search: &Search) -> bool {
+    let settings = match cards[card_ix].note {
+        None => return item.is_shown(search),
+        Some(NoteOf::Page) => cards,
+        Some(NoteOf::Above(count)) => &cards[card_ix.saturating_sub(count)..card_ix],
+    };
+    item.used && settings.iter().any(|card| card.is_setting_shown(search))
+}
+
+/// Whether more space is before the card at card_ix, itself shown: the first one shown of its group
+/// of settings, after another group. Not before a note (e.g. all the settings of the last group not
+/// shown), and none while the search shows some of the cards only.
+fn is_after_gap(cards: &[Card], card_ix: usize, search: &Search) -> bool {
+    let is_shown = |ix: &usize| cards[*ix].items.iter().any(|item| is_shown_in(cards, *ix, item, search));
+    search.whole_page
+        && cards[card_ix].note.is_none()
+        && (0..card_ix)
+            .rev()
+            .find(is_shown)
+            .is_some_and(|before| cards[before..card_ix].iter().any(|card| card.gap_after))
 }
 
 impl CardItem {
@@ -551,7 +603,7 @@ impl Section {
             group = group.title(title);
         }
         // Without an item, the group is not shown
-        if !cards.iter().flat_map(|card| &card.items).any(|item| item.is_shown(search)) {
+        if !cards.iter().any(|card| card.is_setting_shown(search)) {
             return group;
         }
         let searched = search.clone();
@@ -562,12 +614,12 @@ impl Section {
             let to_show = to_show.read(cx).clone();
             // Those not shown keep their index: the box being edited would lose the focus if that of its
             // card changed
-            let cards = cards.iter().enumerate().filter_map(|(card_ix, card)| {
+            let shown = cards.iter().enumerate().filter_map(|(card_ix, card)| {
                 let items: Vec<_> = card
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(_, item)| item.is_shown(&searched))
+                    .filter(|(_, item)| is_shown_in(&cards, card_ix, item, &searched))
                     .map(|(ix, item)| {
                         let at = (card_ix, ix);
                         let (tabbed_to, scroll_to) = (to_show.clone(), to_show.clone());
@@ -578,7 +630,7 @@ impl Section {
                                 {
                                     scroll_to.set(None);
                                     // With the padding of the card
-                                    window.request_autoscroll(bounds.dilate(px(16.)));
+                                    window.request_autoscroll(bounds.dilate(px(12.)));
                                 }
                             })
                             .id(("item", ix))
@@ -592,11 +644,20 @@ impl Section {
                             .child(item.render(options, window, cx))
                     })
                     .collect();
-                let variant = if card.filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
-                (!items.is_empty())
-                    .then(|| GroupBox::new().id(("card", card_ix)).with_variant(variant).children(items))
+                let filled = card.note.is_none();
+                let variant = if filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
+                (!items.is_empty()).then(|| {
+                    GroupBox::new()
+                        .id(("card", card_ix))
+                        .with_variant(variant)
+                        // As W10Wheel.NET (16 px on all sides by default)
+                        .when(filled, |this| this.content_style(StyleRefinement::default().px_3().py_2()))
+                        .when(is_after_gap(&cards, card_ix, &searched), |this| this.mt_3())
+                        .children(items)
+                })
             });
-            v_flex().gap_3().children(cards.collect::<Vec<_>>())
+            // As W10Wheel.NET: 4 px between the cards, 16 px between the groups (mt_3 above)
+            v_flex().gap_1().children(shown.collect::<Vec<_>>())
         });
         // What is found is chosen here: found by gpui-component whatever is searched
         group.item(item.keywords([search.query.clone()]))
@@ -620,8 +681,8 @@ impl Cards {
         &mut self.sections[last]
     }
 
-    fn push(mut self, filled: bool, used: bool, item: SettingItem) -> Self {
-        self.section().cards.push(Card { filled, items: vec![CardItem { used, item }] });
+    fn push(mut self, note: Option<NoteOf>, used: bool, item: SettingItem) -> Self {
+        self.section().cards.push(Card { note, items: vec![CardItem { used, item }], gap_after: false });
         self
     }
 
@@ -632,7 +693,7 @@ impl Cards {
 
     /// As card, shown only while the setting has a use with the others of its page
     pub fn card_if(self, used: bool, item: SettingItem) -> Self {
-        self.push(true, used, item)
+        self.push(None, used, item)
     }
 
     /// A card with a title (e.g. Libraries, which the list of the pages also shows)
@@ -649,14 +710,27 @@ impl Cards {
         self
     }
 
-    /// A note of the page, out of the cards
+    /// A note of the page, out of the cards: shown with any setting of it
     pub fn note(self, item: SettingItem) -> Self {
         self.note_if(true, item)
     }
 
     /// As note, shown only while it applies
     pub fn note_if(self, used: bool, item: SettingItem) -> Self {
-        self.push(false, used, item)
+        self.push(Some(NoteOf::Page), used, item)
+    }
+
+    /// As note, of this many cards above it: shown with any of these
+    pub fn note_of(self, count: usize, item: SettingItem) -> Self {
+        self.push(Some(NoteOf::Above(count)), true, item)
+    }
+
+    /// More space after the card just added: another group of settings follows
+    pub fn gap(mut self) -> Self {
+        if let Some(card) = self.section().cards.last_mut() {
+            card.gap_after = true;
+        }
+        self
     }
 
     /// The cards of another part of the page, after these
@@ -674,7 +748,9 @@ impl Cards {
 
 #[cfg(test)]
 mod tests {
-    use super::{Search, is_shown};
+    use super::{Cards, Search, is_after_gap, is_shown, is_shown_in};
+    use gpui_kit::component::setting::SettingItem;
+    use gpui_kit::div;
 
     fn search(query: &'static str) -> Search {
         Search::new(&query.into(), "Real Wheel Mode")
@@ -687,19 +763,96 @@ mod tests {
         assert!(!is_shown(false, &keywords, &search("")));
         assert!(is_shown(false, &keywords, &search("dragged l")));
         assert!(!is_shown(true, &keywords, &search("cursor")));
-        // A note: not found
-        assert!(is_shown(true, &[], &search("")));
-        assert!(!is_shown(true, &[], &search("cursor")));
     }
 
     #[test]
     fn a_page_found_by_its_name_is_shown_as_without_a_search() {
         let keywords = ["Enabled".into(), "realWheelMode".into()];
         assert!(is_shown(true, &keywords, &search("wheel mode")));
-        assert!(is_shown(true, &[], &search("wheel mode")));
         // Without a use: only if it is found itself
         assert!(!is_shown(false, &keywords, &search("wheel mode")));
         assert!(is_shown(false, &keywords, &search("wheelmode")));
         assert!(is_shown(false, &["Wheel delta".into()], &search("wheel")));
+    }
+
+    fn item(name: &'static str) -> SettingItem {
+        SettingItem::render(|_, _, _| div()).keywords([name])
+    }
+
+    /// The items shown, each by its card and its index in it
+    fn shown(cards: &Cards, query: &'static str) -> Vec<(usize, usize)> {
+        let search = search(query);
+        let cards = &cards.sections[0].cards;
+        let items = cards.iter().enumerate().flat_map(|(card_ix, card)| {
+            card.items.iter().enumerate().map(move |(ix, item)| (card_ix, ix, item))
+        });
+        items
+            .filter(|(card_ix, _, item)| is_shown_in(cards, *card_ix, item, &search))
+            .map(|(card_ix, ix, _)| (card_ix, ix))
+            .collect()
+    }
+
+    #[test]
+    fn a_note_is_shown_with_the_settings_it_is_of() {
+        let cards = Cards::default()
+            .card(item("Reverse"))
+            // Its place is counted in its group
+            .group(
+                Cards::default()
+                    .card(item("Vertical"))
+                    .card_if(false, item("Horizontal"))
+                    .card(item("Inertial"))
+                    .item_if(false, item("Strength"))
+                    .note_of(3, item("")),
+            )
+            .group(Cards::default().card(item("Threshold")).note(item("")).note_if(false, item("")));
+        let (note, page_note) = ((4, 0), (6, 0));
+        // No search, or the page found by its name: all that has a use
+        let all = [(0, 0), (1, 0), (3, 0), note, (5, 0), page_note];
+        assert_eq!(shown(&cards, ""), all);
+        assert_eq!(shown(&cards, "wheel mode"), all);
+        // The note of the three settings with any of them, that of the page with any setting
+        assert_eq!(shown(&cards, "vertical"), [(1, 0), note, page_note]);
+        assert_eq!(shown(&cards, "horizontal"), [(2, 0), note, page_note]);
+        assert_eq!(shown(&cards, "inertial"), [(3, 0), note, page_note]);
+        assert_eq!(shown(&cards, "strength"), [(3, 1), note, page_note]);
+        assert_eq!(shown(&cards, "reverse"), [(0, 0), page_note]);
+        assert_eq!(shown(&cards, "threshold"), [(5, 0), page_note]);
+        // Nothing found: no note alone
+        assert_eq!(shown(&cards, "cursor"), []);
+    }
+
+    /// The cards shown with more space before them
+    fn after_gaps(cards: &Cards, query: &'static str) -> Vec<usize> {
+        let mut shown: Vec<_> = shown(cards, query).into_iter().map(|(card_ix, _)| card_ix).collect();
+        shown.dedup();
+        shown.retain(|card_ix| is_after_gap(&cards.sections[0].cards, *card_ix, &search(query)));
+        shown
+    }
+
+    #[test]
+    fn the_groups_of_settings_shown_are_apart_not_while_searching() {
+        // used: whether the settings of the groups after the first have a use
+        let cards = |used: [bool; 3]| {
+            Cards::default()
+                .card(item("First"))
+                .gap()
+                .card_if(used[0], item("Second"))
+                .card_if(used[1], item("Third"))
+                .gap()
+                .group(Cards::default().card_if(used[2], item("Last")).note(item("")))
+        };
+        assert_eq!(after_gaps(&cards([true, true, true]), ""), [1, 3]);
+        // The page found by its name: as without a search
+        assert_eq!(after_gaps(&cards([true, true, true]), "wheel mode"), [1, 3]);
+        assert_eq!(after_gaps(&cards([false, true, true]), ""), [2, 3]);
+        // One space, not two, without the group between
+        assert_eq!(after_gaps(&cards([false, false, true]), ""), [3]);
+        // None before the note alone
+        assert_eq!(after_gaps(&cards([true, true, false]), ""), [1]);
+        assert!(after_gaps(&cards([false, false, false]), "").is_empty());
+        // Found in several groups
+        assert_eq!(shown(&cards([true, true, true]), "st"), [(0, 0), (3, 0), (4, 0)]);
+        assert!(after_gaps(&cards([true, true, true]), "st").is_empty());
     }
 }

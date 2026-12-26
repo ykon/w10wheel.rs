@@ -25,6 +25,7 @@ pub mod keys {
     pub const CURSOR_CHANGE: &str = "cursorChange";
     pub const HORIZONTAL_SCROLL: &str = "horizontalScroll";
     pub const REVERSE_SCROLL: &str = "reverseScroll";
+    pub const REVERSE_HORIZONTAL_SCROLL: &str = "reverseHorizontalScroll";
     pub const QUICK_FIRST: &str = "quickFirst";
     pub const QUICK_TURN: &str = "quickTurn";
     pub const ACCEL_TABLE: &str = "accelTable";
@@ -49,6 +50,8 @@ pub mod keys {
     pub const SCROLL_LOCKTIME: &str = "scrollLocktime";
     pub const VERTICAL_THRESHOLD: &str = "verticalThreshold";
     pub const HORIZONTAL_THRESHOLD: &str = "horizontalThreshold";
+    pub const VERTICAL_SCROLL_SPEED: &str = "verticalScrollSpeed";
+    pub const HORIZONTAL_SCROLL_SPEED: &str = "horizontalScrollSpeed";
     pub const WHEEL_DELTA: &str = "wheelDelta";
     pub const V_WHEEL_MOVE: &str = "vWheelMove";
     pub const H_WHEEL_MOVE: &str = "hWheelMove";
@@ -67,6 +70,8 @@ pub const POLL_TIMEOUT_RANGE: RangeInclusive<i32> = 50..=500;
 pub const SCROLL_LOCKTIME_RANGE: RangeInclusive<i32> = 150..=500;
 pub const VERTICAL_THRESHOLD_RANGE: RangeInclusive<i32> = 0..=500;
 pub const HORIZONTAL_THRESHOLD_RANGE: RangeInclusive<i32> = 0..=500;
+/// Of the vertical and of the horizontal scroll (percent)
+pub const SCROLL_SPEED_RANGE: RangeInclusive<i32> = 10..=200;
 pub const WHEEL_DELTA_RANGE: RangeInclusive<i32> = 10..=500;
 pub const V_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
 pub const H_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
@@ -344,7 +349,10 @@ pub struct Config {
     pub real_wheel_mode: bool,
     pub cursor_change: bool,
     pub horizontal_scroll: bool,
+    /// Of the vertical scroll
     pub reverse_scroll: bool,
+    /// As reverse_scroll in a file without it: that was of both directions before
+    pub reverse_horizontal_scroll: bool,
     pub quick_first: bool,
     pub quick_turn: bool,
     pub accel_table: bool,
@@ -374,6 +382,9 @@ pub struct Config {
     pub scroll_locktime: i32,
     pub vertical_threshold: i32,
     pub horizontal_threshold: i32,
+    /// The speeds of the scroll in percent (not in Real Wheel Mode)
+    pub vertical_scroll_speed: i32,
+    pub horizontal_scroll_speed: i32,
     pub wheel_delta: i32,
     pub v_wheel_move: i32,
     pub h_wheel_move: i32,
@@ -408,6 +419,7 @@ impl Config {
             cursor_change: true,
             horizontal_scroll: true,
             reverse_scroll: false,
+            reverse_horizontal_scroll: false,
             quick_first: false,
             quick_turn: false,
             accel_table: true,
@@ -431,6 +443,8 @@ impl Config {
             scroll_locktime: 200,
             vertical_threshold: 0,
             horizontal_threshold: 75,
+            vertical_scroll_speed: 100,
+            horizontal_scroll_speed: 100,
             wheel_delta: 120,
             v_wheel_move: 60,
             h_wheel_move: 60,
@@ -493,6 +507,13 @@ impl Config {
         apply_bool(map, keys::CURSOR_CHANGE, &mut config.cursor_change);
         apply_bool(map, keys::HORIZONTAL_SCROLL, &mut config.horizontal_scroll);
         apply_bool(map, keys::REVERSE_SCROLL, &mut config.reverse_scroll);
+        // Missing or invalid: as reverseScroll
+        config.reverse_horizontal_scroll = config.reverse_scroll;
+        apply_bool(
+            map,
+            keys::REVERSE_HORIZONTAL_SCROLL,
+            &mut config.reverse_horizontal_scroll,
+        );
         apply_bool(map, keys::QUICK_FIRST, &mut config.quick_first);
         apply_bool(map, keys::QUICK_TURN, &mut config.quick_turn);
         apply_bool(map, keys::ACCEL_TABLE, &mut config.accel_table);
@@ -539,6 +560,18 @@ impl Config {
             keys::HORIZONTAL_THRESHOLD,
             HORIZONTAL_THRESHOLD_RANGE,
             &mut config.horizontal_threshold,
+        );
+        apply_int(
+            map,
+            keys::VERTICAL_SCROLL_SPEED,
+            SCROLL_SPEED_RANGE,
+            &mut config.vertical_scroll_speed,
+        );
+        apply_int(
+            map,
+            keys::HORIZONTAL_SCROLL_SPEED,
+            SCROLL_SPEED_RANGE,
+            &mut config.horizontal_scroll_speed,
         );
         apply_int(
             map,
@@ -630,6 +663,7 @@ impl Config {
             (keys::CURSOR_CHANGE, self.cursor_change),
             (keys::HORIZONTAL_SCROLL, self.horizontal_scroll),
             (keys::REVERSE_SCROLL, self.reverse_scroll),
+            (keys::REVERSE_HORIZONTAL_SCROLL, self.reverse_horizontal_scroll),
             (keys::QUICK_FIRST, self.quick_first),
             (keys::QUICK_TURN, self.quick_turn),
             (keys::ACCEL_TABLE, self.accel_table),
@@ -657,6 +691,8 @@ impl Config {
             (keys::SCROLL_LOCKTIME, self.scroll_locktime),
             (keys::VERTICAL_THRESHOLD, self.vertical_threshold),
             (keys::HORIZONTAL_THRESHOLD, self.horizontal_threshold),
+            (keys::VERTICAL_SCROLL_SPEED, self.vertical_scroll_speed),
+            (keys::HORIZONTAL_SCROLL_SPEED, self.horizontal_scroll_speed),
             (keys::WHEEL_DELTA, self.wheel_delta),
             (keys::V_WHEEL_MOVE, self.v_wheel_move),
             (keys::H_WHEEL_MOVE, self.h_wheel_move),
@@ -791,6 +827,7 @@ mod tests {
         assert!(cfg.cursor_change);
         assert!(cfg.horizontal_scroll);
         assert!(!cfg.reverse_scroll);
+        assert!(!cfg.reverse_horizontal_scroll);
         assert!(!cfg.quick_first);
         assert!(!cfg.quick_turn);
         assert!(cfg.accel_table);
@@ -823,7 +860,7 @@ mod tests {
         assert!(cfg.reinstall_hooks);
 
         let serialized = cfg.to_property_map();
-        assert_eq!(serialized.len(), 41);
+        assert_eq!(serialized.len(), 44);
         assert!(!serialized.contains_key("passMode"));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_THRESHOLD));
         assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_MULTIPLIER));
@@ -1024,6 +1061,51 @@ mod tests {
         assert_eq!(map.get("inertialScroll").map(String::as_str), Some("true"));
         assert_eq!(map.get("inertialScrollStrength").map(String::as_str), Some("2"));
         assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
+    }
+
+    #[test]
+    fn scroll_speeds_are_loaded_an_invalid_one_is_its_default_and_stored_as_set() {
+        let load = |vertical: &str, horizontal: &str| {
+            let map = [
+                ("verticalScrollSpeed", vertical),
+                ("horizontalScrollSpeed", horizontal),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into();
+            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
+            (cfg.vertical_scroll_speed, cfg.horizontal_scroll_speed)
+        };
+        let default = Config::default();
+        assert_eq!((default.vertical_scroll_speed, default.horizontal_scroll_speed), (100, 100));
+        assert_eq!(load("10", "200"), (10, 200));
+        // Not only the tens of the slider
+        assert_eq!(load("75", "123"), (75, 123));
+        for speed in ["9", "201", "fast", "-50"] {
+            assert_eq!(load(speed, "50"), (100, 50));
+            assert_eq!(load("50", speed), (50, 100));
+        }
+
+        let cfg = Config { vertical_scroll_speed: 40, horizontal_scroll_speed: 150, ..default };
+        let map = cfg.to_property_map();
+        assert_eq!(map.get("verticalScrollSpeed").map(String::as_str), Some("40"));
+        assert_eq!(map.get("horizontalScrollSpeed").map(String::as_str), Some("150"));
+        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
+    }
+
+    #[test]
+    fn the_horizontal_scroll_is_reversed_as_the_vertical_one_unless_the_file_says() {
+        let load = |pairs: &[(&str, &str)]| {
+            let map = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
+            (cfg.reverse_scroll, cfg.reverse_horizontal_scroll)
+        };
+        let (vertical, horizontal) = ("reverseScroll", "reverseHorizontalScroll");
+        assert_eq!(load(&[]), (false, false));
+        assert_eq!(load(&[(vertical, "true")]), (true, true));
+        assert_eq!(load(&[(vertical, "true"), (horizontal, "yes")]), (true, true));
+        assert_eq!(load(&[(horizontal, "")]), (false, false));
+        assert_eq!(load(&[(vertical, "true"), (horizontal, "false")]), (true, false));
+        assert_eq!(load(&[(horizontal, "True")]), (false, true));
     }
 
     #[test]
