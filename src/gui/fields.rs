@@ -502,6 +502,8 @@ struct Card {
     /// None: the card of a setting
     note: Option<NoteOf>,
     items: Vec<CardItem>,
+    /// The last of its group of settings: more space after it (is_after_gap)
+    gap_after: bool,
 }
 
 /// The settings a note is of: it is shown with any of them (e.g. found by the search)
@@ -533,6 +535,19 @@ fn is_shown_in(cards: &[Card], card_ix: usize, item: &CardItem, search: &Search)
         Some(NoteOf::Above(count)) => &cards[card_ix.saturating_sub(count)..card_ix],
     };
     item.used && settings.iter().any(|card| card.is_setting_shown(search))
+}
+
+/// Whether more space is before the card at card_ix, itself shown: the first one shown of its group
+/// of settings, after another group. Not before a note (e.g. all the settings of the last group not
+/// shown), and none while the search shows some of the cards only.
+fn is_after_gap(cards: &[Card], card_ix: usize, search: &Search) -> bool {
+    let is_shown = |ix: &usize| cards[*ix].items.iter().any(|item| is_shown_in(cards, *ix, item, search));
+    search.whole_page
+        && cards[card_ix].note.is_none()
+        && (0..card_ix)
+            .rev()
+            .find(is_shown)
+            .is_some_and(|before| cards[before..card_ix].iter().any(|card| card.gap_after))
 }
 
 impl CardItem {
@@ -630,8 +645,13 @@ impl Section {
                     })
                     .collect();
                 let variant = if card.note.is_none() { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
-                (!items.is_empty())
-                    .then(|| GroupBox::new().id(("card", card_ix)).with_variant(variant).children(items))
+                (!items.is_empty()).then(|| {
+                    GroupBox::new()
+                        .id(("card", card_ix))
+                        .with_variant(variant)
+                        .when(is_after_gap(&cards, card_ix, &searched), |this| this.mt_3())
+                        .children(items)
+                })
             });
             v_flex().gap_3().children(shown.collect::<Vec<_>>())
         });
@@ -658,7 +678,7 @@ impl Cards {
     }
 
     fn push(mut self, note: Option<NoteOf>, used: bool, item: SettingItem) -> Self {
-        self.section().cards.push(Card { note, items: vec![CardItem { used, item }] });
+        self.section().cards.push(Card { note, items: vec![CardItem { used, item }], gap_after: false });
         self
     }
 
@@ -701,6 +721,14 @@ impl Cards {
         self.push(Some(NoteOf::Above(count)), true, item)
     }
 
+    /// More space after the card just added: another group of settings follows
+    pub fn gap(mut self) -> Self {
+        if let Some(card) = self.section().cards.last_mut() {
+            card.gap_after = true;
+        }
+        self
+    }
+
     /// The cards of another part of the page, after these
     pub fn group(mut self, other: Cards) -> Self {
         self.section().cards.extend(other.sections.into_iter().flat_map(|section| section.cards));
@@ -716,7 +744,7 @@ impl Cards {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cards, Search, is_shown, is_shown_in};
+    use super::{Cards, Search, is_after_gap, is_shown, is_shown_in};
     use gpui_kit::component::setting::SettingItem;
     use gpui_kit::div;
 
@@ -788,5 +816,39 @@ mod tests {
         assert_eq!(shown(&cards, "threshold"), [(5, 0), page_note]);
         // Nothing found: no note alone
         assert_eq!(shown(&cards, "cursor"), []);
+    }
+
+    /// The cards shown with more space before them
+    fn after_gaps(cards: &Cards, query: &'static str) -> Vec<usize> {
+        let mut shown: Vec<_> = shown(cards, query).into_iter().map(|(card_ix, _)| card_ix).collect();
+        shown.dedup();
+        shown.retain(|card_ix| is_after_gap(&cards.sections[0].cards, *card_ix, &search(query)));
+        shown
+    }
+
+    #[test]
+    fn the_groups_of_settings_shown_are_apart_not_while_searching() {
+        // used: whether the settings of the groups after the first have a use
+        let cards = |used: [bool; 3]| {
+            Cards::default()
+                .card(item("First"))
+                .gap()
+                .card_if(used[0], item("Second"))
+                .card_if(used[1], item("Third"))
+                .gap()
+                .group(Cards::default().card_if(used[2], item("Last")).note(item("")))
+        };
+        assert_eq!(after_gaps(&cards([true, true, true]), ""), [1, 3]);
+        // The page found by its name: as without a search
+        assert_eq!(after_gaps(&cards([true, true, true]), "wheel mode"), [1, 3]);
+        assert_eq!(after_gaps(&cards([false, true, true]), ""), [2, 3]);
+        // One space, not two, without the group between
+        assert_eq!(after_gaps(&cards([false, false, true]), ""), [3]);
+        // None before the note alone
+        assert_eq!(after_gaps(&cards([true, true, false]), ""), [1]);
+        assert!(after_gaps(&cards([false, false, false]), "").is_empty());
+        // Found in several groups
+        assert_eq!(shown(&cards([true, true, true]), "st"), [(0, 0), (3, 0), (4, 0)]);
+        assert!(after_gaps(&cards([true, true, true]), "st").is_empty());
     }
 }

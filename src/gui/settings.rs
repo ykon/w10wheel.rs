@@ -513,7 +513,7 @@ impl SettingsView {
         );
 
         let restarting = cx.global::<AppState>().restarting_admin;
-        let mut cards = Cards::new(tr(lang, PAGE_TITLES[0])).card(language).card(priority);
+        let mut cards = Cards::new(tr(lang, PAGE_TITLES[0])).card(language).card(priority).gap();
         if !is_process_elevated() {
             cards = cards.card(SettingItem::render(move |_, _, cx| {
                 v_flex()
@@ -608,7 +608,7 @@ impl SettingsView {
         .keywords([title, tip]);
 
         let _ = cfg;
-        cards.card(autostart)
+        cards.gap().card(autostart)
     }
 
     fn trigger_page(&self, lang: UiLanguage, cx: &App) -> Cards {
@@ -742,6 +742,7 @@ impl SettingsView {
             .note_if(status.is_some(), note(Note::Warning, status.unwrap_or_default()))
             .group(mouse)
             .group(keyboard)
+            .gap()
             .group(times)
     }
 }
@@ -846,6 +847,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     true,
                 )),
         )
+        .gap()
         // Not used in Real Wheel Mode: told by the note under them
         .group(
             Cards::default()
@@ -898,6 +900,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     tr(lang, "The scroll speed and Inertial Scroll are not used while Real Wheel Mode is enabled"),
                 )),
         )
+        .gap()
         .group(
             Cards::default()
                 .card(number(
@@ -1042,6 +1045,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c, v| c.real_wheel_mode = v,
                     true,
                 ))
+                .gap()
                 .card_if(rw, number(
                     "wheelDelta",
                     lang,
@@ -1072,6 +1076,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c, v| c.h_wheel_move = v,
                     rw && cfg.horizontal_scroll,
                 ))
+                .gap()
                 .card_if(rw, check_setting(
                     "quickFirst",
                     lang,
@@ -1093,6 +1098,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
                     rw,
                 )),
         )
+        .gap()
         // The vertical wheel only. Checking it, choosing a sound or changing the volume plays a
         // click.
         .group(
@@ -1179,6 +1185,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> Cards {
                     mutate_config(cx, |c| c.vh_adjuster_method = method);
                 },
             ))
+            .gap()
             .card_if(vha_active, check_setting(
                 "firstPreferVertical",
                 lang,
