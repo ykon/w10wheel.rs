@@ -630,7 +630,7 @@ impl Section {
                                 {
                                     scroll_to.set(None);
                                     // With the padding of the card
-                                    window.request_autoscroll(bounds.dilate(px(16.)));
+                                    window.request_autoscroll(bounds.dilate(px(12.)));
                                 }
                             })
                             .id(("item", ix))
@@ -644,11 +644,14 @@ impl Section {
                             .child(item.render(options, window, cx))
                     })
                     .collect();
-                let variant = if card.note.is_none() { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
+                let filled = card.note.is_none();
+                let variant = if filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
                 (!items.is_empty()).then(|| {
                     GroupBox::new()
                         .id(("card", card_ix))
                         .with_variant(variant)
+                        // As W10Wheel.NET (16 px on all sides by default)
+                        .when(filled, |this| this.content_style(StyleRefinement::default().px_3().py_2()))
                         .when(is_after_gap(&cards, card_ix, &searched), |this| this.mt_3())
                         .children(items)
                 })
