@@ -279,7 +279,10 @@ fn add_programs(kind: ListKind, chosen: Vec<String>, cx: &mut App) {
 
 fn add_from_window(kind: ListKind, title: &'static str, cx: &mut App) {
     let profile = cx.global::<AppState>().store.selected_profile().to_owned();
+    // From now until they are added: not switched to other properties just before the picker
+    let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
+        let _shown = shown;
         let chosen = windows_picker::pick(cx, title).await;
         cx.update(|cx| {
             if same_profile(cx, &profile) {
