@@ -88,11 +88,12 @@ pub(crate) fn is_shown() -> bool {
     SHOWN.get() > 0
 }
 
-/// Counts a dialog as shown until it is dropped with it
-struct Shown;
+/// Counts a dialog as shown until it is dropped with it. Also held by a task that will show one: it
+/// runs later.
+pub(crate) struct Shown;
 
 impl Shown {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         SHOWN.set(SHOWN.get() + 1);
         Self
     }

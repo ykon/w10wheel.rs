@@ -22,7 +22,7 @@ use w10wheel::locale::{
 use w10wheel::properties::{DEFAULT_PROFILE, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
-use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
+use w10wheel::{ipc, is_process_elevated, notch_sound, set_process_priority};
 
 use super::dialog::{self, Level, Message};
 use gpui_kit::component::group_box::GroupBoxVariant;
@@ -1325,13 +1325,17 @@ pub(crate) fn switch_profile(cx: &mut App, target: String) {
         load_profile(cx, &target);
         return;
     };
+    // From now until the switch is over: a command taken with this one is not to ask too
+    let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
         let answer = dialog::ask(cx, message.buttons([tr(lang, "Switch"), tr(lang, "Cancel")])).await;
         cx.update(|cx| {
-            if answer.button == Some(0) && same_profile(cx, &from) {
+            // Not if the exit was asked during the question
+            if answer.button == Some(0) && !ipc::is_exit_requested() && same_profile(cx, &from) {
                 load_profile(cx, &target);
             }
         });
+        drop(shown);
     })
     .detach();
 }
