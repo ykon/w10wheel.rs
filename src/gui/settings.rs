@@ -920,7 +920,8 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c, v| c.horizontal_threshold = v,
                     cfg.horizontal_scroll && !vha_active,
                 ))
-                .note(note(
+                // Of the thresholds: as the note above
+                .note_of(2, note(
                     Note::Info,
                     tr(lang, "The thresholds are not used while VH Adjuster is enabled"),
                 )),
