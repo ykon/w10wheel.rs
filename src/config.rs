@@ -71,7 +71,7 @@ pub const SCROLL_LOCKTIME_RANGE: RangeInclusive<i32> = 150..=500;
 pub const VERTICAL_THRESHOLD_RANGE: RangeInclusive<i32> = 0..=500;
 pub const HORIZONTAL_THRESHOLD_RANGE: RangeInclusive<i32> = 0..=500;
 /// Of the vertical and of the horizontal scroll (percent)
-pub const SCROLL_SPEED_RANGE: RangeInclusive<i32> = 10..=300;
+pub const SCROLL_SPEED_RANGE: RangeInclusive<i32> = 10..=200;
 pub const WHEEL_DELTA_RANGE: RangeInclusive<i32> = 10..=500;
 pub const V_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
 pub const H_WHEEL_MOVE_RANGE: RangeInclusive<i32> = 10..=500;
@@ -1077,18 +1077,18 @@ mod tests {
         };
         let default = Config::default();
         assert_eq!((default.vertical_scroll_speed, default.horizontal_scroll_speed), (100, 100));
-        assert_eq!(load("10", "300"), (10, 300));
+        assert_eq!(load("10", "200"), (10, 200));
         // Not only the tens of the slider
         assert_eq!(load("75", "123"), (75, 123));
-        for speed in ["9", "301", "fast", "-50"] {
+        for speed in ["9", "201", "fast", "-50"] {
             assert_eq!(load(speed, "50"), (100, 50));
             assert_eq!(load("50", speed), (50, 100));
         }
 
-        let cfg = Config { vertical_scroll_speed: 40, horizontal_scroll_speed: 250, ..default };
+        let cfg = Config { vertical_scroll_speed: 40, horizontal_scroll_speed: 150, ..default };
         let map = cfg.to_property_map();
         assert_eq!(map.get("verticalScrollSpeed").map(String::as_str), Some("40"));
-        assert_eq!(map.get("horizontalScrollSpeed").map(String::as_str), Some("250"));
+        assert_eq!(map.get("horizontalScrollSpeed").map(String::as_str), Some("150"));
         assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
     }
 

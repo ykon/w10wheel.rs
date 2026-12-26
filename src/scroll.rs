@@ -868,7 +868,7 @@ mod tests {
 
         // From -6 to 8, in no order
         let moves: Vec<i32> = (0..200).map(|i| (i * i * 7 + i * 3) % 15 - 6).collect();
-        for speed in (10..=300).step_by(10).chain([75]) {
+        for speed in (10..=200).step_by(10).chain([75]) {
             let cfg = at_speeds_without_accel(speed, speed);
             let expected = moves.iter().sum::<i32>() * speed;
             for sent in [scroll_down(&cfg, &moves), scroll_right(&cfg, &moves)] {
@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn a_higher_speed_sends_more() {
         // 2.6 by the accel table, sent as 2: a speed of 90 must not send more than 100 does
-        let totals: Vec<i32> = (10..=300)
+        let totals: Vec<i32> = (10..=200)
             .step_by(10)
             .map(|speed| scroll_down(&at_speeds(speed, 100), &[2; 50]).iter().sum())
             .collect();
@@ -911,12 +911,12 @@ mod tests {
         let usual = sent_at(100);
         assert!(!usual.0.is_empty() && !usual.1.is_empty());
         assert_eq!(sent_at(10), usual);
-        assert_eq!(sent_at(300), usual);
+        assert_eq!(sent_at(200), usual);
     }
 
     #[test]
     fn the_thresholds_and_vh_adjuster_are_of_the_moves_whatever_the_speeds() {
-        for speed in [10, 300] {
+        for speed in [10, 200] {
             let cfg = ScrollConfig {
                 vertical_threshold: 20,
                 horizontal_threshold: 30,
@@ -925,7 +925,7 @@ mod tests {
             assert_eq!(scroll(&cfg, &[(30, 20)]), (vec![], vec![]));
             assert_eq!(scroll(&cfg, &[(31, 21)]), (vec![-(21 * speed / 100)], vec![31 * speed / 100]));
         }
-        let cfg = ScrollConfig { vh_adjuster_mode: true, ..at_speeds_without_accel(10, 300) };
+        let cfg = ScrollConfig { vh_adjuster_mode: true, ..at_speeds_without_accel(10, 200) };
         assert_eq!(scroll(&cfg, &[(10, 20)]), (vec![-2], vec![]));
     }
 
@@ -941,11 +941,11 @@ mod tests {
             let side = if reversed { -1 } else { 1 };
             for d in [side, -side] {
                 let turn = d * side;
-                // M5: 12000, 36000 at 300
-                assert_eq!(scroll_down(&at(100), &[turn * 2500]), [d * 12000]);
-                let moves = [turn * 2500, turn];
-                assert_eq!(scroll_down(&at(300), &moves), [d * LARGEST, d * 3]);
-                assert_eq!(scroll_right(&at(300), &moves), [d * LARGEST, d * 3]);
+                // M5: 19200, 38400 at 200
+                assert_eq!(scroll_down(&at(100), &[turn * 4000]), [d * 19200]);
+                let moves = [turn * 4000, turn];
+                assert_eq!(scroll_down(&at(200), &moves), [d * LARGEST, d * 2]);
+                assert_eq!(scroll_right(&at(200), &moves), [d * LARGEST, d * 2]);
                 // At 100 too, and the largest move of all
                 let moves = [turn * 10000, turn * i32::MAX];
                 assert_eq!(scroll_down(&at(100), &moves), [d * LARGEST; 2]);
@@ -960,11 +960,11 @@ mod tests {
                 thresholds: vec![1, 5],
                 multipliers: vec![100.0, 1e12],
             },
-            ..at_speeds(300, 300)
+            ..at_speeds(200, 200)
         };
         for d in [1, -1] {
-            assert_eq!(scroll_down(&cfg, &[d, d * 5]), [d * 300, d * LARGEST]);
-            assert_eq!(scroll_right(&cfg, &[d, d * 5]), [d * 300, d * LARGEST]);
+            assert_eq!(scroll_down(&cfg, &[d, d * 5]), [d * 200, d * LARGEST]);
+            assert_eq!(scroll_right(&cfg, &[d, d * 5]), [d * 200, d * LARGEST]);
         }
     }
 

@@ -2420,7 +2420,7 @@ reverseScroll=true
     fn reset_to_defaults_sets_back_the_speeds_and_both_reverse_scrolls() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = profile_path(dir.path(), DEFAULT_PROFILE);
-        fs::write(&path, "reverseScroll=true\r\nverticalScrollSpeed=50\r\nhorizontalScrollSpeed=300\r\n")?;
+        fs::write(&path, "reverseScroll=true\r\nverticalScrollSpeed=50\r\nhorizontalScrollSpeed=200\r\n")?;
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.config().reverse_horizontal_scroll);

@@ -256,8 +256,8 @@ fn it_goes_on_at_the_speed_of_its_direction_not_taken_twice() {
     };
     // A little less than the proportion at a low speed: it ends at the same speed. None at all if it
     // starts below that.
-    for (strength, ways) in [(1, [0, 11, 27, 88]), (5, [2, 48, 106, 335])] {
-        for (speed, way) in [10, 50, 100, 300].into_iter().zip(ways) {
+    for (strength, ways) in [(1, [0, 11, 27, 57]), (5, [2, 48, 106, 220])] {
+        for (speed, way) in [10, 50, 100, 200].into_iter().zip(ways) {
             let vertical = total(Vertical, strength, speed, 100);
             let horizontal = total(Horizontal, strength, 100, speed);
             assert!((way - 1..=way + 1).contains(&vertical), "{strength}, {speed}: {vertical}");
