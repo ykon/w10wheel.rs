@@ -114,8 +114,9 @@ pub(crate) enum Command {
     Pause(bool),
     /// A setting changed in the settings dialog
     Config(Box<EngineConfig>),
-    /// The properties loaded (Reload, switching, adding, deleting or resetting them)
-    Load(Box<EngineConfig>),
+    /// The properties loaded (Reload, switching, adding, deleting or resetting them), with the
+    /// number of the load
+    Load(Box<EngineConfig>, u32),
     InitState,
     /// Installs the hooks again (after a resume or an unlock), to be first in the chain again
     ReinstallHooks,

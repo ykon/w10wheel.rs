@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 
 use w10wheel::cli::IpcCommand;
 use w10wheel::{
-    IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
+    HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
     SCROLL_ACTIVITY_MESSAGE, ScrollAxis, ipc,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -39,8 +39,7 @@ pub(crate) enum HostEvent {
     Unlock,
     Suspend,
     Resume { automatic: bool },
-    /// The Win32 error, and whether it was for a load of the properties
-    KeyboardHookFailed { error: i32, on_load: bool },
+    KeyboardHookFailed(HookFailure),
     MouseHookFailed { error: i32 },
     /// The registration for the lock and unlock is tried again (see HostWindow::create)
     RetrySessionNotification,
@@ -217,10 +216,7 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
             return 0;
         }
         KEYBOARD_HOOK_FAILED_MESSAGE => {
-            send(HostEvent::KeyboardHookFailed {
-                error: wparam as u32 as i32,
-                on_load: lparam == w10wheel::KEYBOARD_HOOK_FAILED_ON_LOAD,
-            });
+            send(HostEvent::KeyboardHookFailed(HookFailure::from_params(wparam, lparam)));
             return 0;
         }
         MOUSE_HOOK_FAILED_MESSAGE => {

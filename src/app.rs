@@ -17,7 +17,7 @@ use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE, find_listed_profile};
 use w10wheel::remap::RemapStore;
 use w10wheel::{
-    AdminStartResult, EngineConfig, EngineControl, InputEngine, InstanceLock,
+    AdminStartResult, EngineConfig, EngineControl, HookFailure, InputEngine, InstanceLock,
     allow_setting_change_message, allow_taskbar_created_message, ipc, is_process_elevated,
     restart_as_admin, set_process_priority, system_ui_language,
 };
@@ -52,6 +52,8 @@ pub(crate) struct AppState {
     /// Counted at each load (apply_load): the number boxes show the loaded values, even one being
     /// edited
     pub loads: u64,
+    /// Counted at each load given to the hook thread, also when properties are added (HookFailure::load)
+    engine_loads: u32,
     pub control: EngineControl,
     engine: Option<InputEngine>,
     /// Shared by all the properties: loaded at startup only, as .NET
@@ -94,8 +96,9 @@ impl AppState {
     }
 
     /// As apply_load, the priority left as it is (the properties added, a copy of the selected)
-    pub fn load_engine_config(&self) {
-        let _ = self.control.load_config(EngineConfig::from_store(&self.store));
+    pub fn load_engine_config(&mut self) {
+        self.engine_loads = self.engine_loads.wrapping_add(1);
+        let _ = self.control.load_config(EngineConfig::from_store(&self.store), self.engine_loads);
     }
 
     /// A setting changed (or a list of programs): applied at once (a scroll goes on, with most of
@@ -373,6 +376,7 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
             resume_seen: false,
             reinstall_generation: 0,
             loads: 0,
+            engine_loads: 0,
             session_tries: 0,
             host,
             _lock: lock,
@@ -673,7 +677,7 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
             }
             schedule_reinstall_hooks(cx);
         }
-        HostEvent::KeyboardHookFailed { error, on_load } => keyboard_hook_failed(cx, error, on_load),
+        HostEvent::KeyboardHookFailed(failure) => keyboard_hook_failed(cx, failure),
         HostEvent::MouseHookFailed { error } => {
             // Exiting: nothing to show
             if ipc::is_exit_requested() {
@@ -741,8 +745,14 @@ fn schedule_reinstall_hooks(cx: &mut App) {
 
 /// The keyboard hook could not be installed (at startup, at a load, or turned on): the keyboard
 /// trigger is turned off and the error shown, as .NET does
-fn keyboard_hook_failed(cx: &mut App, error: i32, on_load: bool) {
+fn keyboard_hook_failed(cx: &mut App, failure: HookFailure) {
+    let HookFailure { error, on_load, load } = failure;
     let state = cx.global_mut::<AppState>();
+    // Of the settings before the last load (e.g. of the properties switched from): that load installs
+    // the hook again, and tells its own failure
+    if load != state.engine_loads {
+        return;
+    }
     // Reported again before the setting reached the hook thread: told once
     if !state.store.config().keyboard_hook {
         return;
