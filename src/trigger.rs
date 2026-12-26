@@ -2558,6 +2558,9 @@ mod tests {
         config.scroll.real_wheel_mode = true;
         config.scroll.v_wheel_move = 10;
         config.scroll.reverse_scroll = true;
+        config.scroll.reverse_horizontal_scroll = true;
+        config.scroll.vertical_scroll_speed = 50;
+        config.scroll.horizontal_scroll_speed = 50;
         config.scroll.swap_scroll = true;
         config.scroll.vertical_threshold = 100;
         config.scroll.accel_table = true;

@@ -4,6 +4,9 @@ use crate::config::{
 
 const MAX_NOTCHES_PER_PACKET: usize = 256;
 
+/// The largest delta a wheel message holds (16 bits, signed): a larger one could turn the other way
+const MAX_DELTA: i64 = i16::MAX as i64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum ScrollAxis {
@@ -34,9 +37,12 @@ pub struct ScrollConfig {
     pub cursor_change: bool,
     pub horizontal_scroll: bool,
     pub reverse_scroll: bool,
+    pub reverse_horizontal_scroll: bool,
     pub swap_scroll: bool,
     pub vertical_threshold: i32,
     pub horizontal_threshold: i32,
+    pub vertical_scroll_speed: i32,
+    pub horizontal_scroll_speed: i32,
     pub accel_table: bool,
     pub accel_multiplier: AccelPreset,
     pub custom_accel_table: bool,
@@ -68,9 +74,12 @@ impl ScrollConfig {
             cursor_change: config.cursor_change,
             horizontal_scroll: config.horizontal_scroll,
             reverse_scroll: config.reverse_scroll,
+            reverse_horizontal_scroll: config.reverse_horizontal_scroll,
             swap_scroll: config.swap_scroll,
             vertical_threshold: config.vertical_threshold,
             horizontal_threshold: config.horizontal_threshold,
+            vertical_scroll_speed: config.vertical_scroll_speed,
+            horizontal_scroll_speed: config.horizontal_scroll_speed,
             accel_table: config.accel_table,
             accel_multiplier: config.accel_multiplier,
             custom_accel_table: config.custom_accel_table,
@@ -189,6 +198,9 @@ pub struct ScrollSession {
     hw_count: i64,
     v_last_move: MoveDirection,
     h_last_move: MoveDirection,
+    /// What is left of the deltas by the scroll speeds (by_speed)
+    v_speed_rest: i64,
+    h_speed_rest: i64,
     fixed_vhd: Option<ScrollAxis>,
     latest_vhd: Option<ScrollAxis>,
     cursor_axis: Option<ScrollAxis>,
@@ -201,6 +213,8 @@ impl ScrollSession {
             hw_count: initial_wheel_count(config.h_wheel_move, config.quick_first),
             v_last_move: MoveDirection::Zero,
             h_last_move: MoveDirection::Zero,
+            v_speed_rest: 0,
+            h_speed_rest: 0,
             fixed_vhd: None,
             latest_vhd: None,
             cursor_axis: None,
@@ -347,16 +361,12 @@ impl ScrollSession {
                 WheelEvent::Vertical,
             );
         } else {
-            let raw = if config.accel_table {
-                apply_accel(d, config)
-            } else {
-                d
-            };
-            let delta = if config.reverse_scroll {
-                raw
-            } else {
-                raw.saturating_neg()
-            };
+            let sped = by_speed(
+                accelerated(d, config),
+                config.vertical_scroll_speed,
+                &mut self.v_speed_rest,
+            );
+            let delta = if config.reverse_scroll { sped } else { -sped };
             if delta != 0 {
                 events.push(WheelEvent::Vertical(delta));
             }
@@ -373,7 +383,7 @@ impl ScrollSession {
             } else {
                 -config.wheel_delta
             };
-            let delta = if config.reverse_scroll { -base } else { base };
+            let delta = if config.reverse_horizontal_scroll { -base } else { base };
             emit_real_wheel(
                 d,
                 &mut self.hw_count,
@@ -385,16 +395,12 @@ impl ScrollSession {
                 WheelEvent::Horizontal,
             );
         } else {
-            let raw = if config.accel_table {
-                apply_accel(d, config)
-            } else {
-                d
-            };
-            let delta = if config.reverse_scroll {
-                raw.saturating_neg()
-            } else {
-                raw
-            };
+            let sped = by_speed(
+                accelerated(d, config),
+                config.horizontal_scroll_speed,
+                &mut self.h_speed_rest,
+            );
+            let delta = if config.reverse_horizontal_scroll { -sped } else { sped };
             if delta != 0 {
                 events.push(WheelEvent::Horizontal(delta));
             }
@@ -474,7 +480,21 @@ pub(crate) fn get_nearest_index(d: i32, thresholds: &[i32]) -> usize {
     thresholds.len().saturating_sub(1)
 }
 
-fn apply_accel(d: i32, config: &ScrollConfig) -> i32 {
+/// The delta to send for a delta at a speed (percent), `rest`: what is left of it (hundredths of a
+/// delta, less than 1, with its sign), added to the next move, or a slow scroll at a low speed would
+/// send nothing. Of the delta as accelerated, a whole number already: at 100 the same is sent as
+/// without a speed, and a lower speed never sends more than a higher one (with the fraction the
+/// acceleration drops, 90 would send more than 100). More than MAX_DELTA is dropped, not left.
+fn by_speed(d: i32, speed: i32, rest: &mut i64) -> i32 {
+    let total = i64::from(d) * i64::from(speed) + *rest;
+    *rest = total % 100;
+    (total / 100).clamp(-MAX_DELTA, MAX_DELTA) as i32
+}
+
+fn accelerated(d: i32, config: &ScrollConfig) -> i32 {
+    if !config.accel_table {
+        return d;
+    }
     let (thresholds, multipliers) = config.active_accel_table();
     let idx = get_nearest_index(d, thresholds);
     ((d as f64) * multipliers[idx]) as i32
@@ -504,8 +524,9 @@ mod tests {
             vec![WheelEvent::Vertical(10), WheelEvent::Horizontal(76)]
         );
 
-        // Reverse flips both axes.
+        // Reversed, both axes.
         cfg.reverse_scroll = true;
+        cfg.reverse_horizontal_scroll = true;
         assert_eq!(
             session.process_raw_motion(80, 10, &cfg),
             vec![WheelEvent::Vertical(10), WheelEvent::Horizontal(-80)]
@@ -513,6 +534,7 @@ mod tests {
 
         // Swap exchanges x and y BEFORE thresholds and emitters.
         cfg.reverse_scroll = false;
+        cfg.reverse_horizontal_scroll = false;
         cfg.swap_scroll = true;
         cfg.vertical_threshold = 2;
         cfg.horizontal_threshold = 5;
@@ -670,6 +692,7 @@ mod tests {
         cfg.quick_first = true;
         cfg.quick_turn = true;
         cfg.reverse_scroll = true;
+        cfg.reverse_horizontal_scroll = true;
         let mut quick = ScrollSession::new(&cfg);
         // Any 1px move triggers first notch immediately; reverse flips signs.
         assert_eq!(
@@ -782,5 +805,205 @@ mod tests {
             s.process_raw_motion(16, 0, &cfg),
             vec![WheelEvent::Horizontal(120)]
         );
+    }
+
+    /// A scroll with these moves: the deltas of the vertical and of the horizontal wheel
+    fn scroll(cfg: &ScrollConfig, moves: &[(i32, i32)]) -> (Vec<i32>, Vec<i32>) {
+        let mut session = ScrollSession::new(cfg);
+        let (mut v, mut h) = (Vec::new(), Vec::new());
+        for &(x, y) in moves {
+            for event in session.process_raw_motion(x, y, cfg) {
+                match event {
+                    WheelEvent::Vertical(d) => v.push(d),
+                    WheelEvent::Horizontal(d) => h.push(d),
+                }
+            }
+        }
+        (v, h)
+    }
+
+    /// Down is negative (as a wheel turned toward the user): the deltas of moves down, as the moves
+    fn scroll_down(cfg: &ScrollConfig, moves: &[i32]) -> Vec<i32> {
+        let moves: Vec<_> = moves.iter().map(|&d| (0, d)).collect();
+        scroll(cfg, &moves).0.into_iter().map(|d| -d).collect()
+    }
+
+    fn scroll_right(cfg: &ScrollConfig, moves: &[i32]) -> Vec<i32> {
+        let moves: Vec<_> = moves.iter().map(|&d| (d, 0)).collect();
+        scroll(cfg, &moves).1
+    }
+
+    /// No threshold, the accel table M5
+    fn at_speeds(vertical: i32, horizontal: i32) -> ScrollConfig {
+        ScrollConfig {
+            horizontal_threshold: 0,
+            vertical_scroll_speed: vertical,
+            horizontal_scroll_speed: horizontal,
+            ..ScrollConfig::default()
+        }
+    }
+
+    fn at_speeds_without_accel(vertical: i32, horizontal: i32) -> ScrollConfig {
+        ScrollConfig { accel_table: false, ..at_speeds(vertical, horizontal) }
+    }
+
+    #[test]
+    fn at_a_speed_of_100_the_deltas_are_those_of_the_accel_table_or_of_the_moves() {
+        let moves = [1, 2, 2, 3, 5, 7, 10, 50, -2, -7];
+        // Whole numbers, what is over is dropped
+        let accelerated = [1, 2, 2, 5, 10, 16, 27, 204, -2, -16];
+        let cfg = at_speeds(100, 100);
+        assert_eq!(scroll_down(&cfg, &moves), accelerated);
+        assert_eq!(scroll_right(&cfg, &moves), accelerated);
+        let cfg = at_speeds_without_accel(100, 100);
+        assert_eq!(scroll_down(&cfg, &moves), moves);
+        assert_eq!(scroll_right(&cfg, &moves), moves);
+    }
+
+    #[test]
+    fn at_any_speed_the_deltas_add_up_to_the_moves_by_it_also_turning_back() {
+        let cfg = at_speeds(50, 10);
+        assert_eq!(scroll_down(&cfg, &[1; 6]), [1, 1, 1]);
+        assert_eq!(scroll_right(&cfg, &[1; 20]), [1, 1]);
+
+        // From -6 to 8, in no order
+        let moves: Vec<i32> = (0..200).map(|i| (i * i * 7 + i * 3) % 15 - 6).collect();
+        for speed in (10..=200).step_by(10).chain([75]) {
+            let cfg = at_speeds_without_accel(speed, speed);
+            let expected = moves.iter().sum::<i32>() * speed;
+            for sent in [scroll_down(&cfg, &moves), scroll_right(&cfg, &moves)] {
+                let sent: i32 = sent.iter().sum();
+                assert!((sent * 100 - expected).abs() < 100, "{speed}: {sent} for {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_higher_speed_sends_more() {
+        // 2.6 by the accel table, sent as 2: a speed of 90 must not send more than 100 does
+        let totals: Vec<i32> = (10..=200)
+            .step_by(10)
+            .map(|speed| scroll_down(&at_speeds(speed, 100), &[2; 50]).iter().sum())
+            .collect();
+        assert_eq!(totals[8..10], [90, 100]);
+        assert!(totals.is_sorted_by(|a, b| a < b), "{totals:?}");
+    }
+
+    #[test]
+    fn each_speed_is_of_its_own_direction_that_of_the_scroll_when_they_are_swapped() {
+        let mut cfg = at_speeds_without_accel(50, 200);
+        // The half left of the vertical scroll is not kept for the next one
+        for _ in 0..2 {
+            assert_eq!(scroll(&cfg, &[(1, 1); 3]), (vec![-1], vec![2, 2, 2]));
+        }
+        cfg.swap_scroll = true;
+        // Moves down: to the right
+        assert_eq!(scroll(&cfg, &[(0, 10)]), (vec![], vec![20]));
+        assert_eq!(scroll(&cfg, &[(10, 0)]), (vec![-5], vec![]));
+    }
+
+    #[test]
+    fn the_speeds_are_not_used_in_real_wheel_mode() {
+        let sent_at = |speed| {
+            let cfg = ScrollConfig { real_wheel_mode: true, ..at_speeds(speed, speed) };
+            scroll(&cfg, &[(13, 13); 20])
+        };
+        let usual = sent_at(100);
+        assert!(!usual.0.is_empty() && !usual.1.is_empty());
+        assert_eq!(sent_at(10), usual);
+        assert_eq!(sent_at(200), usual);
+    }
+
+    #[test]
+    fn the_thresholds_and_vh_adjuster_are_of_the_moves_whatever_the_speeds() {
+        for speed in [10, 200] {
+            let cfg = ScrollConfig {
+                vertical_threshold: 20,
+                horizontal_threshold: 30,
+                ..at_speeds_without_accel(speed, speed)
+            };
+            assert_eq!(scroll(&cfg, &[(30, 20)]), (vec![], vec![]));
+            assert_eq!(scroll(&cfg, &[(31, 21)]), (vec![-(21 * speed / 100)], vec![31 * speed / 100]));
+        }
+        let cfg = ScrollConfig { vh_adjuster_mode: true, ..at_speeds_without_accel(10, 200) };
+        assert_eq!(scroll(&cfg, &[(10, 20)]), (vec![-2], vec![]));
+    }
+
+    #[test]
+    fn no_delta_more_than_a_wheel_message_holds_and_the_rest_of_it_is_not_sent_later() {
+        const LARGEST: i32 = 32767;
+        for reversed in [false, true] {
+            let at = |speed| ScrollConfig {
+                reverse_scroll: reversed,
+                reverse_horizontal_scroll: reversed,
+                ..at_speeds(speed, speed)
+            };
+            let side = if reversed { -1 } else { 1 };
+            for d in [side, -side] {
+                let turn = d * side;
+                // M5: 19200, 38400 at 200
+                assert_eq!(scroll_down(&at(100), &[turn * 4000]), [d * 19200]);
+                let moves = [turn * 4000, turn];
+                assert_eq!(scroll_down(&at(200), &moves), [d * LARGEST, d * 2]);
+                assert_eq!(scroll_right(&at(200), &moves), [d * LARGEST, d * 2]);
+                // At 100 too, and the largest move of all
+                let moves = [turn * 10000, turn * i32::MAX];
+                assert_eq!(scroll_down(&at(100), &moves), [d * LARGEST; 2]);
+                assert_eq!(scroll_right(&at(100), &moves), [d * LARGEST; 2]);
+            }
+        }
+
+        // A custom table with large multipliers keeps the direction
+        let cfg = ScrollConfig {
+            custom_accel_table: true,
+            custom_table: CustomTableState::Loaded {
+                thresholds: vec![1, 5],
+                multipliers: vec![100.0, 1e12],
+            },
+            ..at_speeds(200, 200)
+        };
+        for d in [1, -1] {
+            assert_eq!(scroll_down(&cfg, &[d, d * 5]), [d * 200, d * LARGEST]);
+            assert_eq!(scroll_right(&cfg, &[d, d * 5]), [d * 200, d * LARGEST]);
+        }
+    }
+
+    #[test]
+    fn each_reverse_scroll_is_of_its_own_direction_that_of_the_scroll_when_they_are_swapped() {
+        // (Real Wheel Mode, VH Adjuster, swapped)
+        let ways = [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, false, true),
+        ];
+        for way in ways {
+            for (vertical, horizontal) in [(false, false), (false, true), (true, false), (true, true)] {
+                for turned in [1, -1] {
+                    let (real_wheel_mode, vh_adjuster_mode, swap_scroll) = way;
+                    let cfg = ScrollConfig {
+                        real_wheel_mode,
+                        vh_adjuster_mode,
+                        swap_scroll,
+                        reverse_scroll: vertical,
+                        reverse_horizontal_scroll: horizontal,
+                        ..at_speeds(100, 100)
+                    };
+                    // The first scrolls to the right (turned: left), the second down (turned: up)
+                    let (right, down) = ((60 * turned, 0), (0, 60 * turned));
+                    let moves = if swap_scroll { [down, right] } else { [right, down] };
+                    let (v, h) = scroll(&cfg, &moves);
+                    let sign = |sent: &[i32]| {
+                        assert!(!sent.is_empty());
+                        assert!(sent.iter().all(|d| d.signum() == sent[0].signum()));
+                        sent[0].signum()
+                    };
+                    let case = format!("{way:?}, reversed: {vertical} {horizontal}, turned: {turned}");
+                    assert_eq!(sign(&v), if vertical { turned } else { -turned }, "{case}");
+                    assert_eq!(sign(&h), if horizontal { -turned } else { turned }, "{case}");
+                }
+            }
+        }
     }
 }
