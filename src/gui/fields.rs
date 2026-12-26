@@ -217,20 +217,23 @@ struct NumberState {
 }
 
 /// A number set with a slider, shown before it: for one that means little by itself (a strength, a
-/// volume); for the others: number. A drag is applied at once and stored at its end. chosen: called
-/// when the user has chosen a number, by a key or at the end of a drag (e.g. to play it).
+/// volume); for the others: number. A drag is applied at once and stored at its end. range: with its
+/// step and its unit (e.g. %); a value between the steps (set in the file) is shown as it is, until
+/// it is moved. chosen: called when the user has chosen a number, by a key or at the end of a drag
+/// (e.g. to play it).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
     key: &'static str,
     lang: UiLanguage,
     title: &'static str,
     tip: &'static str,
-    range: RangeInclusive<i32>,
+    range: (RangeInclusive<i32>, i32, &'static str),
     get: fn(&Config) -> i32,
     set: fn(&mut Config, i32),
     chosen: fn(&Config),
     enabled: bool,
 ) -> SettingItem {
+    let (range, step, unit) = range;
     let (title, tip) = (tr(lang, title), if tip.is_empty() { "" } else { tr(lang, tip) });
     let item = SettingItem::render(move |_, window, cx| {
         let value = get(config(cx));
@@ -238,7 +241,7 @@ pub(crate) fn slider(
         let state = window.use_keyed_state(key, cx, |_, cx| {
             let pressed = Rc::new(Cell::new(false));
             let unmoved = pressed.clone();
-            let slider = cx.new(|_| SliderState::new().min(low).max(high).step(1.0).default_value(value as f32));
+            let slider = cx.new(|_| SliderState::new().min(low).max(high).step(step as f32).default_value(value as f32));
             let subscription = cx.subscribe(&slider, move |_: &mut SliderField, _, event: &SliderEvent, cx| match event {
                 SliderEvent::Change(value) => {
                     unmoved.set(false);
@@ -274,8 +277,15 @@ pub(crate) fn slider(
                         this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
                     }),
             )
-            // As wide as 3 digits: the slider keeps its place
-            .child(div().flex_none().w(px(32.)).text_right().text_sm().child(value.to_string()))
+            // As wide as 3 digits and the unit: the slider keeps its place
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(if unit.is_empty() { 32. } else { 48. }))
+                    .text_right()
+                    .text_sm()
+                    .child(format!("{value}{unit}")),
+            )
             .child(
                 // As wide as the thumb at both ends, half of it out of the rail
                 div()

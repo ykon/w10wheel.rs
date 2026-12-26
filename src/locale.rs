@@ -249,8 +249,11 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         // Scroll Page
         "Cursor Change" => "カーソル変更",
         "Horizontal Scroll" => "横スクロール",
-        "Reverse Scroll (Flip)" => "スクロール反転",
+        "Reverse Vertical Scroll" => "縦スクロール反転",
+        "Reverse Horizontal Scroll" => "横スクロール反転",
         "Swap Scroll (V.H)" => "縦/横スクロール入れ替え",
+        "Vertical scroll speed" => "縦スクロール速度",
+        "Horizontal scroll speed" => "横スクロール速度",
         "Vertical scroll threshold" => "縦スクロール閾値",
         "Horizontal scroll threshold" => "横スクロール閾値",
         "The thresholds are not used while VH Adjuster is enabled" => {
@@ -259,15 +262,18 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Inertial Scroll" => "慣性スクロール",
         "Strength" => "強さ",
         "Keeps scrolling after a flick of the ball" => "ボールをはじくとスクロールが続きます",
-        "Inertial Scroll is not used while Real Wheel Mode is enabled" => {
-            "リアルホイールモードが有効な場合は慣性スクロールは使われません"
+        "The scroll speed and Inertial Scroll are not used while Real Wheel Mode is enabled" => {
+            "リアルホイールモードが有効な場合はスクロール速度と慣性スクロールは使われません"
         }
         "Changes the cursor in scroll mode" => "スクロールモードのカーソルを変更します",
         "Scrolls horizontally too (disable it if you do not use it)" => {
             "横にもスクロールします (使わない場合は無効にしてください)"
         }
-        "Reverses the direction of the scroll" => "スクロールの方向を逆にします",
+        "Reverses the direction of the vertical scroll" => "縦スクロールの方向を逆にします",
+        "Reverses the direction of the horizontal scroll" => "横スクロールの方向を逆にします",
         "Swaps the vertical and the horizontal scroll" => "縦スクロールと横スクロールを入れ替えます",
+        "Changes the speed of the vertical scroll" => "縦スクロールの速さを変えます",
+        "Changes the speed of the horizontal scroll" => "横スクロールの速さを変えます",
         "A vertical move up to this does not scroll" => "この値以下の縦の移動ではスクロールしません",
         "A horizontal move up to this does not scroll\nToo small, the vertical scroll becomes hard to use" => {
             "この値以下の横の移動ではスクロールしません\n小さすぎると縦スクロールが使いづらくなります"
@@ -322,8 +328,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Horizontal move per notch" => "横ホイール移動値",
         "Quick first response" => "初回の反応を速くする",
         "Quick turn response" => "折り返しの反応を速くする",
-        "Scrolls as a real wheel does, a notch at a time (the accel table is not used)" => {
-            "実際のホイールのように一回分ずつスクロールします (アクセルテーブルは使われません)"
+        "Scrolls as a real wheel does, a notch at a time\nThe accel table, the scroll speed and Inertial Scroll are not used" => {
+            "実際のホイールのように一回分ずつスクロールします\nアクセルテーブル、スクロール速度、慣性スクロールは使われません"
         }
         "The wheel value of a notch (a usual mouse sends 120)" => {
             "一回分のホイール値です (通常のマウスは 120)"

@@ -1302,23 +1302,27 @@ fn read_profile_map(
 
 /// The keys of the custom table in the properties
 const CUSTOM_TABLE_KEYS: [&str; 2] = [keys::CUSTOM_ACCEL_THRESHOLD, keys::CUSTOM_ACCEL_MULTIPLIER];
+const REVERSE_KEYS: [&str; 2] = [keys::REVERSE_SCROLL, keys::REVERSE_HORIZONTAL_SCROLL];
 
-/// The settings changed since they were loaded or stored. The thresholds and the multipliers of
-/// the custom table together: one written alone could be of another length than the other in the
-/// file (e.g. a row added there, and the multipliers changed in W10Wheel).
+/// The settings changed since they were loaded or stored. Some together, also if only one has
+/// changed: the thresholds and the multipliers of the custom table, one written alone could be of
+/// another length than the other in the file (e.g. a row added there, and the multipliers changed in
+/// W10Wheel); the two reverse scrolls, the vertical one written alone would change the horizontal one
+/// too in a file without it.
 fn changed_keys(
     current: &BTreeMap<String, String>,
     stored: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let custom_changed = CUSTOM_TABLE_KEYS
-        .iter()
-        .any(|&k| current.contains_key(k) && stored.get(k) != current.get(k));
+    let is_changed = |k: &str| current.contains_key(k) && stored.get(k) != current.get(k);
+    let is_with_changed = |k: &str| {
+        [CUSTOM_TABLE_KEYS, REVERSE_KEYS]
+            .iter()
+            .any(|together| together.contains(&k) && together.iter().any(|&other| is_changed(other)))
+    };
     current
-        .iter()
-        .filter(|&(k, v)| {
-            stored.get(k) != Some(v) || (custom_changed && CUSTOM_TABLE_KEYS.contains(&k.as_str()))
-        })
-        .map(|(k, _)| k.clone())
+        .keys()
+        .filter(|k| is_changed(k) || is_with_changed(k))
+        .cloned()
         .collect()
 }
 
@@ -2378,6 +2382,52 @@ reverseScroll=true
         let text = fs::read_to_string(&path)?;
         assert!(text.contains("customAccelThreshold=1, 3\r\n"));
         assert!(text.contains("customAccelMultiplier=1.0, 4.0\r\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn one_reverse_scroll_changed_in_a_file_with_reverse_scroll_only_stays_so() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        for before in [true, false] {
+            for (vertical, horizontal) in [(!before, before), (before, !before), (!before, !before)] {
+                let text = format!("# mine\r\nreverseScroll={before} # both\r\n");
+                fs::write(&path, &text)?;
+                store.reload()?;
+                // Not changed: nothing written for the one not in the file
+                store.store()?;
+                assert_eq!(fs::read_to_string(&path)?, text);
+
+                store.config_mut().reverse_scroll = vertical;
+                store.config_mut().reverse_horizontal_scroll = horizontal;
+                store.store()?;
+                assert_eq!(
+                    fs::read_to_string(&path)?,
+                    format!(
+                        "# mine\r\nreverseScroll={vertical} # both\r\nreverseHorizontalScroll={horizontal}\r\n"
+                    )
+                );
+                store.reload()?;
+                let config = store.config();
+                assert_eq!((config.reverse_scroll, config.reverse_horizontal_scroll), (vertical, horizontal));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reset_to_defaults_sets_back_the_speeds_and_both_reverse_scrolls() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        fs::write(&path, "reverseScroll=true\r\nverticalScrollSpeed=50\r\nhorizontalScrollSpeed=300\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(None);
+        assert!(store.config().reverse_horizontal_scroll);
+        store.reset_to_defaults()?;
+        assert_eq!(*store.config(), Config::default());
+        store.reload()?;
+        assert_eq!(*store.config(), Config::default());
         Ok(())
     }
 

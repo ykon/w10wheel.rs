@@ -14,7 +14,7 @@ use w10wheel::autostart::{self, Found, Status};
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::{
     AccelPreset, CustomTableState, INERTIAL_SCROLL_STRENGTH_RANGE, NOTCH_SOUND_VOLUME_RANGE, NotchSoundKind,
-    ProcessPriority, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod,
+    ProcessPriority, SCROLL_SPEED_RANGE, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod,
 };
 use w10wheel::locale::{
     PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
@@ -818,12 +818,22 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                 .card(check_setting(
                     "reverseScroll",
                     lang,
-                    "Reverse Scroll (Flip)",
-                    "Reverses the direction of the scroll",
+                    "Reverse Vertical Scroll",
+                    "Reverses the direction of the vertical scroll",
                     cx,
                     |c| c.reverse_scroll,
                     |c, v| c.reverse_scroll = v,
                     true,
+                ))
+                .card_if(cfg.horizontal_scroll, check_setting(
+                    "reverseHorizontalScroll",
+                    lang,
+                    "Reverse Horizontal Scroll",
+                    "Reverses the direction of the horizontal scroll",
+                    cx,
+                    |c| c.reverse_horizontal_scroll,
+                    |c, v| c.reverse_horizontal_scroll = v,
+                    cfg.horizontal_scroll,
                 ))
                 .card(check_setting(
                     "swapScroll",
@@ -834,6 +844,32 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c| c.swap_scroll,
                     |c, v| c.swap_scroll = v,
                     true,
+                )),
+        )
+        // Not used in Real Wheel Mode: told by the note under them
+        .group(
+            Cards::default()
+                .card(slider(
+                    "verticalScrollSpeed",
+                    lang,
+                    "Vertical scroll speed",
+                    "Changes the speed of the vertical scroll",
+                    (SCROLL_SPEED_RANGE, 10, "%"),
+                    |c| c.vertical_scroll_speed,
+                    |c, v| c.vertical_scroll_speed = v,
+                    |_| {},
+                    !cfg.real_wheel_mode,
+                ))
+                .card_if(cfg.horizontal_scroll, slider(
+                    "horizontalScrollSpeed",
+                    lang,
+                    "Horizontal scroll speed",
+                    "Changes the speed of the horizontal scroll",
+                    (SCROLL_SPEED_RANGE, 10, "%"),
+                    |c| c.horizontal_scroll_speed,
+                    |c, v| c.horizontal_scroll_speed = v,
+                    |_| {},
+                    cfg.horizontal_scroll && !cfg.real_wheel_mode,
                 ))
                 .card(check_setting(
                     "inertialScroll",
@@ -850,7 +886,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     lang,
                     "Strength",
                     "",
-                    INERTIAL_SCROLL_STRENGTH_RANGE,
+                    (INERTIAL_SCROLL_STRENGTH_RANGE, 1, ""),
                     |c| c.inertial_scroll_strength,
                     |c, v| c.inertial_scroll_strength = v,
                     |_| {},
@@ -858,7 +894,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                 ))
                 .note(note(
                     Note::Info,
-                    tr(lang, "Inertial Scroll is not used while Real Wheel Mode is enabled"),
+                    tr(lang, "The scroll speed and Inertial Scroll are not used while Real Wheel Mode is enabled"),
                 )),
         )
         .group(
@@ -998,7 +1034,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
                     "realWheelMode",
                     lang,
                     "Enabled",
-                    "Scrolls as a real wheel does, a notch at a time (the accel table is not used)",
+                    "Scrolls as a real wheel does, a notch at a time\nThe accel table, the scroll speed and Inertial Scroll are not used",
                     cx,
                     |c| c.real_wheel_mode,
                     |c, v| c.real_wheel_mode = v,
@@ -1096,7 +1132,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
                     lang,
                     "Notch sound volume",
                     "The volume of the notch sound (the volume mixer of Windows also sets it)",
-                    NOTCH_SOUND_VOLUME_RANGE,
+                    (NOTCH_SOUND_VOLUME_RANGE, 1, ""),
                     |c| c.notch_sound_volume,
                     |c, v| c.notch_sound_volume = v,
                     |c| notch_sound::preview(c.notch_sound_type, c.notch_sound_volume),
