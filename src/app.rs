@@ -2,9 +2,10 @@
 //! of their own (InputEngine, in the library); the GUI is GPUI's, on the main thread, with a hidden
 //! Win32 window beside it (host) for what Windows and the hook thread send.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -13,7 +14,7 @@ use w10wheel::autostart;
 use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
 use w10wheel::locale::{format_tray_tooltip, tr};
-use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE};
+use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE, find_listed_profile};
 use w10wheel::remap::RemapStore;
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, InputEngine, InstanceLock,
@@ -26,11 +27,17 @@ use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
 use crate::gui::dialog::{self, Answer, Level, Message};
-use crate::gui::{remap, settings};
+use crate::gui::{custom_table, lists, remap, settings, windows_picker};
 use crate::host::{self, HostEvent, HostWindow};
-use crate::win::IconHandle;
+use crate::tray_menu;
+use crate::win::{self, IconHandle};
 
 actions!(w10wheel, [TrayActivate, OpenSettings, OpenRemap, TogglePause, About, Exit]);
+
+/// The properties of this name chosen in the tray menu
+#[derive(Action, Clone, PartialEq, Eq)]
+#[action(namespace = w10wheel, no_json)]
+struct SwitchProfile(String);
 
 // The hooks are installed again this long after a resume or an unlock, and once more later in case
 // the other software was late (see schedule_reinstall_hooks)
@@ -50,9 +57,6 @@ pub(crate) struct AppState {
     /// Shared by all the properties: loaded at startup only, as .NET
     pub remap: RemapStore,
     pub paused: bool,
-    /// Restarting as administrator: the buttons that do it are disabled until the answers (to the
-    /// question about the changes not saved, and to UAC)
-    pub restarting_admin: bool,
     pub settings: Option<AnyWindowHandle>,
     pub remap_window: Option<AnyWindowHandle>,
     tray: Option<Tray>,
@@ -158,6 +162,13 @@ pub(crate) fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if let CliAction::LoadProp(name) = &action {
+        return if ipc::send_load_prop(name) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         // Resident in the tray: not ended when the last window is closed
@@ -173,7 +184,10 @@ pub(crate) fn main() -> ExitCode {
                 CliAction::InvalidBoolArg { command, value } => {
                     command_error(cx, "Invalid Command Argument", format!("{command}: {value}")).await
                 }
-                CliAction::Command(_) => unreachable!(),
+                CliAction::MissingProfileName => {
+                    command_error(cx, "Specify the name of the properties", String::new()).await
+                }
+                CliAction::Command(_) | CliAction::LoadProp(_) => unreachable!(),
             })
             .detach();
         });
@@ -350,7 +364,6 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
             remap,
             store,
             paused: false,
-            restarting_admin: false,
             settings: None,
             remap_window: None,
             tray: None,
@@ -374,6 +387,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     cx.on_action(|_: &TrayActivate, cx| on_tray_activate(cx))
         .on_action(|_: &OpenSettings, cx| settings::open(cx))
         .on_action(|_: &OpenRemap, cx| remap::open(cx))
+        .on_action(|action: &SwitchProfile, cx| switch_profile_from_outside(cx, &action.0))
         .on_action(|_: &TogglePause, cx| {
             let paused = !cx.global::<AppState>().paused;
             set_paused(cx, paused);
@@ -414,7 +428,10 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
         None => tray,
     };
     match tray.build(cx) {
-        Ok(tray) => cx.global_mut::<AppState>().tray = Some(tray),
+        Ok(tray) => {
+            cx.global_mut::<AppState>().tray = Some(tray);
+            tray_menu::hook();
+        }
         Err(error) => {
             let lang = cx.global::<AppState>().lang();
             let message = Message::new(
@@ -435,7 +452,13 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     let state = cx.global_mut::<AppState>();
     if let Some(host) = state.host.as_mut() {
         let _ = state.control.watch_scroll(host.hwnd());
-        host.take_commands();
+        let dir = state.store.dir().map(Path::to_path_buf);
+        host.take_commands(move |name| {
+            if is_switch_blocked() {
+                return None;
+            }
+            find_listed_profile(dir.as_deref()?, name)
+        });
     }
 
     cx.spawn(async move |cx| {
@@ -471,17 +494,70 @@ pub(crate) fn exit(cx: &mut App) {
     cx.quit();
 }
 
+thread_local! {
+    /// Restarting as administrator, until the answers (to the question about the changes not saved,
+    /// and to UAC)
+    static RESTARTING_ADMIN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Restarting as administrator: the buttons that do it are disabled
+pub(crate) fn restarting_admin() -> bool {
+    RESTARTING_ADMIN.get()
+}
+
+/// Whether the properties cannot be switched from outside the settings window now (the tray menu,
+/// --sendLoadProp): something is being done with the selected ones, which would not be done after
+/// the switch (settings::same_profile), or would go on with the others (the drag of a slider). A
+/// question or an error is shown (any: also of a switch or a load), something is being chosen or
+/// edited in a window opened from the settings, a mouse button is held in a window, or UAC is being
+/// answered: the new instance is started with their name. Not from the App: a command is answered
+/// from a window procedure, where the App may be in use.
+fn is_switch_blocked() -> bool {
+    restarting_admin()
+        || dialog::is_shown()
+        || custom_table::editing()
+        || windows_picker::picking()
+        || lists::browsing()
+        || win::is_mouse_held()
+}
+
+/// The properties switched from outside the settings window, to a name of the list. Those selected
+/// are not read again (Reload does).
+fn switch_profile_from_outside(cx: &mut App, name: &str) {
+    if !ipc::is_exit_requested() && !is_switch_blocked() {
+        settings::switch_profile(cx, name.to_owned());
+    }
+}
+
+/// The submenu of the properties, those selected checked: None while there is only Default to choose.
+/// The & of a name is shown as it is (it would underline the next character).
+fn profiles_menu(lang: UiLanguage, names: &[String], selected: &str, blocked: bool) -> Option<MenuItem> {
+    if selected == DEFAULT_PROFILE && names == [DEFAULT_PROFILE] {
+        return None;
+    }
+    let items = names.iter().map(|name| {
+        let label = settings::shown_profile_name(lang, name).replace('&', "&&");
+        MenuItem::action(label, SwitchProfile(name.clone())).checked(name == selected)
+    });
+    Some(MenuItem::submenu(Menu::new(tr(lang, "Properties")).items(items)).disabled(blocked))
+}
+
 fn tray_menu(cx: &mut App) -> Vec<MenuItem> {
     let state = cx.global::<AppState>();
     let lang = state.lang();
-    vec![
+    let store = &state.store;
+    let mut menu = vec![
         MenuItem::action(tr(lang, "Settings..."), OpenSettings),
         MenuItem::action(tr(lang, "Remap Settings..."), OpenRemap),
+    ];
+    menu.extend(profiles_menu(lang, &store.profile_names(), store.selected_profile(), is_switch_blocked()));
+    menu.extend([
         MenuItem::action(tr(lang, "Pause"), TogglePause).checked(state.paused),
         MenuItem::separator(),
         MenuItem::action(tr(lang, "About"), About),
         MenuItem::action(tr(lang, "Exit"), Exit),
-    ]
+    ]);
+    menu
 }
 
 fn tray_tooltip(state: &AppState) -> String {
@@ -504,7 +580,9 @@ pub(crate) fn sync_tray(cx: &mut App) {
         let _ = tray.set_icon(icon, cx);
     }
     let _ = tray.set_tooltip(Some(tooltip), cx);
-    let _ = tray.refresh_menu(cx);
+    if !tray_menu::is_hooked() {
+        let _ = tray.refresh_menu(cx);
+    }
 }
 
 /// gpui-tray sends a left click (WM_LBUTTONUP) only: a double click is two of them within the
@@ -564,6 +642,15 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
                     }
                 }
             }
+        }
+        HostEvent::LoadProp(name) => switch_profile_from_outside(cx, &name),
+        HostEvent::TrayMenu => {
+            if let Some(tray) = cx.global::<AppState>().tray.clone()
+                && !tray_menu::is_open()
+            {
+                let _ = tray.refresh_menu(cx);
+            }
+            tray_menu::show();
         }
         // The input is not seen meanwhile (the secure desktop, the sleep): a scroll ended and the
         // records of the keys and buttons reset, at the event
@@ -690,10 +777,10 @@ pub(crate) fn show_properties_read_error(cx: &mut App, name: &str, error: &str) 
 /// (`open`): the properties are stored first, and their loss asked about if they cannot be. UAC
 /// is asked on a thread of its own. Started: this one exits.
 pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
-    let state = cx.global_mut::<AppState>();
-    if state.restarting_admin {
+    if restarting_admin() {
         return;
     }
+    let state = cx.global_mut::<AppState>();
     let _ = state.store.store();
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
@@ -729,7 +816,7 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
 }
 
 fn set_restarting_admin(cx: &mut App, restarting: bool) {
-    cx.global_mut::<AppState>().restarting_admin = restarting;
+    RESTARTING_ADMIN.set(restarting);
     cx.refresh_windows();
 }
 
@@ -790,8 +877,11 @@ mod tests {
     use w10wheel::config::UiLanguage;
     use w10wheel::locale::tr;
 
+    use gpui_kit::MenuItem;
+
     use super::{
-        ADMIN_CONTINUE, ADMIN_RESTART, lock_error_text, resume_resets_input, turns_off_admin_check,
+        ADMIN_CONTINUE, ADMIN_RESTART, RESTARTING_ADMIN, SwitchProfile, is_switch_blocked, lock_error_text,
+        profiles_menu, resume_resets_input, turns_off_admin_check,
     };
     use crate::gui::dialog::Answer;
 
@@ -838,5 +928,50 @@ mod tests {
         assert!(resume_resets_input(&mut seen, true));
         assert!(resume_resets_input(&mut seen, true));
         assert!(!resume_resets_input(&mut seen, false));
+    }
+
+    /// The text, the name switched to, and whether it is checked, of each item of the submenu
+    fn items(menu: &MenuItem) -> Vec<(String, String, bool)> {
+        let MenuItem::Submenu(menu) = menu else {
+            panic!("not a submenu");
+        };
+        let item = |item: &MenuItem| match item {
+            MenuItem::Action { name, action, .. } => {
+                let SwitchProfile(profile) = action.as_any().downcast_ref().unwrap();
+                (name.to_string(), profile.clone(), item.is_checked())
+            }
+            _ => panic!("not an action"),
+        };
+        menu.items.iter().map(item).collect()
+    }
+
+    #[test]
+    fn the_submenu_lists_the_properties_those_selected_checked() {
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        let of = |text: &str, name: &str, checked| (text.to_owned(), name.to_owned(), checked);
+        let ja = UiLanguage::Ja;
+
+        // Only Default to choose
+        assert!(profiles_menu(ja, &names(&["Default"]), "Default", false).is_none());
+        // The names as they are, but Default (also one that is a text of the menu)
+        let menu = profiles_menu(ja, &names(&["Default", "A & B", "Pause"]), "A & B", false).unwrap();
+        assert_eq!(
+            items(&menu),
+            [of("デフォルト", "Default", false), of("A && B", "A & B", true), of("Pause", "Pause", false)]
+        );
+        assert!(!menu.is_disabled());
+        // The file of those selected deleted: still a way back to Default, none checked
+        let menu = profiles_menu(UiLanguage::En, &names(&["Default"]), "Gone", true).unwrap();
+        assert_eq!(items(&menu), [of("Default", "Default", false)]);
+        assert!(menu.is_disabled());
+    }
+
+    #[test]
+    fn no_switch_from_outside_while_uac_is_answered() {
+        assert!(!is_switch_blocked());
+        RESTARTING_ADMIN.set(true);
+        assert!(is_switch_blocked());
+        RESTARTING_ADMIN.set(false);
+        assert!(!is_switch_blocked());
     }
 }

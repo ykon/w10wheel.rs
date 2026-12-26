@@ -72,6 +72,11 @@ thread_local! {
     static BROWSE_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// The file dialog of Browse... is open
+pub(crate) fn browsing() -> bool {
+    BROWSING.get()
+}
+
 /// The thread of the file dialog of Browse... while it is open (0: none)
 static BROWSE_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 

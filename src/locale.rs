@@ -119,6 +119,7 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Failed to restart as administrator" => "管理者として再起動できませんでした",
         "Properties does not exist" => "設定ファイルが存在しません",
         "Unknown Command" => "不明なコマンド",
+        "Specify the name of the properties" => "設定ファイル名を指定してください",
         "Invalid Command Argument" => "コマンド引数が不正です",
 
         // Profile Bar & Bottom Bar

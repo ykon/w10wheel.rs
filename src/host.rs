@@ -31,6 +31,10 @@ use crate::win::{Handle, kill_timer, set_timer, sync_menu_theme, to_wide};
 
 pub(crate) enum HostEvent {
     Command(IpcCommand),
+    /// --sendLoadProp: the name as listed
+    LoadProp(String),
+    /// The tray icon was clicked to open its menu (see tray_menu)
+    TrayMenu,
     Lock,
     Unlock,
     Suspend,
@@ -123,9 +127,9 @@ impl HostWindow {
     }
 
     /// The commands (--sendExit...) taken from now on: once all is ready. Not fatal: W10Wheel
-    /// runs without them.
-    pub(crate) fn take_commands(&mut self) {
-        self._commands = ipc::CommandWindow::create(self.hwnd as usize).ok();
+    /// runs without them. find_profile: see ipc::CommandWindow::create.
+    pub(crate) fn take_commands(&mut self, find_profile: impl Fn(&str) -> Option<String> + 'static) {
+        self._commands = ipc::CommandWindow::create(self.hwnd as usize, find_profile).ok();
     }
 
     /// The window the hook thread reports to (EngineControl::watch_scroll)
@@ -171,7 +175,7 @@ pub(crate) fn restore_cursor() {
     });
 }
 
-fn send(event: HostEvent) {
+pub(crate) fn send(event: HostEvent) {
     EVENTS.with(|cell| {
         if let Some(sender) = cell.borrow().as_ref() {
             let _ = sender.try_send(event);
@@ -194,7 +198,11 @@ fn is_immersive_color_set(lparam: isize) -> bool {
 unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize {
     match msg {
         IPC_COMMAND_MESSAGE => {
-            if let Some(command) = ipc::decode_command(wparam, 0) {
+            if wparam == ipc::W10_MESSAGE_LOAD_PROP as usize {
+                if let Some(name) = ipc::next_load_prop() {
+                    send(HostEvent::LoadProp(name));
+                }
+            } else if let Some(command) = ipc::decode_command(wparam, 0) {
                 send(HostEvent::Command(command));
             }
             return 0;

@@ -1158,6 +1158,7 @@ mod tests {
             "--sendExit",
             "  --sendReloadProp",
             r#""--sendInitState""#,
+            r#"--sendLoadProp "My Game""#,
             "--unknown",
         ] {
             assert!(is_command_arguments(a), "{a}");

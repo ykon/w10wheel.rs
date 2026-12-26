@@ -40,6 +40,7 @@ use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
@@ -74,6 +75,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
     WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, XBUTTON1, XBUTTON2,
 };
+
+pub(crate) use windows_sys::Win32::UI::WindowsAndMessaging::WM_COPYDATA;
 
 pub(crate) type Handle = *mut c_void;
 pub(crate) type WndProc = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -788,6 +791,34 @@ impl Drop for MessageWindow {
 
 pub(crate) fn def_window_proc(hwnd: Handle, message: u32, wparam: usize, lparam: isize) -> isize {
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// `run` with the lparam of a WM_COPYDATA of the number and the bytes, valid until it returns
+pub(crate) fn with_copy_data<T>(number: usize, bytes: &[u8], run: impl FnOnce(isize) -> T) -> T {
+    let data = COPYDATASTRUCT {
+        dwData: number,
+        cbData: bytes.len() as u32,
+        lpData: bytes.as_ptr().cast_mut().cast(),
+    };
+    run((&raw const data) as isize)
+}
+
+/// The bytes of a WM_COPYDATA received, copied: None if there are none, or if its number and its
+/// size are not accepted.
+///
+/// # Safety
+/// lparam is that of a WM_COPYDATA being answered (or 0): Windows has copied the data into this
+/// process, as large as it says.
+pub(crate) unsafe fn read_copy_data(lparam: isize, accepts: impl FnOnce(usize, u32) -> bool) -> Option<Vec<u8>> {
+    let data = lparam as *const COPYDATASTRUCT;
+    if data.is_null() {
+        return None;
+    }
+    let data = unsafe { data.read_unaligned() };
+    if data.lpData.is_null() || !accepts(data.dwData, data.cbData) {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) }.to_vec())
 }
 
 /// The message-only windows of the class (of this session), all found before any is used: a

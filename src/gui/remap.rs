@@ -15,7 +15,7 @@ use w10wheel::{MouseButton, is_process_elevated};
 use super::dialog::{self, Level, Message, fit_height};
 use super::fields::{Note, note_element};
 use super::switch::Switch;
-use crate::app::{AppState, restart_admin, show_error};
+use crate::app::{AppState, restart_admin, restarting_admin, show_error};
 
 struct RemapView {
     enabled: bool,
@@ -219,7 +219,7 @@ impl Render for RemapView {
             window.set_window_title(&window_title(lang));
         }
         let admin = is_process_elevated();
-        let restarting = state.restarting_admin;
+        let restarting = restarting_admin();
         let trigger = state.store.config().first_trigger;
         let load_error = state.remap.load_error().cloned();
         let applied = Self::applied(cx);

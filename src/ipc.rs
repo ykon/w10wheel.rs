@@ -1,7 +1,7 @@
-//! The commands (--sendExit, --sendPause, --sendReloadProp, --sendInitState) are sent by another
-//! instance of W10Wheel, started with the command, to the one running, as window messages (no hook
-//! is needed to receive them: the mouse hook is removed while paused). The protocol is shared by
-//! W10Wheel.NET, W10Wheel (Java) and W10Wheel.rs, so that the command of any of them reaches any of
+//! The commands (--sendExit, --sendPause, --sendReloadProp, --sendInitState, --sendLoadProp) are sent
+//! by another instance of W10Wheel, started with the command, to the one running, as window messages
+//! (no hook is needed to receive them: the mouse hook is removed while paused). The protocol is shared
+//! by W10Wheel.NET, W10Wheel (Java) and W10Wheel.rs, so that the command of any of them reaches any of
 //! them running: keep it the same in all three.
 //!
 //! Protocol (version 1):
@@ -30,6 +30,17 @@
 //!   INIT_STATE  0x0FC8C5BF
 //!   ```
 //!   lParam: 0 (reserved: a message with another lParam, or another wParam, is refused).
+//! - LOAD_PROP (switch to the properties of a name) is sent as WM_COPYDATA instead, to the same
+//!   windows: its text does not fit in the message above (refused with this number).
+//!   ```text
+//!   dwData: 0x0FC8C5C0, all its 64 bits compared
+//!   lpData: the name in UTF-16LE, without a NUL at its end
+//!   cbData: the bytes of the name, 2 to 510, even
+//!   ```
+//!   wParam: 0 (not read). A version without it does not handle WM_COPYDATA: it returns 0.
+//!   The receiver looks the name up in the list of its files only (no path is made of it, see
+//!   properties::find_listed_profile): refused if there are none of that name, or if W10Wheel cannot
+//!   switch now (app::is_switch_blocked). Checked again when it is run: nothing is done then.
 //! - Sent with SendMessageTimeout (SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 5000 ms). The receiver
 //!   returns 1 if it has taken the command, else 0. It does not run it while answering: it runs it
 //!   later on its own thread, the commands in the order they are received. The sender exits with 0
@@ -39,9 +50,11 @@
 //!   (its lock released). 1000 ms if one could not be opened. The exit code stays 0 (taken) if one
 //!   has not ended in time: it may still hold its lock then.
 //! - The receiver allows the message from the processes of a lower integrity
-//!   (ChangeWindowMessageFilterEx, MSGFLT_ALLOW): a command started as a user reaches W10Wheel
-//!   running as administrator (UIPI would drop it).
+//!   (ChangeWindowMessageFilterEx, MSGFLT_ALLOW), WM_COPYDATA too: a command started as a user
+//!   reaches W10Wheel running as administrator (UIPI would drop it).
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::io;
 use std::thread;
 use std::time::Duration;
@@ -57,6 +70,7 @@ pub const W10_MESSAGE_EXIT: u32 = W10_MESSAGE_BASE + 1;
 pub const W10_MESSAGE_PAUSE: u32 = W10_MESSAGE_BASE + 2;
 pub const W10_MESSAGE_RELOAD_PROP: u32 = W10_MESSAGE_BASE + 3;
 pub const W10_MESSAGE_INIT_STATE: u32 = W10_MESSAGE_BASE + 4;
+pub const W10_MESSAGE_LOAD_PROP: u32 = W10_MESSAGE_BASE + 5;
 
 const FLAG_MASK: u32 = 0x0FFF_FFFF;
 const BOOL_SET_BIT: u32 = 0x1000_0000;
@@ -66,6 +80,7 @@ const CLASS_NAME: &str = "W10Wheel.Command";
 const MESSAGE_NAME: &str = "W10Wheel.Command";
 const SEND_TIMEOUT_MS: u32 = 5000;
 const EXIT_WAIT_MS: u32 = 5000;
+const MAX_NAME_BYTES: u32 = 510;
 const EXIT_WAIT_UNOPENED: Duration = Duration::from_millis(1000);
 
 /// The number of the message (RegisterWindowMessage), registered once, with its error (the Win32
@@ -111,8 +126,36 @@ pub fn send_command(command: &IpcCommand) -> bool {
     let Ok(id) = message_id() else {
         return false;
     };
-    let wparam = encode_command(command) as usize;
-    let wait_exit = *command == IpcCommand::SendExit;
+    send_to_all(id, encode_command(command) as usize, 0, *command == IpcCommand::SendExit)
+}
+
+/// LOAD_PROP: as send_command
+pub fn send_load_prop(name: &str) -> bool {
+    with_load_prop_data(name, |lparam| send_to_all(win32::WM_COPYDATA, 0, lparam, false))
+}
+
+/// `run` with the lparam of the WM_COPYDATA of LOAD_PROP, valid until it returns
+fn with_load_prop_data<T>(name: &str, run: impl FnOnce(isize) -> T) -> T {
+    let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    win32::with_copy_data(W10_MESSAGE_LOAD_PROP as usize, &bytes, run)
+}
+
+/// The name in a WM_COPYDATA, None if it is not LOAD_PROP (or not a valid text: no name of
+/// properties)
+///
+/// # Safety
+/// As win32::read_copy_data
+unsafe fn decode_load_prop(lparam: isize) -> Option<String> {
+    let bytes = unsafe {
+        win32::read_copy_data(lparam, |number, size| {
+            number == W10_MESSAGE_LOAD_PROP as usize && (2..=MAX_NAME_BYTES).contains(&size) && size % 2 == 0
+        })
+    }?;
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|unit| u16::from_le_bytes(*unit)).collect();
+    String::from_utf16(&units).ok()
+}
+
+fn send_to_all(message: u32, wparam: usize, lparam: isize, wait_exit: bool) -> bool {
     // Sent to each, also after one has taken it. Whether it has taken it, and its process (opened
     // before: not another one given its ID after it has ended).
     let results: Vec<(bool, Option<win32::WindowProcess>)> = win32::find_message_windows(CLASS_NAME)
@@ -123,7 +166,7 @@ pub fn send_command(command: &IpcCommand) -> bool {
             } else {
                 None
             };
-            let taken = win32::send_message_timeout(window, id, wparam, 0, SEND_TIMEOUT_MS) == Some(1);
+            let taken = win32::send_message_timeout(window, message, wparam, lparam, SEND_TIMEOUT_MS) == Some(1);
             (taken, process)
         })
         .collect();
@@ -151,6 +194,22 @@ pub fn send_command(command: &IpcCommand) -> bool {
 static TARGET: AtomicUsize = AtomicUsize::new(0);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The properties of a name received (LOAD_PROP): their name as listed if they can be switched to
+/// now, else None
+type FindProfile = Box<dyn Fn(&str) -> Option<String>>;
+
+thread_local! {
+    // Of the window of the commands, on its thread
+    static FIND_PROFILE: RefCell<Option<FindProfile>> = const { RefCell::new(None) };
+    /// The names of the LOAD_PROP taken, in the order of their IPC_COMMAND_MESSAGE
+    static LOAD_PROPS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// The name of the LOAD_PROP posted (an IPC_COMMAND_MESSAGE with W10_MESSAGE_LOAD_PROP in wparam)
+pub fn next_load_prop() -> Option<String> {
+    LOAD_PROPS.with_borrow_mut(VecDeque::pop_front)
+}
+
 /// The exit has been asked (see the protocol): the commands are refused from now on, but EXIT
 pub fn request_exit() {
     EXIT_REQUESTED.store(true, Ordering::Release);
@@ -168,13 +227,18 @@ pub struct CommandWindow {
 
 impl CommandWindow {
     /// The commands taken are posted to `target` (IPC_COMMAND_MESSAGE, the value of the command in
-    /// wparam), on the same thread: run later, in the order received
-    pub fn create(target: usize) -> io::Result<Self> {
+    /// wparam: see next_load_prop for LOAD_PROP), on the same thread: run later, in the order
+    /// received. find_profile (see FindProfile) is called while the sender waits, maybe while the
+    /// thread is in a call to Windows.
+    pub fn create(target: usize, find_profile: impl Fn(&str) -> Option<String> + 'static) -> io::Result<Self> {
         let id = message_id().map_err(io::Error::from_raw_os_error)?;
         TARGET.store(target, Ordering::Release);
+        FIND_PROFILE.set(Some(Box::new(find_profile)));
         let window = win32::MessageWindow::create(CLASS_NAME, command_window_proc)?;
         // Not fatal: only the commands from the processes of a lower integrity are dropped
-        let _ = window.allow_message(id);
+        for message in [id, win32::WM_COPYDATA] {
+            let _ = window.allow_message(message);
+        }
         Ok(Self { _window: window })
     }
 }
@@ -200,6 +264,28 @@ fn receive(wparam: usize, lparam: isize) -> bool {
         && win32::post_window_message(target, IPC_COMMAND_MESSAGE, encode_command(&command) as usize, 0)
 }
 
+/// As receive, for a WM_COPYDATA (LOAD_PROP). Whether the properties are those selected is seen when
+/// it is run: a switch taken before may not be done yet.
+///
+/// # Safety
+/// As win32::read_copy_data
+unsafe fn receive_copy_data(lparam: isize) -> bool {
+    if is_exit_requested() {
+        return false;
+    }
+    let name = unsafe { decode_load_prop(lparam) }
+        .and_then(|name| FIND_PROFILE.with_borrow(|find| find.as_ref().and_then(|find| find(&name))));
+    let (Some(name), target) = (name, TARGET.load(Ordering::Acquire)) else {
+        return false;
+    };
+    if target == 0 || !win32::post_window_message(target, IPC_COMMAND_MESSAGE, W10_MESSAGE_LOAD_PROP as usize, 0) {
+        return false;
+    }
+    // Posted, not run yet: on this thread
+    LOAD_PROPS.with_borrow_mut(|names| names.push_back(name));
+    true
+}
+
 unsafe extern "system" fn command_window_proc(
     hwnd: win32::Handle,
     message: u32,
@@ -208,6 +294,9 @@ unsafe extern "system" fn command_window_proc(
 ) -> isize {
     if message != 0 && message_id() == Ok(message) {
         return isize::from(receive(wparam, lparam));
+    }
+    if message == win32::WM_COPYDATA {
+        return isize::from(unsafe { receive_copy_data(lparam) });
     }
     win32::def_window_proc(hwnd, message, wparam, lparam)
 }
@@ -229,6 +318,7 @@ mod tests {
         assert_eq!(W10_MESSAGE_PAUSE, 0x0FC8_C5BD);
         assert_eq!(W10_MESSAGE_RELOAD_PROP, 0x0FC8_C5BE);
         assert_eq!(W10_MESSAGE_INIT_STATE, 0x0FC8_C5BF);
+        assert_eq!(W10_MESSAGE_LOAD_PROP, 0x0FC8_C5C0);
 
         assert_eq!(encode_command(&IpcCommand::SendExit), 0x0FC8_C5BC);
         assert_eq!(encode_command(&IpcCommand::SendPause(true)), 0x1FC8_C5BD);
@@ -285,5 +375,54 @@ mod tests {
         ] {
             assert_eq!(decode(u64::from(encode_command(&command)), 0), Some(command));
         }
+    }
+
+    /// As Windows gives it to the window: the number, the size told, and what is at lpData
+    fn decode_data(number: usize, size: u32, bytes: Option<&[u8]>) -> Option<String> {
+        let mut data = windows_sys::Win32::System::DataExchange::COPYDATASTRUCT {
+            dwData: number,
+            cbData: size,
+            ..Default::default()
+        };
+        if let Some(bytes) = bytes {
+            data.lpData = bytes.as_ptr().cast_mut().cast();
+        }
+        unsafe { decode_load_prop((&raw const data) as isize) }
+    }
+
+    #[test]
+    fn the_name_of_load_prop_is_read_from_the_data_of_wm_copydata() {
+        let sent = |name: &str| with_load_prop_data(name, |lparam| unsafe { decode_load_prop(lparam) });
+        let longest = "x".repeat(255);
+        for name in ["Game", "a b", "ゲーム用", "x", "😀", &longest] {
+            assert_eq!(sent(name).as_deref(), Some(name));
+        }
+        assert_eq!(sent(""), None);
+        assert_eq!(sent(&"x".repeat(256)), None);
+
+        // Its bytes: UTF-16LE, only those of cbData
+        let mut game: Vec<u8> = "Gameboy".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(game[..4], [b'G', 0, b'a', 0]);
+        game.resize(1024, 0);
+        let load_prop = 0x0FC8_C5C0;
+        assert_eq!(decode_data(load_prop, 8, Some(&game)).as_deref(), Some("Game"));
+        for number in [0, 0x0FC8_C5BE, 0x0FC8_C5C1, 0x1FC8_C5C0, 0x1_0FC8_C5C0, 0xFFFF_FFFF_0FC8_C5C0] {
+            assert_eq!(decode_data(number, 8, Some(&game)), None);
+        }
+        for size in [0, 1, 7, 511, 512, 0x8000_0008, 0xFFFF_FFFE] {
+            assert_eq!(decode_data(load_prop, size, Some(&game)), None);
+        }
+        assert_eq!(decode_data(load_prop, 8, None), None);
+        assert_eq!(unsafe { decode_load_prop(0) }, None);
+        // A lone surrogate
+        assert_eq!(decode_data(load_prop, 2, Some(&[0x00, 0xD8])), None);
+    }
+
+    #[test]
+    fn load_prop_is_refused_without_a_window_to_run_it() {
+        FIND_PROFILE.set(Some(Box::new(|name| Some(name.to_owned()))));
+        let received = with_load_prop_data("Game", |lparam| unsafe { receive_copy_data(lparam) });
+        assert!(!received);
+        assert_eq!(next_load_prop(), None);
     }
 }

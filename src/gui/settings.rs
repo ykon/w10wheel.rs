@@ -19,7 +19,7 @@ use w10wheel::config::{
 use w10wheel::locale::{
     PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
 };
-use w10wheel::properties::{DEFAULT_PROFILE, list_profiles, validate_new_profile_name};
+use w10wheel::properties::{DEFAULT_PROFILE, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
 use w10wheel::{is_process_elevated, notch_sound, set_process_priority};
@@ -33,7 +33,7 @@ use super::switch::Switch;
 use super::{custom_table, lists};
 use crate::app::{
     AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
-    show_error, show_properties_read_error, store_config, unsaved_loss,
+    restarting_admin, show_error, show_properties_read_error, store_config, unsaved_loss,
 };
 
 const PAGE_TITLES: [&str; 8] = [
@@ -356,21 +356,16 @@ impl Render for SettingsView {
     }
 }
 
+/// Only Default is translated: the other names are the user's
+pub(crate) fn shown_profile_name(lang: UiLanguage, name: &str) -> String {
+    if name == DEFAULT_PROFILE { tr(lang, "Default").to_owned() } else { name.to_owned() }
+}
+
 // The properties: the selected ones, and the buttons to change them
 fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
     let store = &cx.global::<AppState>().store;
     let selected = store.selected_profile().to_owned();
-    let mut names = vec![DEFAULT_PROFILE.to_owned()];
-    if let Some(dir) = store.dir() {
-        names.extend(list_profiles(dir));
-    }
-    let shown = move |name: &str| {
-        if name == DEFAULT_PROFILE {
-            tr(lang, "Default").to_owned()
-        } else {
-            name.to_owned()
-        }
-    };
+    let names = store.profile_names();
     let has_dir = store.dir().is_some();
     h_flex()
         .gap_2()
@@ -381,7 +376,7 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
         .child(div().text_sm().child(tr(lang, "Properties")))
         .child(
             Button::new("profile")
-                .label(shown(&selected))
+                .label(shown_profile_name(lang, &selected))
                 .dropdown_caret(true)
                 .min_w(px(180.))
                 .outline()
@@ -389,7 +384,7 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
                     for name in &names {
                         let target = name.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(shown(name))
+                            PopupMenuItem::new(shown_profile_name(lang, name))
                                 .checked(*name == selected)
                                 .on_click(move |_, _, cx| switch_profile(cx, target.clone())),
                         );
@@ -512,7 +507,7 @@ impl SettingsView {
             true,
         );
 
-        let restarting = cx.global::<AppState>().restarting_admin;
+        let restarting = restarting_admin();
         let mut cards = Cards::new(tr(lang, PAGE_TITLES[0])).card(language).card(priority).gap();
         if !is_process_elevated() {
             cards = cards.card(SettingItem::render(move |_, _, cx| {
@@ -1316,7 +1311,9 @@ fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static st
 
 // The properties
 
-fn switch_profile(cx: &mut App, target: String) {
+/// The settings of the selected properties are stored first. If some could not be, switching loses
+/// them, which is asked. Else switched at once: of the commands taken together, the last one stays.
+pub(crate) fn switch_profile(cx: &mut App, target: String) {
     let state = cx.global_mut::<AppState>();
     if target == state.store.selected_profile() {
         return;
@@ -1324,27 +1321,32 @@ fn switch_profile(cx: &mut App, target: String) {
     let _ = state.store.store();
     let lang = state.lang();
     let from = state.store.selected_profile().to_owned();
-    let unsaved = unsaved_loss(state, "Switching loses the changes that could not be saved.");
+    let Some(message) = unsaved_loss(state, "Switching loses the changes that could not be saved.") else {
+        load_profile(cx, &target);
+        return;
+    };
     cx.spawn(async move |cx| {
-        if let Some(message) = unsaved {
-            let answer = dialog::ask(cx, message.buttons([tr(lang, "Switch"), tr(lang, "Cancel")])).await;
-            if answer.button != Some(0) || !cx.update(|cx| same_profile(cx, &from)) {
-                return;
-            }
-        }
+        let answer = dialog::ask(cx, message.buttons([tr(lang, "Switch"), tr(lang, "Cancel")])).await;
         cx.update(|cx| {
-            let state = cx.global_mut::<AppState>();
-            let result = state.store.switch_profile(&target);
-            if result.is_ok() {
-                state.apply_load();
-            }
-            on_settings_changed(cx);
-            if let Err(error) = result {
-                show_properties_read_error(cx, &target, &error.to_string());
+            if answer.button == Some(0) && same_profile(cx, &from) {
+                load_profile(cx, &target);
             }
         });
     })
     .detach();
+}
+
+/// The properties switched to, or why they cannot be read (nothing changes then)
+fn load_profile(cx: &mut App, name: &str) {
+    let state = cx.global_mut::<AppState>();
+    let result = state.store.switch_profile(name);
+    if result.is_ok() {
+        state.apply_load();
+    }
+    on_settings_changed(cx);
+    if let Err(error) = result {
+        show_properties_read_error(cx, name, &error.to_string());
+    }
 }
 
 fn add_profile(cx: &mut App) {
@@ -1449,11 +1451,7 @@ fn reset_defaults(cx: &mut App) {
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
     // That the language and the custom table are kept (as the Java version), and which properties
-    let shown = if selected == DEFAULT_PROFILE {
-        tr(lang, "Default").to_owned()
-    } else {
-        selected.clone()
-    };
+    let shown = shown_profile_name(lang, &selected);
     let message = Message::new(
         Level::Warning,
         tr(lang, "Reset all the settings to their defaults?"),
