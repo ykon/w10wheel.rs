@@ -61,7 +61,11 @@ pub(crate) fn is_open() -> bool {
 
 /// Opens the menu, from the message loop
 pub(crate) fn show() {
-    unsafe { PostMessageW(WINDOW.get(), TRAY_CALLBACK, SHOW, WM_RBUTTONUP as isize) };
+    let window = WINDOW.get();
+    // Destroyed since the click (the exit)
+    if !window.is_null() {
+        unsafe { PostMessageW(window, TRAY_CALLBACK, SHOW, WM_RBUTTONUP as isize) };
+    }
 }
 
 unsafe extern "system" fn subclass_proc(

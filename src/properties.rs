@@ -536,12 +536,12 @@ fn pick_profile_name(dir: &Path, name: &str) -> Option<String> {
 /// The name of properties as in the list of their files, None if it is not in it: for a name got
 /// from another program (--sendLoadProp), which may be less trusted than W10Wheel run as
 /// administrator. No path is made of it: one with ..\ in it would be that of a file elsewhere.
-/// Default always exists, as in find_profile_name.
-pub fn find_listed_profile(dir: &Path, name: &str) -> Option<String> {
+/// Default always exists, as in find_profile_name, even with no folder (ConfigStore::dir).
+pub fn find_listed_profile(dir: Option<&Path>, name: &str) -> Option<String> {
     if is_default_name(name) {
         return Some(DEFAULT_PROFILE.to_owned());
     }
-    pick_profile_name(dir, name)
+    pick_profile_name(dir?, name)
 }
 
 /// The name of existing properties as in their file name, `name` in any case (e.g. typed as an
@@ -1632,7 +1632,7 @@ reverseScroll=true
         // Files that a path made of the name would find
         fs::write(parent.path().join("x.properties"), "")?;
         fs::write(dir.join(".W10Wheel.sub").join("y.properties"), "")?;
-        let find = |name: &str| find_listed_profile(&dir, name);
+        let find = |name: &str| find_listed_profile(Some(&dir), name);
 
         for (name, listed) in [
             ("Game", "Game"),
@@ -1652,8 +1652,10 @@ reverseScroll=true
 
         // The folder cannot be read: Default only
         let gone = parent.path().join("gone");
-        assert_eq!(find_listed_profile(&gone, "default").as_deref(), Some("Default"));
-        assert_eq!(find_listed_profile(&gone, "Game"), None);
+        assert_eq!(find_listed_profile(Some(&gone), "default").as_deref(), Some("Default"));
+        assert_eq!(find_listed_profile(Some(&gone), "Game"), None);
+        assert_eq!(find_listed_profile(None, "default").as_deref(), Some("Default"));
+        assert_eq!(find_listed_profile(None, "Game"), None);
         Ok(())
     }
 

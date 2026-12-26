@@ -1325,6 +1325,8 @@ pub(crate) fn switch_profile(cx: &mut App, target: String) {
         load_profile(cx, &target);
         return;
     };
+    // Why they could not be stored (maybe known only now) is shown in the settings window
+    cx.refresh_windows();
     // From now until the switch is over: a command taken with this one is not to ask too
     let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
@@ -1361,7 +1363,10 @@ fn add_profile(cx: &mut App) {
     };
     // A copy of these: not of others switched to meanwhile
     let from = state.store.selected_profile().to_owned();
+    // From now until it is done: not switched to others by a command just before the question
+    let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
+        let _shown = shown;
         let mut name = String::new();
         let mut error: Option<&'static str> = None;
         // Asked again with why the name cannot be used
@@ -1412,7 +1417,10 @@ fn delete_profile(cx: &mut App) {
         format!("{}: {selected}", tr(lang, "Properties")),
     )
     .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
+    // From now until it is done: not switched to others by a command just before the question
+    let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
+        let _shown = shown;
         if dialog::ask(cx, message).await.button != Some(0) || !cx.update(|cx| same_profile(cx, &selected)) {
             return;
         }
@@ -1462,7 +1470,10 @@ fn reset_defaults(cx: &mut App) {
         format!("{}\n{}: {shown}", tr(lang, "The language and the custom table are kept."), tr(lang, "Properties")),
     )
     .buttons([tr(lang, "Reset to defaults"), tr(lang, "Cancel")]);
+    // From now until it is done: not switched to others by a command just before the question
+    let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
+        let _shown = shown;
         if dialog::ask(cx, message).await.button != Some(0) || !cx.update(|cx| same_profile(cx, &selected)) {
             return;
         }

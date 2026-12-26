@@ -319,6 +319,8 @@ fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let picked = receiver.recv().await.ok().flatten();
+        // Until they are added: not switched to other properties just before the warning
+        let _shown = dialog::Shown::new();
         cx.update(|cx| {
             BROWSING.set(false);
             cx.refresh_windows();

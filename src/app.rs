@@ -461,7 +461,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
             if is_switch_blocked() {
                 return None;
             }
-            find_listed_profile(dir.as_deref()?, name)
+            find_listed_profile(dir.as_deref(), name)
         });
     }
 
@@ -649,9 +649,11 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
         }
         HostEvent::LoadProp(name) => switch_profile_from_outside(cx, &name),
         HostEvent::TrayMenu => {
-            if let Some(tray) = cx.global::<AppState>().tray.clone()
-                && !tray_menu::is_open()
-            {
+            // Open already: not opened again once it is closed, as it was made before
+            if tray_menu::is_open() {
+                return;
+            }
+            if let Some(tray) = cx.global::<AppState>().tray.clone() {
                 let _ = tray.refresh_menu(cx);
             }
             tray_menu::show();
