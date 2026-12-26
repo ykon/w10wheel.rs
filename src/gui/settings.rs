@@ -892,7 +892,8 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |_| {},
                     cfg.inertial_scroll && !cfg.real_wheel_mode,
                 ))
-                .note(note(
+                // Of the speeds and the inertial scroll: the search shows it with them only
+                .note_of(3, note(
                     Note::Info,
                     tr(lang, "The scroll speed and Inertial Scroll are not used while Real Wheel Mode is enabled"),
                 )),

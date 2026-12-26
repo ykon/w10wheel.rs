@@ -479,7 +479,8 @@ pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
 /// used), which shows it when it is turned on or chosen; it is disabled if it depends on something
 /// else (a setting of another page), which a text of the page tells. The search shows it also without
 /// a use, disabled: it was looked for. A page found by its name is shown as without a search (e.g.
-/// Real Wheel Mode: the name of its switch is only Enabled).
+/// Real Wheel Mode: the name of its switch is only Enabled). A note is not searched: it is shown with
+/// the settings it is of (NoteOf).
 ///
 /// All the cards are drawn here as one item of gpui-component. Its page is a list of the groups, which
 /// keeps the height of those out of the window: one not shown before, then shown under the window,
@@ -498,14 +499,40 @@ struct Section {
 }
 
 struct Card {
-    filled: bool,
+    /// None: the card of a setting
+    note: Option<NoteOf>,
     items: Vec<CardItem>,
+}
+
+/// The settings a note is of: it is shown with any of them (e.g. found by the search)
+#[derive(Clone, Copy)]
+enum NoteOf {
+    Page,
+    /// Of this many cards above it
+    Above(usize),
 }
 
 struct CardItem {
     /// Whether it has a use now
     used: bool,
     item: SettingItem,
+}
+
+impl Card {
+    /// Whether it is of a setting, and shown
+    fn is_setting_shown(&self, search: &Search) -> bool {
+        self.note.is_none() && self.items.iter().any(|item| item.is_shown(search))
+    }
+}
+
+/// Whether an item of the card at card_ix is shown: that of a note with the settings it is of
+fn is_shown_in(cards: &[Card], card_ix: usize, item: &CardItem, search: &Search) -> bool {
+    let settings = match cards[card_ix].note {
+        None => return item.is_shown(search),
+        Some(NoteOf::Page) => cards,
+        Some(NoteOf::Above(count)) => &cards[card_ix.saturating_sub(count)..card_ix],
+    };
+    item.used && settings.iter().any(|card| card.is_setting_shown(search))
 }
 
 impl CardItem {
@@ -561,7 +588,7 @@ impl Section {
             group = group.title(title);
         }
         // Without an item, the group is not shown
-        if !cards.iter().flat_map(|card| &card.items).any(|item| item.is_shown(search)) {
+        if !cards.iter().any(|card| card.is_setting_shown(search)) {
             return group;
         }
         let searched = search.clone();
@@ -572,12 +599,12 @@ impl Section {
             let to_show = to_show.read(cx).clone();
             // Those not shown keep their index: the box being edited would lose the focus if that of its
             // card changed
-            let cards = cards.iter().enumerate().filter_map(|(card_ix, card)| {
+            let shown = cards.iter().enumerate().filter_map(|(card_ix, card)| {
                 let items: Vec<_> = card
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(_, item)| item.is_shown(&searched))
+                    .filter(|(_, item)| is_shown_in(&cards, card_ix, item, &searched))
                     .map(|(ix, item)| {
                         let at = (card_ix, ix);
                         let (tabbed_to, scroll_to) = (to_show.clone(), to_show.clone());
@@ -602,11 +629,11 @@ impl Section {
                             .child(item.render(options, window, cx))
                     })
                     .collect();
-                let variant = if card.filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
+                let variant = if card.note.is_none() { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
                 (!items.is_empty())
                     .then(|| GroupBox::new().id(("card", card_ix)).with_variant(variant).children(items))
             });
-            v_flex().gap_3().children(cards.collect::<Vec<_>>())
+            v_flex().gap_3().children(shown.collect::<Vec<_>>())
         });
         // What is found is chosen here: found by gpui-component whatever is searched
         group.item(item.keywords([search.query.clone()]))
@@ -630,8 +657,8 @@ impl Cards {
         &mut self.sections[last]
     }
 
-    fn push(mut self, filled: bool, used: bool, item: SettingItem) -> Self {
-        self.section().cards.push(Card { filled, items: vec![CardItem { used, item }] });
+    fn push(mut self, note: Option<NoteOf>, used: bool, item: SettingItem) -> Self {
+        self.section().cards.push(Card { note, items: vec![CardItem { used, item }] });
         self
     }
 
@@ -642,7 +669,7 @@ impl Cards {
 
     /// As card, shown only while the setting has a use with the others of its page
     pub fn card_if(self, used: bool, item: SettingItem) -> Self {
-        self.push(true, used, item)
+        self.push(None, used, item)
     }
 
     /// A card with a title (e.g. Libraries, which the list of the pages also shows)
@@ -659,14 +686,19 @@ impl Cards {
         self
     }
 
-    /// A note of the page, out of the cards
+    /// A note of the page, out of the cards: shown with any setting of it
     pub fn note(self, item: SettingItem) -> Self {
         self.note_if(true, item)
     }
 
     /// As note, shown only while it applies
     pub fn note_if(self, used: bool, item: SettingItem) -> Self {
-        self.push(false, used, item)
+        self.push(Some(NoteOf::Page), used, item)
+    }
+
+    /// As note, of this many cards above it: shown with any of these
+    pub fn note_of(self, count: usize, item: SettingItem) -> Self {
+        self.push(Some(NoteOf::Above(count)), true, item)
     }
 
     /// The cards of another part of the page, after these
@@ -684,7 +716,9 @@ impl Cards {
 
 #[cfg(test)]
 mod tests {
-    use super::{Search, is_shown};
+    use super::{Cards, Search, is_shown, is_shown_in};
+    use gpui_kit::component::setting::SettingItem;
+    use gpui_kit::div;
 
     fn search(query: &'static str) -> Search {
         Search::new(&query.into(), "Real Wheel Mode")
@@ -697,19 +731,62 @@ mod tests {
         assert!(!is_shown(false, &keywords, &search("")));
         assert!(is_shown(false, &keywords, &search("dragged l")));
         assert!(!is_shown(true, &keywords, &search("cursor")));
-        // A note: not found
-        assert!(is_shown(true, &[], &search("")));
-        assert!(!is_shown(true, &[], &search("cursor")));
     }
 
     #[test]
     fn a_page_found_by_its_name_is_shown_as_without_a_search() {
         let keywords = ["Enabled".into(), "realWheelMode".into()];
         assert!(is_shown(true, &keywords, &search("wheel mode")));
-        assert!(is_shown(true, &[], &search("wheel mode")));
         // Without a use: only if it is found itself
         assert!(!is_shown(false, &keywords, &search("wheel mode")));
         assert!(is_shown(false, &keywords, &search("wheelmode")));
         assert!(is_shown(false, &["Wheel delta".into()], &search("wheel")));
+    }
+
+    fn item(name: &'static str) -> SettingItem {
+        SettingItem::render(|_, _, _| div()).keywords([name])
+    }
+
+    /// The items shown, each by its card and its index in it
+    fn shown(cards: &Cards, query: &'static str) -> Vec<(usize, usize)> {
+        let search = search(query);
+        let cards = &cards.sections[0].cards;
+        let items = cards.iter().enumerate().flat_map(|(card_ix, card)| {
+            card.items.iter().enumerate().map(move |(ix, item)| (card_ix, ix, item))
+        });
+        items
+            .filter(|(card_ix, _, item)| is_shown_in(cards, *card_ix, item, &search))
+            .map(|(card_ix, ix, _)| (card_ix, ix))
+            .collect()
+    }
+
+    #[test]
+    fn a_note_is_shown_with_the_settings_it_is_of() {
+        let cards = Cards::default()
+            .card(item("Reverse"))
+            // Its place is counted in its group
+            .group(
+                Cards::default()
+                    .card(item("Vertical"))
+                    .card_if(false, item("Horizontal"))
+                    .card(item("Inertial"))
+                    .item_if(false, item("Strength"))
+                    .note_of(3, item("")),
+            )
+            .group(Cards::default().card(item("Threshold")).note(item("")).note_if(false, item("")));
+        let (note, page_note) = ((4, 0), (6, 0));
+        // No search, or the page found by its name: all that has a use
+        let all = [(0, 0), (1, 0), (3, 0), note, (5, 0), page_note];
+        assert_eq!(shown(&cards, ""), all);
+        assert_eq!(shown(&cards, "wheel mode"), all);
+        // The note of the three settings with any of them, that of the page with any setting
+        assert_eq!(shown(&cards, "vertical"), [(1, 0), note, page_note]);
+        assert_eq!(shown(&cards, "horizontal"), [(2, 0), note, page_note]);
+        assert_eq!(shown(&cards, "inertial"), [(3, 0), note, page_note]);
+        assert_eq!(shown(&cards, "strength"), [(3, 1), note, page_note]);
+        assert_eq!(shown(&cards, "reverse"), [(0, 0), page_note]);
+        assert_eq!(shown(&cards, "threshold"), [(5, 0), page_note]);
+        // Nothing found: no note alone
+        assert_eq!(shown(&cards, "cursor"), []);
     }
 }
