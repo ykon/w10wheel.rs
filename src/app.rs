@@ -184,7 +184,7 @@ pub(crate) fn main() -> ExitCode {
             cx.spawn(async move |cx| match action {
                 CliAction::Run(options) => start(cx, options).await,
                 CliAction::UnknownCommand(name) => command_error(cx, "Unknown Command", name).await,
-                CliAction::InvalidBoolArg { command, value } => {
+                CliAction::InvalidArg { command, value } => {
                     command_error(cx, "Invalid Command Argument", format!("{command}: {value}")).await
                 }
                 CliAction::MissingProfileName => {

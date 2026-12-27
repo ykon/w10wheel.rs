@@ -50,7 +50,7 @@ pub enum CliAction {
     /// noticed)
     MissingProfileName,
     UnknownCommand(String),
-    InvalidBoolArg { command: String, value: String },
+    InvalidArg { command: String, value: String },
 }
 
 pub fn parse_args<I, S>(args: I) -> CliAction
@@ -76,7 +76,7 @@ where
             Some(value) if value.eq_ignore_ascii_case("toggle") => {
                 CliAction::Command(IpcCommand::SendPauseToggle)
             }
-            Some(value) => CliAction::InvalidBoolArg {
+            Some(value) => CliAction::InvalidArg {
                 command: first.clone(),
                 value: value.clone(),
             },
@@ -160,7 +160,7 @@ mod tests {
         }
         assert_eq!(
             parse_args(["--sendPause", "nope"]),
-            CliAction::InvalidBoolArg {
+            CliAction::InvalidArg {
                 command: "--sendPause".into(),
                 value: "nope".into(),
             }
