@@ -254,6 +254,14 @@ fn resolve_exe_target(path: &std::path::Path) -> Option<String> {
     (is_exe && current.is_file()).then(|| current.to_string_lossy().into_owned())
 }
 
+/// Whether a mouse button is held in a window of this thread (e.g. the drag of a slider): the window
+/// has captured the mouse. The menu of the tray captures it too, for a window that is hidden.
+pub(crate) fn is_mouse_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    unsafe { IsWindowVisible(GetCapture()) != 0 }
+}
+
 /// The id of the thread that calls it (e.g. to close the dialogs it shows later)
 pub(crate) fn current_thread_id() -> u32 {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }

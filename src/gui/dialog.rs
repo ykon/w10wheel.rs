@@ -2,6 +2,8 @@
 //! language of the settings, shown from the settings, the tray or the startup alike. Not modal:
 //! the answer is awaited.
 
+use std::cell::Cell;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -77,6 +79,32 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
+thread_local! {
+    static SHOWN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether a dialog is shown (or being opened)
+pub(crate) fn is_shown() -> bool {
+    SHOWN.get() > 0
+}
+
+/// Counts a dialog as shown until it is dropped with it. Also held by a task that will show one: it
+/// runs later.
+pub(crate) struct Shown;
+
+impl Shown {
+    pub(crate) fn new() -> Self {
+        SHOWN.set(SHOWN.get() + 1);
+        Self
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        SHOWN.set(SHOWN.get() - 1);
+    }
+}
+
 /// Shows the dialog (titled W10Wheel) and waits for its answer
 pub(crate) async fn ask(cx: &mut AsyncApp, message: Message) -> Answer {
     let (sender, receiver) = async_channel::bounded(1);
@@ -114,6 +142,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
         is_minimizable: false,
         ..Default::default()
     };
+    let shown = Shown::new();
     gpui_kit::open_window(options, cx, move |window, cx| {
         crate::gui::sync_theme(Some(window), cx);
         cx.new(|cx| {
@@ -137,6 +166,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
                 sender,
                 focus,
                 _appearance: appearance,
+                _shown: shown,
             }
         })
     })
@@ -180,6 +210,7 @@ struct DialogView {
     /// Of each button
     button_focus: Vec<FocusHandle>,
     _appearance: Subscription,
+    _shown: Shown,
 }
 
 impl DialogView {
@@ -268,5 +299,21 @@ impl Render for DialogView {
             })
             .child(h_flex().justify_end().gap_2().pt_2().children(buttons));
         fit_height(content, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Shown, is_shown};
+
+    #[test]
+    fn a_dialog_is_shown_until_the_last_one_is_closed() {
+        assert!(!is_shown());
+        let first = Shown::new();
+        let second = Shown::new();
+        drop(first);
+        assert!(is_shown());
+        drop(second);
+        assert!(!is_shown());
     }
 }

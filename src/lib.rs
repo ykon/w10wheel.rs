@@ -53,12 +53,9 @@ const RESUME_HOOK_TRIES: u32 = 3;
 const RESUME_HOOK_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub use wm_app::{
-    IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
+    HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
     SCROLL_ACTIVITY_MESSAGE,
 };
-// The lparam of KEYBOARD_HOOK_FAILED_MESSAGE when the hook was installed for a load of the
-// properties
-pub const KEYBOARD_HOOK_FAILED_ON_LOAD: isize = 1;
 
 struct Win32Host {
     window: win32::InputWindow,
@@ -66,7 +63,9 @@ struct Win32Host {
     scroll_window: usize,
     reported_axis: Option<ScrollAxis>,
     // A keyboard hook failure before the GUI watched (at startup): told when it does
-    pending_hook_failure: Option<(usize, isize)>,
+    pending_hook_failure: Option<HookFailure>,
+    /// The number of the last load (HookFailure::load)
+    load: u32,
     /// The scroll bar of H-Scroll Compatibility of the scroll mode, None to send WM_MOUSEHWHEEL
     hscroll: Option<hscroll::HScroll>,
     /// The start of the fine clock (TriggerHost::clock)
@@ -81,23 +80,20 @@ impl Win32Host {
             scroll_window: 0,
             reported_axis: None,
             pending_hook_failure: None,
+            load: 0,
             hscroll: None,
             clock_start: Instant::now(),
         }
     }
 
-    fn report_keyboard_hook_failure(&mut self, error_code: i32, on_load: bool) {
-        let failure = (
-            error_code as u32 as usize,
-            if on_load { KEYBOARD_HOOK_FAILED_ON_LOAD } else { 0 },
-        );
+    fn report_keyboard_hook_failure(&mut self, error: i32, on_load: bool) {
+        self.post_hook_failure(HookFailure { error, on_load, load: self.load });
+    }
+
+    fn post_hook_failure(&mut self, failure: HookFailure) {
+        let (wparam, lparam) = failure.to_params();
         if self.scroll_window == 0
-            || !win32::post_window_message(
-                self.scroll_window,
-                KEYBOARD_HOOK_FAILED_MESSAGE,
-                failure.0,
-                failure.1,
-            )
+            || !win32::post_window_message(self.scroll_window, KEYBOARD_HOOK_FAILED_MESSAGE, wparam, lparam)
         {
             self.pending_hook_failure = Some(failure);
         }
@@ -287,7 +283,8 @@ impl HookApp {
                             self.engine.set_config(*config, &mut self.host);
                             self.sync_keyboard_hook(&mut hooks.keyboard, false);
                         }
-                        Command::Load(config) => {
+                        Command::Load(config, load) => {
+                            self.host.load = load;
                             self.engine.set_config(*config, &mut self.host);
                             // Installed again on every load, as in .NET (e.g. a Reload after
                             // Windows removed it for a timeout)
@@ -306,10 +303,9 @@ impl HookApp {
                             self.host.scroll_window = window;
                             self.host.reported_axis = None;
                             if window != 0
-                                && let Some((code, on_load)) = self.host.pending_hook_failure.take()
+                                && let Some(failure) = self.host.pending_hook_failure.take()
                             {
-                                self.host
-                                    .report_keyboard_hook_failure(code as u32 as i32, on_load != 0);
+                                self.host.post_hook_failure(failure);
                             }
                         }
                     }
@@ -529,9 +525,10 @@ impl EngineControl {
     }
 
     /// The properties loaded (Reload, switching, adding, deleting or resetting them): applied, the
-    /// keyboard hook installed again, and a scroll in progress ended
-    pub fn load_config(&self, config: EngineConfig) -> io::Result<()> {
-        self.send(Command::Load(Box::new(config)))
+    /// keyboard hook installed again, and a scroll in progress ended. load: the number of this load,
+    /// told with a failure of the hook since (HookFailure::load).
+    pub fn load_config(&self, config: EngineConfig, load: u32) -> io::Result<()> {
+        self.send(Command::Load(Box::new(config), load))
     }
 
     pub fn init_state(&self) -> io::Result<()> {

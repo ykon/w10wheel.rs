@@ -18,10 +18,7 @@ pub const IPC_COMMAND_MESSAGE: u32 = WM_APP + 4;
 pub const ADMIN_RESTART_MESSAGE: u32 = WM_APP + 5;
 /// To the tray window: the tray icon and its tooltip to be updated
 pub const TRAY_SYNC_MESSAGE: u32 = WM_APP + 7;
-/// To the GUI: the keyboard hook could not be installed. wparam is the Win32 error code, lparam
-/// is KEYBOARD_HOOK_FAILED_ON_LOAD when it was installed for a load of the properties (at
-/// startup, Reload, switching...): the setting is then turned off without being written to the
-/// file, as .NET does. Otherwise (the setting changed in the dialog) the change is stored as off.
+/// To the GUI: the keyboard hook could not be installed (HookFailure)
 pub const KEYBOARD_HOOK_FAILED_MESSAGE: u32 = WM_APP + 8;
 /// To the tray window: what both dialogs show changed (the remap settings were applied: the
 /// settings dialog shows whether the trigger pauses them; a restart as administrator started:
@@ -38,9 +35,51 @@ pub const DEFAULT_BUTTON_MESSAGE: u32 = WM_APP + 12;
 /// wparam is the Win32 error code.
 pub const MOUSE_HOOK_FAILED_MESSAGE: u32 = WM_APP + 13;
 
+/// The parameters of KEYBOARD_HOOK_FAILED_MESSAGE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HookFailure {
+    /// The Win32 error code
+    pub error: i32,
+    /// Installed for a load of the properties (at startup, Reload, switching...): the setting is
+    /// then turned off without being written to the file, as .NET does. Otherwise (the setting
+    /// changed in the dialog) the change is stored as off.
+    pub on_load: bool,
+    /// The number of the last load the hook thread had done (EngineControl::load_config, 0 at
+    /// startup): the failure is not of the settings loaded after it (e.g. of other properties
+    /// switched to before the GUI got the message)
+    pub load: u32,
+}
+
+impl HookFailure {
+    pub fn to_params(self) -> (usize, isize) {
+        (self.error as u32 as usize, (self.load as isize) << 1 | isize::from(self.on_load))
+    }
+
+    pub fn from_params(wparam: usize, lparam: isize) -> Self {
+        Self {
+            error: wparam as u32 as i32,
+            on_load: lparam & 1 != 0,
+            load: (lparam >> 1) as u32,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hook_failure_is_read_back_from_its_message() {
+        for error in [0, 5, -1] {
+            for on_load in [false, true] {
+                for load in [0, 1, u32::MAX] {
+                    let failure = HookFailure { error, on_load, load };
+                    let (wparam, lparam) = failure.to_params();
+                    assert_eq!(HookFailure::from_params(wparam, lparam), failure);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_message_is_its_own() {

@@ -484,22 +484,21 @@ fn extract_profile_name(file_name: &str) -> Option<&str> {
     let stem = file_name
         .strip_prefix(".W10Wheel.")?
         .strip_suffix(".properties")?;
-    if stem.is_empty()
-        || stem.starts_with("--")
-        || stem.eq_ignore_ascii_case(DEFAULT_PROFILE)
-    {
+    if stem.is_empty() || stem.starts_with("--") || is_default_name(stem) {
         return None;
     }
     Some(stem)
 }
 
 /// The names of the properties in the folder, but Default, sorted without case as Windows compares
-/// the names of files (those that differ only in case, in a case-sensitive folder: by ordinal)
+/// the names of files (those that differ only in case, in a case-sensitive folder: by ordinal).
+/// None if the folder cannot be read.
 pub fn list_profiles(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
+    read_profiles(dir).unwrap_or_default()
+}
+
+fn read_profiles(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names: Vec<String> = fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name();
@@ -509,25 +508,22 @@ pub fn list_profiles(dir: &Path) -> Vec<String> {
         })
         .collect();
     names.sort_by_cached_key(|name| (ntfs_upcase_utf16(name), name.clone()));
-    names
+    Ok(names)
 }
 
 pub fn profile_exists(dir: &Path, name: &str) -> bool {
     profile_path(dir, name).is_file()
 }
 
-/// The name of existing properties as in their file name, `name` in any case (e.g. typed as an
-/// argument), compared as Windows compares the names of files: one it finds (profile_exists) is then
-/// the one listed. None if they do not exist. Default in another case is not a name of properties:
-/// a file named so is not listed (extract_profile_name), so the settings window could not show it
-/// selected.
-pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
-    if name == DEFAULT_PROFILE {
-        return Some(DEFAULT_PROFILE.to_owned());
-    }
-    if name.eq_ignore_ascii_case(DEFAULT_PROFILE) || !profile_exists(dir, name) {
-        return None;
-    }
+/// Default, whatever its case: no other properties can have this name (extract_profile_name,
+/// validate_profile_name)
+fn is_default_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(DEFAULT_PROFILE)
+}
+
+/// The one of the properties in the folder that is `name`: as it is, else as Windows compares the
+/// names of files (its case)
+fn pick_profile_name(dir: &Path, name: &str) -> Option<String> {
     let names = list_profiles(dir);
     let upcased = ntfs_upcase_utf16(name);
     names
@@ -535,7 +531,32 @@ pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
         .find(|n| n.as_str() == name)
         .or_else(|| names.iter().find(|n| ntfs_upcase_utf16(n) == upcased))
         .cloned()
-        .or_else(|| Some(name.to_owned()))
+}
+
+/// The name of properties as in the list of their files, None if it is not in it: for a name got
+/// from another program (--sendLoadProp), which may be less trusted than W10Wheel run as
+/// administrator. No path is made of it: one with ..\ in it would be that of a file elsewhere.
+/// Default always exists, as in find_profile_name, even with no folder (ConfigStore::dir).
+pub fn find_listed_profile(dir: Option<&Path>, name: &str) -> Option<String> {
+    if is_default_name(name) {
+        return Some(DEFAULT_PROFILE.to_owned());
+    }
+    pick_profile_name(dir?, name)
+}
+
+/// The name of existing properties as in their file name, `name` in any case (e.g. typed as an
+/// argument), compared as Windows compares the names of files: one it finds (profile_exists) is then
+/// the one listed. None if they do not exist. Default always exists (its file is not written until
+/// a setting is changed), and is found in any case too: never a file of that name, which is not
+/// listed (extract_profile_name).
+pub fn find_profile_name(dir: &Path, name: &str) -> Option<String> {
+    if is_default_name(name) {
+        return Some(DEFAULT_PROFILE.to_owned());
+    }
+    if !profile_exists(dir, name) {
+        return None;
+    }
+    pick_profile_name(dir, name).or_else(|| Some(name.to_owned()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -554,7 +575,7 @@ pub fn validate_profile_name(name: &str) -> Result<(), ProfileNameError> {
     if name.starts_with("--") {
         return Err(ProfileNameError::StartsWithDoubleDash);
     }
-    if name.eq_ignore_ascii_case(DEFAULT_PROFILE) {
+    if is_default_name(name) {
         return Err(ProfileNameError::ReservedDefault);
     }
     if name
@@ -802,6 +823,20 @@ impl ConfigStore {
         &self.selected
     }
 
+    /// The names of the properties to choose from (the settings window, the tray menu), Default
+    /// first. Only it and the selected ones if the folder cannot be read. Not the selected ones if
+    /// their file has been deleted outside W10Wheel.
+    pub fn profile_names(&self) -> Vec<String> {
+        let others = match &self.dir {
+            Some(dir) => read_profiles(dir).unwrap_or_else(|_| {
+                let selected = Some(self.selected.clone());
+                selected.into_iter().filter(|name| name != DEFAULT_PROFILE).collect()
+            }),
+            None => Vec::new(),
+        };
+        std::iter::once(DEFAULT_PROFILE.to_owned()).chain(others).collect()
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -1013,24 +1048,23 @@ impl ConfigStore {
         prop_result.and(lists_result)
     }
 
+    /// Only the settings changed are written, in the file as it is now. The file of Default not
+    /// found is written with all the settings once one has changed (the first store), not before
+    /// (e.g. switched to other properties, nothing changed).
     fn store_properties(&mut self, dir: &Path) -> io::Result<()> {
         let path = profile_path(dir, &self.selected);
         let current = self.current_map();
         let changed = changed_keys(&current, &self.stored_map);
         let exists = path.exists();
 
-        let result = if !exists && self.selected != DEFAULT_PROFILE {
-            if !changed.is_empty() {
-                Err(not_found_error(self.lang(), &self.selected))
-            } else {
-                Ok(())
-            }
-        } else if !exists {
-            PropertiesFile::store_map(&path, &current)
-        } else if changed.is_empty() {
+        let result = if changed.is_empty() {
             Ok(())
-        } else {
+        } else if exists {
             PropertiesFile::update_keys(&path, &current, &changed)
+        } else if self.selected == DEFAULT_PROFILE {
+            PropertiesFile::store_map(&path, &current)
+        } else {
+            Err(not_found_error(self.lang(), &self.selected))
         };
 
         match result {
@@ -1552,13 +1586,15 @@ reverseScroll=true
         );
         assert_eq!(find_profile_name(dir.path(), "Missing"), None);
 
-        // A file named Default in any case is not listed, so not found either: as if there were none
+        // Default is found whatever its case, not a file of that name (which is not listed)
+        fs::write(dir.path().join(".W10Wheel.default.properties"), "scrollLocktime=400\r\n")?;
         for name in ["default", "DEFAULT"] {
             assert!(profile_exists(dir.path(), name));
-            assert_eq!(find_profile_name(dir.path(), name), None);
+            assert_eq!(find_profile_name(dir.path(), name).as_deref(), Some(DEFAULT_PROFILE));
             let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
-            assert_eq!(store.load_startup(Some(name)).missing_profile.as_deref(), Some(name));
+            assert_eq!(store.load_startup(Some(name)).missing_profile, None);
             assert_eq!(store.selected_profile(), DEFAULT_PROFILE);
+            assert_eq!(store.config().scroll_locktime, Config::default().scroll_locktime);
         }
 
         assert_eq!(
@@ -1582,6 +1618,91 @@ reverseScroll=true
             Err(ProfileNameError::AlreadyExists)
         );
         assert_eq!(validate_new_profile_name(dir.path(), "Custom"), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_from_another_program_is_looked_up_in_the_list_only() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let dir = parent.path().join("user");
+        fs::create_dir_all(dir.join(".W10Wheel.sub"))?;
+        for name in ["Game", "ゲーム用", "\u{FF21}", "default"] {
+            fs::write(profile_path(&dir, name), "")?;
+        }
+        // Files that a path made of the name would find
+        fs::write(parent.path().join("x.properties"), "")?;
+        fs::write(dir.join(".W10Wheel.sub").join("y.properties"), "")?;
+        let find = |name: &str| find_listed_profile(Some(&dir), name);
+
+        for (name, listed) in [
+            ("Game", "Game"),
+            ("gAME", "Game"),
+            ("ゲーム用", "ゲーム用"),
+            ("\u{FF41}", "\u{FF21}"),
+            ("Default", "Default"),
+            ("default", "Default"),
+            ("DEFAULT", "Default"),
+        ] {
+            assert_eq!(find(name).as_deref(), Some(listed), "{name}");
+        }
+        assert!(profile_path(&dir, r"sub\..\..\x").is_file());
+        for name in ["Missing", "", " ", "Game ", r"sub\..\..\x", r"..\x", r"sub\y", r"sub\..\.W10Wheel.Game", "Gam?"] {
+            assert_eq!(find(name), None, "{name}");
+        }
+
+        // The folder cannot be read: Default only
+        let gone = parent.path().join("gone");
+        assert_eq!(find_listed_profile(Some(&gone), "default").as_deref(), Some("Default"));
+        assert_eq!(find_listed_profile(Some(&gone), "Game"), None);
+        assert_eq!(find_listed_profile(None, "default").as_deref(), Some("Default"));
+        assert_eq!(find_listed_profile(None, "Game"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_names_to_choose_from_are_default_first_then_those_of_the_files() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let dir = parent.path().join("user");
+        fs::create_dir(&dir)?;
+        let mut store = ConfigStore::open_in(dir.clone(), UiLanguage::En);
+        store.load_startup(None);
+        assert_eq!(store.profile_names(), ["Default"]);
+
+        for name in ["Test", "Game"] {
+            fs::write(profile_path(&dir, name), "")?;
+        }
+        assert_eq!(store.profile_names(), ["Default", "Game", "Test"]);
+        store.switch_profile("Test")?;
+        // The selected ones deleted outside W10Wheel are not listed
+        fs::remove_file(profile_path(&dir, "Test"))?;
+        assert_eq!(store.profile_names(), ["Default", "Game"]);
+        // The folder cannot be read: they are
+        fs::remove_dir_all(&dir)?;
+        assert_eq!(store.profile_names(), ["Default", "Test"]);
+        assert_eq!(ConfigStore::session_only(UiLanguage::En, "no folder").profile_names(), ["Default"]);
+        Ok(())
+    }
+
+    #[test]
+    fn default_without_a_file_is_not_made_by_leaving_it_unchanged() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let default_path = profile_path(dir.path(), DEFAULT_PROFILE);
+        fs::write(profile_path(dir.path(), "Game"), "scrollLocktime=400\r\n")?;
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(None);
+        store.store()?;
+        store.switch_profile("Game")?;
+        assert_eq!(store.config().scroll_locktime, 400);
+        store.store()?;
+        store.switch_profile(DEFAULT_PROFILE)?;
+        store.store()?;
+        assert!(!default_path.exists());
+
+        // A setting changed: all are written
+        store.config_mut().scroll_locktime = 300;
+        store.store()?;
+        let written = PropertiesFile::read_map(&default_path)?;
+        assert_eq!(written, store.config().to_property_map());
         Ok(())
     }
 
@@ -1697,11 +1818,12 @@ reverseScroll=true
     fn config_store_lifecycle_protects_unloaded_files_and_supports_profiles() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
 
-        // 1. Default absent at startup -> writes Default on first store.
+        // 1. Default absent at startup -> writes Default on the first store of a change.
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         let report = store.load_startup(None);
         assert_eq!(report.missing_profile, None);
         assert!(store.is_loaded());
+        store.config_mut().reverse_scroll = true;
         store.store()?;
         let default_path = profile_path(dir.path(), DEFAULT_PROFILE);
         assert!(default_path.is_file());
@@ -2540,10 +2662,10 @@ reverseScroll=true
     #[test]
     fn a_reload_that_fails_keeps_the_properties_stored_and_says_why() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
+        let path = profile_path(dir.path(), DEFAULT_PROFILE);
+        fs::write(&path, "")?;
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
-        store.store()?;
-        let path = profile_path(dir.path(), DEFAULT_PROFILE);
 
         // The file locked: the Reload fails, the properties running are kept and still stored
         let held = lock(&path)?;
@@ -2615,11 +2737,12 @@ reverseScroll=true
     #[test]
     fn the_reason_of_unsaved_changes_is_of_the_file_changed_first() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
+        let prop = profile_path(dir.path(), DEFAULT_PROFILE);
+        fs::write(&prop, "")?;
         let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
         store.load_startup(None);
         assert!(store.exclusions_mut().add("C:\\Apps\\a.exe"));
         store.store()?;
-        let prop = profile_path(dir.path(), DEFAULT_PROFILE);
         let excl = exclusions_path(dir.path(), DEFAULT_PROFILE);
 
         // Both fail to be stored
