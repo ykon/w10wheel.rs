@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::SelectAll;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingItem, Settings, SettingsState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use w10wheel::autostart::{self, Found, Status};
@@ -17,11 +17,13 @@ use w10wheel::config::{
     ProcessPriority, SCROLL_SPEED_RANGE, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod,
 };
 use w10wheel::locale::{
-    PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
+    LATEST_RELEASE_URL, PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
+    update_state_text,
 };
 use w10wheel::properties::{DEFAULT_PROFILE, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
+use w10wheel::update_check::{self, UpdateState};
 use w10wheel::{ipc, is_process_elevated, notch_sound, set_process_priority};
 
 use super::dialog::{self, Level, Message};
@@ -136,6 +138,9 @@ pub(crate) struct SettingsView {
     /// The mouse trigger turned on again by its check box: the last one chosen
     last_mouse_trigger: Trigger,
     pub(crate) lists: lists::ListsState,
+    /// The check for updates, of this window only: W10Wheel runs for days, and an old result would be
+    /// taken for that of today
+    update: UpdateState,
     /// The page shown (and the search), kept here to show a page (About from the tray)
     state: Entity<SettingsState>,
     _appearance: Subscription,
@@ -206,6 +211,7 @@ pub(crate) fn open_page(cx: &mut App, page: Option<usize>) {
                 // As before: Right Drag when the mouse trigger is turned on from off
                 last_mouse_trigger: if trigger.is_none() { Trigger::RightDrag } else { trigger },
                 lists: lists::ListsState::default(),
+                update: UpdateState::default(),
                 title_lang: None,
                 _appearance: appearance,
                 _search_keys: search_keys,
@@ -341,7 +347,7 @@ impl Render for SettingsView {
             vh_adjuster_page(lang, cx).build(&query),
             lists::page(lang, w10wheel::ListKind::Exclusions, &mut self.lists, view.clone(), cx),
             lists::page(lang, w10wheel::ListKind::HScroll, &mut self.lists, view, cx),
-            about_page(lang).build(&query),
+            about_page(lang, self.update, cx.weak_entity()).build(&query),
         ];
         v_flex()
             .size_full()
@@ -466,6 +472,28 @@ fn bottom_bar(lang: UiLanguage, window: &Window, cx: &App) -> impl IntoElement {
 }
 
 impl SettingsView {
+    /// Nothing if a check is in progress. GitHub is asked off the UI thread; the answer that comes after
+    /// the window is closed is dropped with the view (another window has its own).
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update == UpdateState::Checking {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let latest = executor
+                .spawn(async { update_check::fetch_latest() })
+                .with_timeout(update_check::TIMEOUT, &executor)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.update = UpdateState::of(update_check::Version::current(), latest.ok().flatten());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn general_page(&self, lang: UiLanguage, cx: &App) -> Cards {
         let cfg = config(cx);
         let language = choice(
@@ -1216,8 +1244,8 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> Cards {
 }
 
 /// About: the version, as administrator or not, the architecture (a page here, not a dialog), and
-/// the pages of W10Wheel opened in the browser
-fn about_page(lang: UiLanguage) -> Cards {
+/// the pages of W10Wheel opened in the browser, the check for updates, then the libraries
+fn about_page(lang: UiLanguage, update: UpdateState, view: WeakEntity<SettingsView>) -> Cards {
     let admin = tr(lang, if is_process_elevated() { "Yes" } else { "No" });
     let rows: [(&'static str, String); 4] = [
         ("Version", PROGRAM_VERSION.to_owned()),
@@ -1272,7 +1300,49 @@ fn about_page(lang: UiLanguage) -> Cards {
     );
     Cards::new(tr(lang, "About"))
         .card(item)
+        .card(update_item(lang, update, view))
         .titled(tr(lang, "Libraries"), libraries)
+}
+
+/// The check for updates: its button, the page of the latest release beside it (always shown: the
+/// address opened is this one, not one from the answer), and the result in place of the explanation,
+/// larger, to be seen when it comes
+fn update_item(lang: UiLanguage, state: UpdateState, view: WeakEntity<SettingsView>) -> SettingItem {
+    let (check, tip) = (tr(lang, "Check for updates"), tr(lang, "Asks GitHub for the latest version"));
+    let release = tr(lang, "Release page");
+    SettingItem::render(move |_, _, cx| {
+        let view = view.clone();
+        let icon = match state {
+            UpdateState::NotChecked | UpdateState::Checking => None,
+            UpdateState::NoNewer | UpdateState::Newer(_) => {
+                Some(Icon::new(IconName::Info).text_color(cx.theme().muted_foreground))
+            }
+            UpdateState::Failed => Some(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning)),
+        };
+        let text = match update_state_text(lang, state) {
+            None => explanation(tip, true, cx),
+            Some(result) => h_flex()
+                .gap_2()
+                .text_lg()
+                .font_weight(FontWeight::BOLD)
+                .children(icon)
+                .child(div().flex_1().min_w_0().child(result)),
+        };
+        h_flex()
+            .gap_2()
+            .items_center()
+            // As high with the explanation as with a result: what is below stays where it is
+            .min_h(px(30.))
+            .child(text.flex_1().min_w_0())
+            .child(
+                // Not disabled while checking: the focus would be lost
+                Button::new("update-check").label(check).small().outline().on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| view.check_for_updates(cx));
+                }),
+            )
+            .child(link_button("update-release", release, LATEST_RELEASE_URL))
+    })
+    .keywords([check, tip, release])
 }
 
 /// A button that opens a page in the browser
@@ -1697,7 +1767,25 @@ fn autostart_done(cx: &mut App, status: Result<Status, String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE_MOUSE_TRIGGERS, UiLanguage, mouse_trigger_label};
+    use super::{ACTIVE_MOUSE_TRIGGERS, SettingItem, UiLanguage, UpdateState, WeakEntity, mouse_trigger_label, update_item};
+
+    /// The card, its two buttons and its result are found as one, by the text of either button
+    #[test]
+    fn the_check_for_updates_is_found_by_either_button() {
+        for (lang, texts) in [
+            (UiLanguage::En, ["Check for updates", "Release page"]),
+            (UiLanguage::Ja, ["更新を確認", "リリースのページ"]),
+        ] {
+            let SettingItem::Element { keywords, .. } =
+                update_item(lang, UpdateState::NotChecked, WeakEntity::new_invalid())
+            else {
+                panic!("the items are all SettingItem::render");
+            };
+            for text in texts {
+                assert!(keywords.iter().any(|keyword| keyword == text), "{text}");
+            }
+        }
+    }
 
     #[test]
     fn the_x_pair_triggers_are_listed_last_and_named_as_lr() {

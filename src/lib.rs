@@ -15,6 +15,7 @@ pub mod remap;
 pub mod scroll;
 pub mod sender;
 pub mod trigger;
+pub mod update_check;
 mod win32;
 pub mod wm_app;
 
