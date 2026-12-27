@@ -28,7 +28,9 @@
 //!   ```text
 //!   RELOAD_PROP 0x0FC8C5BE
 //!   INIT_STATE  0x0FC8C5BF
+//!   PAUSE_TOGGLE 0x0FC8C5C1 (off if W10Wheel is paused when it runs the command, else on)
 //!   ```
+//!   A version without PAUSE_TOGGLE refuses it. Not a bit of PAUSE: that version would read it as on.
 //!   lParam: 0 (reserved: a message with another lParam, or another wParam, is refused).
 //! - LOAD_PROP (switch to the properties of a name) is sent as WM_COPYDATA instead, to the same
 //!   windows: its text does not fit in the message above (refused with this number).
@@ -71,6 +73,7 @@ pub const W10_MESSAGE_PAUSE: u32 = W10_MESSAGE_BASE + 2;
 pub const W10_MESSAGE_RELOAD_PROP: u32 = W10_MESSAGE_BASE + 3;
 pub const W10_MESSAGE_INIT_STATE: u32 = W10_MESSAGE_BASE + 4;
 pub const W10_MESSAGE_LOAD_PROP: u32 = W10_MESSAGE_BASE + 5;
+pub const W10_MESSAGE_PAUSE_TOGGLE: u32 = W10_MESSAGE_BASE + 6;
 
 const FLAG_MASK: u32 = 0x0FFF_FFFF;
 const BOOL_SET_BIT: u32 = 0x1000_0000;
@@ -96,6 +99,7 @@ pub fn encode_command(command: &IpcCommand) -> u32 {
         IpcCommand::SendExit => W10_MESSAGE_EXIT,
         IpcCommand::SendPause(true) => W10_MESSAGE_PAUSE | BOOL_SET_BIT,
         IpcCommand::SendPause(false) => W10_MESSAGE_PAUSE,
+        IpcCommand::SendPauseToggle => W10_MESSAGE_PAUSE_TOGGLE,
         IpcCommand::SendReloadProp => W10_MESSAGE_RELOAD_PROP,
         IpcCommand::SendInitState => W10_MESSAGE_INIT_STATE,
     }
@@ -111,6 +115,8 @@ pub fn decode_command(wparam: usize, lparam: isize) -> Option<IpcCommand> {
         Some(IpcCommand::SendExit)
     } else if raw & FLAG_MASK == W10_MESSAGE_PAUSE {
         Some(IpcCommand::SendPause((raw & BOOL_GET_MASK) != 0))
+    } else if raw == W10_MESSAGE_PAUSE_TOGGLE {
+        Some(IpcCommand::SendPauseToggle)
     } else if raw == W10_MESSAGE_RELOAD_PROP {
         Some(IpcCommand::SendReloadProp)
     } else if raw == W10_MESSAGE_INIT_STATE {
@@ -319,12 +325,14 @@ mod tests {
         assert_eq!(W10_MESSAGE_RELOAD_PROP, 0x0FC8_C5BE);
         assert_eq!(W10_MESSAGE_INIT_STATE, 0x0FC8_C5BF);
         assert_eq!(W10_MESSAGE_LOAD_PROP, 0x0FC8_C5C0);
+        assert_eq!(W10_MESSAGE_PAUSE_TOGGLE, 0x0FC8_C5C1);
 
         assert_eq!(encode_command(&IpcCommand::SendExit), 0x0FC8_C5BC);
         assert_eq!(encode_command(&IpcCommand::SendPause(true)), 0x1FC8_C5BD);
         assert_eq!(encode_command(&IpcCommand::SendPause(false)), 0x0FC8_C5BD);
         assert_eq!(encode_command(&IpcCommand::SendReloadProp), 0x0FC8_C5BE);
         assert_eq!(encode_command(&IpcCommand::SendInitState), 0x0FC8_C5BF);
+        assert_eq!(encode_command(&IpcCommand::SendPauseToggle), 0x0FC8_C5C1);
     }
 
     #[test]
@@ -334,6 +342,7 @@ mod tests {
         assert_eq!(decode(0x1FC8_C5BD, 0), Some(IpcCommand::SendPause(true)));
         assert_eq!(decode(0x0FC8_C5BE, 0), Some(IpcCommand::SendReloadProp));
         assert_eq!(decode(0x0FC8_C5BF, 0), Some(IpcCommand::SendInitState));
+        assert_eq!(decode(0x0FC8_C5C1, 0), Some(IpcCommand::SendPauseToggle));
     }
 
     #[test]
@@ -348,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_other_commands_are_refused_with_a_top_bit_set() {
-        for value in [0x0FC8_C5BCu64, 0x0FC8_C5BE, 0x0FC8_C5BF] {
+        for value in [0x0FC8_C5BCu64, 0x0FC8_C5BE, 0x0FC8_C5BF, 0x0FC8_C5C1] {
             for top in [0x1u64, 0x8, 0xF] {
                 assert_eq!(decode((top << 28) | value, 0), None);
             }
@@ -357,11 +366,14 @@ mod tests {
 
     #[test]
     fn other_values_and_a_parameter_other_than_0_are_refused() {
-        for value in [0u64, 0x0FC8_C5BB, 0x0FC8_C5C0, 0xFFFF_FFFF, u64::MAX, 0x1_0FC8_C5BC, 0x1_0FC8_C5BD] {
+        for value in [
+            0u64, 0x0FC8_C5BB, 0x0FC8_C5C0, 0x0FC8_C5C2, 0xFFFF_FFFF, u64::MAX, 0x1_0FC8_C5BC, 0x1_0FC8_C5BD,
+        ] {
             assert_eq!(decode(value, 0), None);
         }
         assert_eq!(decode(0x0FC8_C5BC, 1), None);
         assert_eq!(decode(0x0FC8_C5BD, -1), None);
+        assert_eq!(decode(0x0FC8_C5C1, 1), None);
     }
 
     #[test]
@@ -370,6 +382,7 @@ mod tests {
             IpcCommand::SendExit,
             IpcCommand::SendPause(true),
             IpcCommand::SendPause(false),
+            IpcCommand::SendPauseToggle,
             IpcCommand::SendReloadProp,
             IpcCommand::SendInitState,
         ] {

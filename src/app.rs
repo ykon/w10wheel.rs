@@ -392,10 +392,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
         .on_action(|_: &OpenSettings, cx| settings::open(cx))
         .on_action(|_: &OpenRemap, cx| remap::open(cx))
         .on_action(|action: &SwitchProfile, cx| switch_profile_from_outside(cx, &action.0))
-        .on_action(|_: &TogglePause, cx| {
-            let paused = !cx.global::<AppState>().paused;
-            set_paused(cx, paused);
-        })
+        .on_action(|_: &TogglePause, cx| toggle_paused(cx))
         .on_action(|_: &About, cx| settings::open_page(cx, Some(settings::ABOUT_PAGE)))
         .on_action(|_: &Exit, cx| exit(cx));
 
@@ -600,8 +597,7 @@ fn on_tray_activate(cx: &mut App) {
         .is_some_and(|last| now.duration_since(last) <= interval)
     {
         state.last_activate = None;
-        let paused = !state.paused;
-        set_paused(cx, paused);
+        toggle_paused(cx);
     } else {
         state.last_activate = Some(now);
     }
@@ -620,6 +616,11 @@ pub(crate) fn set_paused(cx: &mut App, paused: bool) {
     cx.refresh_windows();
 }
 
+fn toggle_paused(cx: &mut App) {
+    let paused = !cx.global::<AppState>().paused;
+    set_paused(cx, paused);
+}
+
 fn on_host_event(cx: &mut App, event: HostEvent) {
     match event {
         HostEvent::Command(command) => {
@@ -630,6 +631,7 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
             match command {
                 IpcCommand::SendExit => exit(cx),
                 IpcCommand::SendPause(paused) => set_paused(cx, paused),
+                IpcCommand::SendPauseToggle => toggle_paused(cx),
                 IpcCommand::SendReloadProp => {
                     let state = cx.global_mut::<AppState>();
                     // As the Reload button, without its error shown

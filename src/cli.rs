@@ -6,6 +6,8 @@ pub const RESTART_ADMIN_ARG: &str = "--restartAdmin";
 pub enum IpcCommand {
     SendExit,
     SendPause(bool),
+    /// --sendPause toggle
+    SendPauseToggle,
     SendReloadProp,
     SendInitState,
 }
@@ -70,6 +72,9 @@ where
             }
             Some(value) if value.eq_ignore_ascii_case("false") => {
                 CliAction::Command(IpcCommand::SendPause(false))
+            }
+            Some(value) if value.eq_ignore_ascii_case("toggle") => {
+                CliAction::Command(IpcCommand::SendPauseToggle)
             }
             Some(value) => CliAction::InvalidBoolArg {
                 command: first.clone(),
@@ -147,6 +152,12 @@ mod tests {
             parse_args(["--sendPause", "FALSE"]),
             CliAction::Command(IpcCommand::SendPause(false))
         );
+        for toggle in ["toggle", "Toggle"] {
+            assert_eq!(
+                parse_args(["--sendPause", toggle]),
+                CliAction::Command(IpcCommand::SendPauseToggle)
+            );
+        }
         assert_eq!(
             parse_args(["--sendPause", "nope"]),
             CliAction::InvalidBoolArg {
