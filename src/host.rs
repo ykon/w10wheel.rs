@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 
 use w10wheel::cli::IpcCommand;
 use w10wheel::{
-    IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
+    HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
     SCROLL_ACTIVITY_MESSAGE, ScrollAxis, ipc,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,12 +31,15 @@ use crate::win::{Handle, kill_timer, set_timer, sync_menu_theme, to_wide};
 
 pub(crate) enum HostEvent {
     Command(IpcCommand),
+    /// --sendLoadProp: the name as listed
+    LoadProp(String),
+    /// The tray icon was clicked to open its menu (see tray_menu)
+    TrayMenu,
     Lock,
     Unlock,
     Suspend,
     Resume { automatic: bool },
-    /// The Win32 error, and whether it was for a load of the properties
-    KeyboardHookFailed { error: i32, on_load: bool },
+    KeyboardHookFailed(HookFailure),
     MouseHookFailed { error: i32 },
     /// The registration for the lock and unlock is tried again (see HostWindow::create)
     RetrySessionNotification,
@@ -123,9 +126,9 @@ impl HostWindow {
     }
 
     /// The commands (--sendExit...) taken from now on: once all is ready. Not fatal: W10Wheel
-    /// runs without them.
-    pub(crate) fn take_commands(&mut self) {
-        self._commands = ipc::CommandWindow::create(self.hwnd as usize).ok();
+    /// runs without them. find_profile: see ipc::CommandWindow::create.
+    pub(crate) fn take_commands(&mut self, find_profile: impl Fn(&str) -> Option<String> + 'static) {
+        self._commands = ipc::CommandWindow::create(self.hwnd as usize, find_profile).ok();
     }
 
     /// The window the hook thread reports to (EngineControl::watch_scroll)
@@ -171,7 +174,7 @@ pub(crate) fn restore_cursor() {
     });
 }
 
-fn send(event: HostEvent) {
+pub(crate) fn send(event: HostEvent) {
     EVENTS.with(|cell| {
         if let Some(sender) = cell.borrow().as_ref() {
             let _ = sender.try_send(event);
@@ -194,7 +197,11 @@ fn is_immersive_color_set(lparam: isize) -> bool {
 unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> isize {
     match msg {
         IPC_COMMAND_MESSAGE => {
-            if let Some(command) = ipc::decode_command(wparam, 0) {
+            if wparam == ipc::W10_MESSAGE_LOAD_PROP as usize {
+                if let Some(name) = ipc::next_load_prop() {
+                    send(HostEvent::LoadProp(name));
+                }
+            } else if let Some(command) = ipc::decode_command(wparam, 0) {
                 send(HostEvent::Command(command));
             }
             return 0;
@@ -209,10 +216,7 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
             return 0;
         }
         KEYBOARD_HOOK_FAILED_MESSAGE => {
-            send(HostEvent::KeyboardHookFailed {
-                error: wparam as u32 as i32,
-                on_load: lparam == w10wheel::KEYBOARD_HOOK_FAILED_ON_LOAD,
-            });
+            send(HostEvent::KeyboardHookFailed(HookFailure::from_params(wparam, lparam)));
             return 0;
         }
         MOUSE_HOOK_FAILED_MESSAGE => {

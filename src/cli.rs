@@ -42,6 +42,11 @@ pub struct LaunchOptions {
 pub enum CliAction {
     Run(LaunchOptions),
     Command(IpcCommand),
+    /// --sendLoadProp: switch to the properties of a name
+    LoadProp(String),
+    /// --sendLoadProp without a name: not taken for Default (an argument forgotten would not be
+    /// noticed)
+    MissingProfileName,
     UnknownCommand(String),
     InvalidBoolArg { command: String, value: String },
 }
@@ -73,6 +78,10 @@ where
         },
         "--sendReloadProp" => CliAction::Command(IpcCommand::SendReloadProp),
         "--sendInitState" => CliAction::Command(IpcCommand::SendInitState),
+        "--sendLoadProp" => match args.get(1) {
+            Some(name) if !name.trim().is_empty() => CliAction::LoadProp(name.clone()),
+            _ => CliAction::MissingProfileName,
+        },
         RESTART_ADMIN_ARG => {
             let rest = &args[1..];
             let (open, remaining) = match rest.first().map(String::as_str) {
@@ -153,6 +162,13 @@ mod tests {
             parse_args(["--sendInitState"]),
             CliAction::Command(IpcCommand::SendInitState)
         );
+        assert_eq!(parse_args(["--sendLoadProp", "My Game"]), CliAction::LoadProp("My Game".into()));
+        // As the other commands, what follows is ignored
+        assert_eq!(parse_args(["--sendLoadProp", "My", "Game"]), CliAction::LoadProp("My".into()));
+        assert_eq!(parse_args(["--sendLoadProp"]), CliAction::MissingProfileName);
+        for blank in ["", " ", "\u{3000}"] {
+            assert_eq!(parse_args(["--sendLoadProp", blank]), CliAction::MissingProfileName);
+        }
         // Replaced by --sendPause
         assert_eq!(
             parse_args(["--sendPassMode"]),

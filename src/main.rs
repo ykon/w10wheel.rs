@@ -6,6 +6,7 @@ mod apps;
 mod cursor;
 mod gui;
 mod host;
+mod tray_menu;
 mod win;
 
 fn main() -> std::process::ExitCode {
