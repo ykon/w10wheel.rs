@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::SelectAll;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SelectIndex, SettingItem, Settings, SettingsState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use w10wheel::autostart::{self, Found, Status};
@@ -402,7 +402,6 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
             Button::new("profile-add")
                 .icon(IconName::Plus)
                 .label(tr(lang, "Add"))
-                .small()
                 .ghost()
                 .disabled(!has_dir)
                 .on_click(|_, _, cx| add_profile(cx)),
@@ -411,7 +410,6 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
             Button::new("profile-delete")
                 .icon(IconName::Delete)
                 .label(tr(lang, "Delete"))
-                .small()
                 .ghost()
                 .disabled(store.selected_profile() == DEFAULT_PROFILE)
                 .on_click(|_, _, cx| delete_profile(cx)),
@@ -421,7 +419,6 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
             Button::new("profile-open-dir")
                 .icon(IconName::ExternalLink)
                 .label(tr(lang, "Open Dir"))
-                .small()
                 .ghost()
                 .disabled(!has_dir)
                 .on_click(|_, _, cx| {
@@ -434,7 +431,6 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
             Button::new("profile-reload")
                 .icon(IconName::RefreshCw)
                 .label(tr(lang, "Reload"))
-                .small()
                 .ghost()
                 .on_click(|_, _, cx| reload(cx)),
         )
@@ -458,7 +454,6 @@ fn bottom_bar(lang: UiLanguage, window: &Window, cx: &App) -> impl IntoElement {
         .child(
             Button::new("reset-defaults")
                 .label(tr(lang, "Reset to defaults"))
-                .small()
                 .outline()
                 .on_click(|_, _, cx| reset_defaults(cx)),
         )
@@ -466,7 +461,6 @@ fn bottom_bar(lang: UiLanguage, window: &Window, cx: &App) -> impl IntoElement {
         .child(
             Button::new("close")
                 .label(tr(lang, "Close"))
-                .small()
                 .on_click(|_, window, _| window.remove_window()),
         )
 }
@@ -1331,12 +1325,10 @@ fn update_item(lang: UiLanguage, state: UpdateState, view: WeakEntity<SettingsVi
         h_flex()
             .gap_2()
             .items_center()
-            // As high with the explanation as with a result: what is below stays where it is
-            .min_h(px(30.))
             .child(text.flex_1().min_w_0())
             .child(
                 // Not disabled while checking: the focus would be lost
-                Button::new("update-check").label(check).small().outline().on_click(move |_, _, cx| {
+                Button::new("update-check").label(check).outline().on_click(move |_, _, cx| {
                     let _ = view.update(cx, |view, cx| view.check_for_updates(cx));
                 }),
             )
@@ -1350,7 +1342,6 @@ fn link_button(id: &'static str, text: &'static str, url: &'static str) -> Butto
     Button::new(id)
         .icon(IconName::ExternalLink)
         .label(text)
-        .small()
         .outline()
         .on_click(move |_, _, cx| cx.open_url(url))
 }
