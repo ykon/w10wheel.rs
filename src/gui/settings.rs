@@ -535,11 +535,11 @@ impl SettingsView {
             cards = cards.card(SettingItem::render(move |_, _, cx| {
                 v_flex()
                     .gap_2()
-                    .child(note_element(
-                        Note::Warning,
-                        tr(lang, "W10Wheel is not running as administrator").into(),
-                        cx,
-                    ))
+                    // The name of the card: as large as the other names
+                    .child(
+                        note_element(Note::Warning, tr(lang, "W10Wheel is not running as administrator").into(), cx)
+                            .text_sm(),
+                    )
                     .child(
                         h_flex().child(
                             Button::new("restart-admin")

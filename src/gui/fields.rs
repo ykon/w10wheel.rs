@@ -447,7 +447,7 @@ pub(crate) fn note(kind: Note, text: impl Into<SharedString>) -> SettingItem {
     SettingItem::render(move |_, _, cx| note_element(kind, text.clone(), cx))
 }
 
-pub(crate) fn note_element(kind: Note, text: SharedString, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn note_element(kind: Note, text: SharedString, cx: &App) -> Div {
     let (icon, color) = match kind {
         Note::Info => (Some(IconName::Info), cx.theme().muted_foreground),
         Note::Warning => (Some(IconName::TriangleAlert), cx.theme().warning),
