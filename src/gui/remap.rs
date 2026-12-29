@@ -255,7 +255,7 @@ impl Render for RemapView {
             let view = cx.entity();
             h_flex()
                 .gap_4()
-                .child(div().w(px(120.)).child(remap_button_label(lang, button)))
+                .child(div().w(px(120.)).text_sm().child(remap_button_label(lang, button)))
                 .child(
                     Button::new(("target", i))
                         // The label is empty for a button as it is

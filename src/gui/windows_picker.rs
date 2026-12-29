@@ -203,6 +203,7 @@ impl Render for PickerView {
                     .gap_2()
                     .px_2()
                     .py_1()
+                    .text_sm()
                     .rounded_sm()
                     .when(selected, |this| this.bg(cx.theme().list_active))
                     .hover(|this| this.bg(cx.theme().list_hover))

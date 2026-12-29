@@ -155,7 +155,7 @@ pub(crate) fn page(
                     Some(icon) => img(icon).size(px(16.)).flex_none().into_any_element(),
                     None => div().size(px(16.)).flex_none().into_any_element(),
                 })
-                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(div().flex_1().min_w_0().truncate().text_sm().child(text))
                 .when(!found, |this| {
                     this.child(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
                 })
