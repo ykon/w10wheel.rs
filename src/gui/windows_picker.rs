@@ -13,6 +13,7 @@ use gpui_kit::*;
 use w10wheel::config::UiLanguage;
 use w10wheel::locale::tr;
 
+use super::selection::Selection;
 use crate::app::AppState;
 use crate::apps::{self, OpenWindow};
 
@@ -21,8 +22,8 @@ struct PickerView {
     filter: Entity<InputState>,
     windows: Vec<OpenWindow>,
     icons: HashMap<String, Arc<RenderImage>>,
-    /// The entries chosen
-    selected: HashSet<String>,
+    /// The windows chosen (not their programs: another window of the same one is not shown chosen)
+    selected: Selection<usize>,
     listing: bool,
     sender: async_channel::Sender<Vec<String>>,
     /// Of the buttons (Refresh, OK, Cancel): Enter on one of them is its own
@@ -89,7 +90,7 @@ pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> 
                     filter,
                     windows: Vec::new(),
                     icons: HashMap::new(),
-                    selected: HashSet::new(),
+                    selected: Selection::default(),
                     listing: false,
                     sender,
                     button_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
@@ -154,7 +155,7 @@ impl PickerView {
             let _ = this.update(cx, |view, cx| {
                 view.listing = false;
                 view.icons.extend(icons);
-                view.selected.retain(|e| windows.iter().any(|w| &w.entry == e));
+                view.selected.retain(|window| windows.iter().any(|w| w.window == *window));
                 view.windows = windows;
                 cx.notify();
             });
@@ -169,7 +170,7 @@ impl PickerView {
         let mut seen = HashSet::new();
         self.windows
             .iter()
-            .filter(|w| is_kept(w, &filter) && self.selected.contains(&w.entry) && seen.insert(w.entry.clone()))
+            .filter(|w| is_kept(w, &filter) && self.selected.contains(&w.window) && seen.insert(w.entry.clone()))
             .map(|w| w.entry.clone())
             .collect()
     }
@@ -195,8 +196,8 @@ impl Render for PickerView {
             .enumerate()
             .filter(|(_, w)| is_kept(w, &filter))
             .map(|(i, w)| {
-                let selected = self.selected.contains(&w.entry);
-                let entry = w.entry.clone();
+                let selected = self.selected.contains(&w.window);
+                let clicked = w.window;
                 let icon = self.icons.get(&w.entry).cloned();
                 h_flex()
                     .id(("window", i))
@@ -205,8 +206,11 @@ impl Render for PickerView {
                     .py_1()
                     .text_sm()
                     .rounded_sm()
-                    .when(selected, |this| this.bg(cx.theme().list_active))
-                    .hover(|this| this.bg(cx.theme().list_hover))
+                    // The one selected is still told from the others under the cursor
+                    .map(|this| match selected {
+                        true => this.bg(cx.theme().list_active),
+                        false => this.hover(|this| this.bg(cx.theme().list_hover)),
+                    })
                     .child(match icon {
                         Some(icon) => img(icon).size(px(16.)).flex_none().into_any_element(),
                         None => div().size(px(16.)).flex_none().into_any_element(),
@@ -221,14 +225,15 @@ impl Render for PickerView {
                             .child(w.program.clone()),
                     )
                     .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                        // A double click chooses it at once
-                        if event.click_count() >= 2 {
-                            view.selected.insert(entry.clone());
+                        let filter = view.filter.read(cx).value().to_lowercase();
+                        let shown: Vec<usize> =
+                            view.windows.iter().filter(|w| is_kept(w, &filter)).map(|w| w.window).collect();
+                        let modifiers = event.modifiers();
+                        view.selected.click(&shown, &clicked, modifiers);
+                        // A double click chooses it at once (with Ctrl or Shift: two clicks)
+                        if event.click_count() >= 2 && !modifiers.control && !modifiers.shift {
                             view.choose(window, cx);
                             return;
-                        }
-                        if !view.selected.remove(&entry) {
-                            view.selected.insert(entry.clone());
                         }
                         cx.notify();
                     }))
@@ -330,6 +335,7 @@ mod tests {
     #[test]
     fn the_filter_keeps_a_window_by_its_title_program_or_entry() {
         let w = OpenWindow {
+            window: 1,
             title: "タイトルなし - メモ帳".into(),
             entry: "aumid:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
             program: "メモ帳".into(),
@@ -339,6 +345,7 @@ mod tests {
         assert!(is_kept(&w, "notepad"));
         assert!(!is_kept(&w, "calc"));
         let w = OpenWindow {
+            window: 1,
             title: "Readme.ja.txt - Visual Studio Code".into(),
             entry: "C:\\Users\\a\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into(),
             program: "Code.exe".into(),

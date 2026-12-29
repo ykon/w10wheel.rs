@@ -206,6 +206,18 @@ pub(crate) fn describe_entry(entry: &str) -> (String, bool) {
     }
 }
 
+/// The short name of an entry: the name of an app, or the file name of a program. `shown`: as the
+/// list shows the entry (describe_entry), None if it is not looked up yet.
+pub(crate) fn short_name<'a>(entry: &'a str, shown: Option<&'a str>) -> &'a str {
+    match app_id_of_entry(entry) {
+        Some(id) => {
+            let shown = shown.unwrap_or(id);
+            shown.strip_suffix(&format!(" ({id})")).unwrap_or(shown)
+        }
+        None => Path::new(entry).file_name().and_then(|name| name.to_str()).unwrap_or(entry),
+    }
+}
+
 /// The entry that excludes the program of a top-level window, as the hooks match it: the app of a
 /// frame of a UWP app, else the app of its process (a packaged program), else the full path of its
 /// program. None if it is not known (e.g. the process of an administrator, or a frame whose app is
@@ -232,6 +244,8 @@ pub(crate) fn entry_of_window(hwnd: Handle) -> Option<String> {
 /// its program, and what the entry is (an app's name, or the program's file name)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenWindow {
+    /// Its handle as a number: the windows of a program are told apart by it
+    pub window: usize,
     pub title: String,
     pub entry: String,
     pub program: String,
@@ -303,6 +317,7 @@ pub(crate) fn open_windows() -> Vec<OpenWindow> {
                     .unwrap_or_else(|| entry.clone()),
             };
             Some(OpenWindow {
+                window: hwnd as usize,
                 title,
                 entry,
                 program,
@@ -390,6 +405,16 @@ mod tests {
             );
             assert_ne!(Path::new(&window.entry), own.as_path());
         }
+    }
+
+    #[test]
+    fn the_short_name_is_of_the_app_or_of_the_file() {
+        let app = "aumid:Some.App_1!App";
+        assert_eq!(short_name(app, Some("Notes (beta) (Some.App_1!App)")), "Notes (beta)");
+        assert_eq!(short_name(app, Some("Some.App_1!App")), "Some.App_1!App");
+        assert_eq!(short_name(app, None), "Some.App_1!App");
+        assert_eq!(short_name("C:\\Games\\my game.exe", None), "my game.exe");
+        assert_eq!(short_name("game.exe", Some("game.exe")), "game.exe");
     }
 
     #[test]

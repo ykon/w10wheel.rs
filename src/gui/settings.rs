@@ -24,7 +24,7 @@ use w10wheel::properties::{DEFAULT_PROFILE, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
 use w10wheel::update_check::{self, UpdateState};
-use w10wheel::{ipc, is_process_elevated, notch_sound, set_process_priority};
+use w10wheel::{ListKind, SettingUses, ipc, is_process_elevated, notch_sound, set_process_priority};
 
 use super::dialog::{self, Level, Message};
 use gpui_kit::component::group_box::GroupBoxVariant;
@@ -38,15 +38,13 @@ use crate::app::{
     restarting_admin, show_error, show_properties_read_error, store_config, unsaved_loss,
 };
 
-const PAGE_TITLES: [&str; 8] = [
+const PAGE_TITLES: [&str; 6] = [
     "General",
     "Trigger",
     "Scroll",
     "Accel Table",
     "Real Wheel Mode",
     "VH Adjuster",
-    "Excluded Programs",
-    "H-Scroll Compatibility",
 ];
 
 const IGNORE_DRAG_TIP: &str = "A Drag trigger pressed with a key checked is not a trigger: the button works as it is\n(e.g. Alt + right drag of another tool)";
@@ -148,7 +146,7 @@ pub(crate) struct SettingsView {
 }
 
 /// The page of About (the last)
-pub(crate) const ABOUT_PAGE: usize = 8;
+pub(crate) const ABOUT_PAGE: usize = 9;
 
 /// Opens the settings window, or brings it to the front
 pub(crate) fn open(cx: &mut App) {
@@ -345,8 +343,9 @@ impl Render for SettingsView {
             accel_page(lang, cx).build(&query),
             real_wheel_page(lang, cx).build(&query),
             vh_adjuster_page(lang, cx).build(&query),
-            lists::page(lang, w10wheel::ListKind::Exclusions, &mut self.lists, view.clone(), cx),
-            lists::page(lang, w10wheel::ListKind::HScroll, &mut self.lists, view, cx),
+            lists::page(lang, ListKind::Programs, &mut self.lists, view.clone(), cx),
+            lists::page(lang, ListKind::Exclusions, &mut self.lists, view.clone(), cx),
+            lists::page(lang, ListKind::HScroll, &mut self.lists, view, cx),
             about_page(lang, self.update, cx.weak_entity()).build(&query),
         ];
         v_flex()
@@ -807,9 +806,15 @@ fn ignore_drag_item(lang: UiLanguage, cx: &App) -> SettingItem {
     keyed("ignoreDragWithShift, ignoreDragWithCtrl, ignoreDragWithAlt, ignoreDragWithWin", item)
 }
 
+/// Which settings are used by some scroll, also only by that of a program with its own (Program
+/// Settings)
+fn setting_uses(cx: &App) -> SettingUses {
+    let store = &cx.global::<AppState>().store;
+    SettingUses::of(store.config(), store.list(ListKind::Programs))
+}
+
 fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
-    let cfg = config(cx);
-    let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;
+    let uses = setting_uses(cx);
     Cards::new(tr(lang, PAGE_TITLES[2]))
         .group(
             Cards::default()
@@ -843,7 +848,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c, v| c.reverse_scroll = v,
                     true,
                 ))
-                .card_if(cfg.horizontal_scroll, check_setting(
+                .card_if(uses.horizontal_scroll, check_setting(
                     "reverseHorizontalScroll",
                     lang,
                     "Reverse Horizontal Scroll",
@@ -851,7 +856,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     cx,
                     |c| c.reverse_horizontal_scroll,
                     |c, v| c.reverse_horizontal_scroll = v,
-                    cfg.horizontal_scroll,
+                    uses.horizontal_scroll,
                 ))
                 .card(check_setting(
                     "swapScroll",
@@ -877,9 +882,9 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c| c.vertical_scroll_speed,
                     |c, v| c.vertical_scroll_speed = v,
                     |_| {},
-                    !cfg.real_wheel_mode,
+                    uses.common_vertical_speed,
                 ))
-                .card_if(cfg.horizontal_scroll, slider(
+                .card_if(uses.common_horizontal_speed_shown, slider(
                     "horizontalScrollSpeed",
                     lang,
                     "Horizontal scroll speed",
@@ -888,7 +893,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c| c.horizontal_scroll_speed,
                     |c, v| c.horizontal_scroll_speed = v,
                     |_| {},
-                    cfg.horizontal_scroll && !cfg.real_wheel_mode,
+                    uses.common_horizontal_speed,
                 ))
                 .card(check_setting(
                     "inertialScroll",
@@ -898,9 +903,9 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     cx,
                     |c| c.inertial_scroll,
                     |c, v| c.inertial_scroll = v,
-                    !cfg.real_wheel_mode,
+                    uses.common_inertial_scroll,
                 ))
-                .item_if(cfg.inertial_scroll, slider(
+                .item_if(uses.inertial_scroll, slider(
                     "inertialScrollStrength",
                     lang,
                     "Strength",
@@ -909,7 +914,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     |c| c.inertial_scroll_strength,
                     |c, v| c.inertial_scroll_strength = v,
                     |_| {},
-                    cfg.inertial_scroll && !cfg.real_wheel_mode,
+                    uses.inertial_scroll_strength,
                 ))
                 // Of the speeds and the inertial scroll: the search shows it with them only
                 .note_of(3, note(
@@ -928,9 +933,9 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     (0, 500, None),
                     |c| c.vertical_threshold,
                     |c, v| c.vertical_threshold = v,
-                    !vha_active,
+                    uses.vertical_threshold,
                 ))
-                .card_if(cfg.horizontal_scroll, number(
+                .card_if(uses.horizontal_scroll, number(
                     "horizontalThreshold",
                     lang,
                     "Horizontal scroll threshold",
@@ -938,7 +943,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
                     (0, 500, None),
                     |c| c.horizontal_threshold,
                     |c, v| c.horizontal_threshold = v,
-                    cfg.horizontal_scroll && !vha_active,
+                    uses.horizontal_threshold,
                 ))
                 // Of the thresholds: as the note above
                 .note_of(2, note(
@@ -951,7 +956,7 @@ fn scroll_page(lang: UiLanguage, cx: &App) -> Cards {
 fn accel_page(lang: UiLanguage, cx: &App) -> Cards {
     let store = &cx.global::<AppState>().store;
     let cfg = store.config();
-    let accel_used = !cfg.real_wheel_mode;
+    let accel_used = setting_uses(cx).smooth;
     let custom_loaded = matches!(store.custom_table(), CustomTableState::Loaded { .. });
     let custom_used = cfg.custom_accel_table && custom_loaded;
     let (custom_warn, custom_text) = format_custom_table_status(lang, store.custom_table());
@@ -1043,7 +1048,8 @@ fn accel_page(lang: UiLanguage, cx: &App) -> Cards {
 
 fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
     let cfg = config(cx);
-    let rw = cfg.real_wheel_mode;
+    let uses = setting_uses(cx);
+    let rw = uses.real_wheel_mode;
     let sound = rw && cfg.notch_sound;
     let preview = |cx: &mut App| {
         let cfg = config(cx);
@@ -1091,7 +1097,7 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
                     (10, 500, None),
                     |c| c.h_wheel_move,
                     |c, v| c.h_wheel_move = v,
-                    rw && cfg.horizontal_scroll,
+                    uses.horizontal_real_wheel,
                 ))
                 .gap()
                 .card_if(rw, check_setting(
@@ -1168,7 +1174,8 @@ fn real_wheel_page(lang: UiLanguage, cx: &App) -> Cards {
 
 fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> Cards {
     let cfg = config(cx);
-    let vha_active = cfg.horizontal_scroll && cfg.vh_adjuster_mode;
+    let uses = setting_uses(cx);
+    let vha_active = uses.vh_adjuster;
     let switching = vha_active && cfg.vh_adjuster_method == VhAdjusterMethod::Switching;
     let method = match cfg.vh_adjuster_method {
         VhAdjusterMethod::Fixed => 0,
@@ -1184,7 +1191,7 @@ fn vh_adjuster_page(lang: UiLanguage, cx: &App) -> Cards {
                 cx,
                 |c| c.vh_adjuster_mode,
                 |c, v| c.vh_adjuster_mode = v,
-                cfg.horizontal_scroll,
+                uses.horizontal_scroll,
             ))
             .card_if(vha_active, radios(
                 "vhAdjusterMethod",

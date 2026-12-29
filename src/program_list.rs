@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
+use crate::program_settings::{self, Overrides};
 use crate::properties::TextFile;
 use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
 use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
@@ -103,34 +104,44 @@ pub fn normalize_program_entry(line: &str) -> Option<String> {
     }
 }
 
-/// Whether a set of upcased keys has `units` upcased (on the stack if short: it runs in the hook)
-fn contains_upcased(set: &HashSet<Box<[u16]>>, units: &[u16]) -> bool {
-    if set.is_empty() {
-        return false;
+/// The value of `units` upcased in a map of upcased keys (on the stack if short: it runs in the
+/// hook)
+fn get_upcased<'a, T>(map: &'a HashMap<Box<[u16]>, T>, units: &[u16]) -> Option<&'a T> {
+    if map.is_empty() {
+        return None;
     }
     if units.len() <= STACK_PATH_LEN {
         let mut stack = [0u16; STACK_PATH_LEN];
         for (dst, &src) in stack.iter_mut().zip(units.iter()) {
             *dst = ntfs_upcase_unit(src);
         }
-        return set.contains(&stack[..units.len()]);
+        return map.get(&stack[..units.len()]);
     }
     let mut heap = Vec::new();
     ntfs_upcase_utf16_slice(units, &mut heap);
-    set.contains(heap.as_slice())
+    map.get(heap.as_slice())
 }
 
-/// A list of programs (e.g. those in whose windows the triggers do nothing) as the hooks look them
-/// up: the full paths of their .exe, and the apps by their AUMID, both without case (as the file
-/// system and Windows compare them). Each kind is looked up only if one of it is in the list
-/// (`has_paths`, `has_apps`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProgramMatcher {
-    paths: HashSet<Box<[u16]>>,
-    apps: HashSet<Box<[u16]>>,
+/// A list of programs as the hooks look them up, each with a value (its settings): the full paths
+/// of their .exe, and the apps by their AUMID, both without case (as the file system and Windows
+/// compare them). Each kind is looked up only if one of it is in the list (`has_paths`,
+/// `has_apps`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramMap<T> {
+    paths: HashMap<Box<[u16]>, T>,
+    apps: HashMap<Box<[u16]>, T>,
 }
 
-impl ProgramMatcher {
+/// Only whether a program is in the list (e.g. those in whose windows the triggers do nothing)
+pub type ProgramMatcher = ProgramMap<()>;
+
+impl<T> Default for ProgramMap<T> {
+    fn default() -> Self {
+        Self { paths: HashMap::new(), apps: HashMap::new() }
+    }
+}
+
+impl<T> ProgramMap<T> {
     /// None (e.g. no program excluded, the default): nothing is looked up
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty() && self.apps.is_empty()
@@ -150,39 +161,47 @@ impl ProgramMatcher {
         !self.apps.is_empty()
     }
 
-    pub fn matches_utf16(&self, units: &[u16]) -> bool {
-        contains_upcased(&self.paths, units)
+    pub fn get_utf16(&self, units: &[u16]) -> Option<&T> {
+        get_upcased(&self.paths, units)
+    }
+
+    pub fn get_path(&self, path: &str) -> Option<&T> {
+        self.get_utf16(&path.encode_utf16().collect::<Vec<u16>>())
     }
 
     pub fn matches_path(&self, path: &str) -> bool {
-        if self.paths.is_empty() {
-            return false;
-        }
-        let units: Vec<u16> = path.encode_utf16().collect();
-        contains_upcased(&self.paths, &units)
+        self.get_path(path).is_some()
     }
 
     /// An app in the list by its AUMID (as GetApplicationUserModelId gives it, without its null)
-    pub fn matches_app_utf16(&self, units: &[u16]) -> bool {
-        contains_upcased(&self.apps, units)
+    pub fn get_app_utf16(&self, units: &[u16]) -> Option<&T> {
+        get_upcased(&self.apps, units)
+    }
+
+    pub fn get_app(&self, app_id: &str) -> Option<&T> {
+        self.get_app_utf16(&app_id.encode_utf16().collect::<Vec<u16>>())
     }
 
     pub fn matches_app(&self, app_id: &str) -> bool {
-        if self.apps.is_empty() {
-            return false;
-        }
-        let units: Vec<u16> = app_id.encode_utf16().collect();
-        contains_upcased(&self.apps, &units)
+        self.get_app(app_id).is_some()
     }
+}
+
+/// An entry of a list as it is written, and the settings of its program (`ListKind::Programs`: none
+/// set in the other lists)
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ListEntry {
+    name: String,
+    overrides: Overrides,
 }
 
 /// The entries in their order, each by its key: upcased (as the paths are compared)
 #[derive(Clone, Debug, Default)]
 pub struct ProgramList {
-    entries: IndexMap<Box<[u16]>, String>,
+    entries: IndexMap<Box<[u16]>, ListEntry>,
 }
 
-/// The same entries in the same order (IndexMap's own ignores the order)
+/// The same entries in the same order, with the same settings (IndexMap's own ignores the order)
 impl PartialEq for ProgramList {
     fn eq(&self, other: &Self) -> bool {
         self.entries.as_slice() == other.entries.as_slice()
@@ -209,7 +228,29 @@ impl ProgramList {
     }
 
     pub fn entries(&self) -> impl ExactSizeIterator<Item = &str> + Clone {
-        self.entries.values().map(String::as_str)
+        self.entries.values().map(|entry| entry.name.as_str())
+    }
+
+    /// The entries with the settings of their programs
+    pub fn programs(&self) -> impl ExactSizeIterator<Item = (&str, &Overrides)> {
+        self.entries.values().map(|entry| (entry.name.as_str(), &entry.overrides))
+    }
+
+    /// The settings of an entry (of a program not in, none set)
+    pub fn overrides(&self, path: &str) -> Overrides {
+        normalize_program_entry(path)
+            .and_then(|norm| self.entries.get(&ntfs_upcase_utf16(&norm)))
+            .map(|entry| entry.overrides)
+            .unwrap_or_default()
+    }
+
+    /// The settings of an entry changed (of a program not in, nothing)
+    pub fn update(&mut self, path: &str, change: impl FnOnce(&mut Overrides)) {
+        if let Some(norm) = normalize_program_entry(path)
+            && let Some(entry) = self.entries.get_mut(&ntfs_upcase_utf16(&norm))
+        {
+            change(&mut entry.overrides);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -221,19 +262,24 @@ impl ProgramList {
     }
 
     pub fn contains(&self, path: &str) -> bool {
-        let Some(norm) = normalize_program_entry(path) else {
-            return false;
-        };
-        self.entries.contains_key(&ntfs_upcase_utf16(&norm))
+        self.find(path).is_some()
     }
 
+    /// The entry of a program as it is written in the list (e.g. in another case)
+    pub fn find(&self, path: &str) -> Option<&str> {
+        let norm = normalize_program_entry(path)?;
+        self.entries.get(&ntfs_upcase_utf16(&norm)).map(|entry| entry.name.as_str())
+    }
+
+    /// Added at the end, with no settings set. false if it is in already (it keeps its settings), or
+    /// empty.
     pub fn add(&mut self, path: &str) -> bool {
         let Some(norm) = normalize_program_entry(path) else {
             return false;
         };
         match self.entries.entry(ntfs_upcase_utf16(&norm)) {
             indexmap::map::Entry::Vacant(entry) => {
-                entry.insert(norm);
+                entry.insert(ListEntry { name: norm, overrides: Overrides::default() });
                 true
             }
             indexmap::map::Entry::Occupied(_) => false,
@@ -258,15 +304,25 @@ impl ProgramList {
         self.entries.keys().eq(other.entries.keys())
     }
 
-    pub fn to_matcher(&self) -> ProgramMatcher {
-        let mut matcher = ProgramMatcher::default();
+    fn to_map<T>(&self, value: impl Fn(&Overrides) -> T) -> ProgramMap<T> {
+        let mut map = ProgramMap::default();
         for (key, entry) in &self.entries {
-            match app_id_of_entry(entry) {
-                Some(id) => matcher.apps.insert(ntfs_upcase_utf16(id)),
-                None => matcher.paths.insert(key.clone()),
+            let value = value(&entry.overrides);
+            match app_id_of_entry(&entry.name) {
+                Some(id) => map.apps.insert(ntfs_upcase_utf16(id), value),
+                None => map.paths.insert(key.clone(), value),
             };
         }
-        matcher
+        map
+    }
+
+    pub fn to_matcher(&self) -> ProgramMatcher {
+        self.to_map(|_| ())
+    }
+
+    /// The settings of the programs, as a scroll looks them up when it starts
+    pub fn to_settings(&self) -> ProgramMap<Overrides> {
+        self.to_map(|overrides| *overrides)
     }
 }
 
@@ -279,11 +335,13 @@ pub enum ListKind {
     /// The programs sent the horizontal scroll as WM_HSCROLL (H-Scroll Compatibility), which
     /// ignore WM_MOUSEHWHEEL (e.g. Explorer)
     HScroll,
+    /// The programs with settings of their own (crate::program_settings)
+    Programs,
 }
 
 impl ListKind {
     /// In this order (e.g. the lists written by an Add of properties, their errors told)
-    pub const ALL: [ListKind; 2] = [ListKind::Exclusions, ListKind::HScroll];
+    pub const ALL: [ListKind; 3] = [ListKind::Exclusions, ListKind::HScroll, ListKind::Programs];
 
     pub fn index(self) -> usize {
         self as usize
@@ -294,16 +352,17 @@ impl ListKind {
         match self {
             ListKind::Exclusions => "exclusions",
             ListKind::HScroll => "hscroll",
+            ListKind::Programs => "programs",
         }
     }
 
-    /// Its entries when its file is not found: none excluded; Explorer for H-Scroll
-    /// Compatibility. Removed, it stays removed (its file written empty).
+    /// Its entries when its file is not found: none excluded, none with
+    /// settings of its own; Explorer for H-Scroll Compatibility. Removed, it stays removed (its file written empty).
     pub fn defaults(self) -> &'static ProgramList {
         static NONE: OnceLock<ProgramList> = OnceLock::new();
         static EXPLORER: OnceLock<ProgramList> = OnceLock::new();
         match self {
-            ListKind::Exclusions => NONE.get_or_init(ProgramList::new),
+            ListKind::Exclusions | ListKind::Programs => NONE.get_or_init(ProgramList::new),
             ListKind::HScroll => EXPLORER.get_or_init(|| {
                 let dir = system_windows_dir().unwrap_or_else(|| "C:\\Windows".to_owned());
                 ProgramList::from_lines([format!("{dir}\\explorer.exe")])
@@ -319,16 +378,20 @@ fn system_windows_dir() -> Option<String> {
     (len > 0 && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
-/// A list of programs in a file of its own, a line each
+/// A list of programs in a file of its own, a line each (`ListKind::Programs`: with their settings,
+/// crate::program_settings)
 pub struct ProgramListFile;
 
 impl ProgramListFile {
     /// Its lines (the spaces at the ends and the empty lines dropped). Not found: the defaults of
     /// the list (an empty file: none). Another error (e.g. locked) is returned.
-    pub fn read(path: &Path, defaults: &ProgramList) -> io::Result<ProgramList> {
+    pub fn read(path: &Path, kind: ListKind) -> io::Result<ProgramList> {
         match TextFile::read(path) {
-            Ok(file) => Ok(ProgramList::from_lines(file.lines)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(defaults.clone()),
+            Ok(file) => Ok(match kind {
+                ListKind::Programs => program_settings::parse(&file.lines),
+                ListKind::Exclusions | ListKind::HScroll => ProgramList::from_lines(file.lines),
+            }),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(kind.defaults().clone()),
             Err(err) => Err(err),
         }
     }
@@ -336,8 +399,8 @@ impl ProgramListFile {
     /// Written whole (a write that fails leaves the file as it was), or deleted when the list is
     /// its defaults (not found: the defaults; none for the excluded programs). A symbolic link is
     /// written instead: it stays a link, as the properties file.
-    pub fn write(path: &Path, defaults: &ProgramList, list: &ProgramList) -> io::Result<()> {
-        if list.same_entries(defaults) {
+    pub fn write(path: &Path, kind: ListKind, list: &ProgramList) -> io::Result<()> {
+        if list.same_entries(kind.defaults()) {
             match fs::symlink_metadata(path) {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(err) => return Err(err),
@@ -354,7 +417,11 @@ impl ProgramListFile {
             }
         }
 
-        TextFile::write(path, &TextFile { lines: list.entries().map(str::to_owned).collect() })
+        let lines = match kind {
+            ListKind::Programs => program_settings::to_lines(list),
+            ListKind::Exclusions | ListKind::HScroll => list.entries().map(str::to_owned).collect(),
+        };
+        TextFile::write(path, &TextFile { lines })
     }
 }
 
@@ -399,7 +466,7 @@ mod tests {
         assert!(!matcher.matches_path("C:\\Users\\STRASSE.EXE"));
 
         let wide: Vec<u16> = "C:/Games/My#App/GAME.EXE".encode_utf16().collect();
-        assert!(matcher.matches_utf16(&wide));
+        assert!(matcher.get_utf16(&wide).is_some());
 
         assert!(list.remove("\"c:\\games\\my#app\\game.exe\""));
         assert!(!list.contains("C:\\Games\\My#App\\game.exe"));
@@ -410,14 +477,14 @@ mod tests {
         let empty = ProgramMatcher::default();
         assert!(empty.is_empty());
         assert!(!empty.matches_path("C:\\Windows\\notepad.exe"));
-        assert!(!empty.matches_utf16(&[b'C' as u16, b':' as u16]));
+        assert!(empty.get_utf16(&[b'C' as u16, b':' as u16]).is_none());
 
         let long_dir = "a\\".repeat(300);
         let long_path = format!("C:\\{long_dir}long_app.exe");
         let list = ProgramList::from_lines([&long_path]);
         let matcher = list.to_matcher();
         let wide_upper: Vec<u16> = long_path.to_uppercase().encode_utf16().collect();
-        assert!(matcher.matches_utf16(&wide_upper));
+        assert!(matcher.get_utf16(&wide_upper).is_some());
         assert!(matcher.matches_path(&long_path.replace('\\', "/").to_uppercase()));
     }
 
@@ -427,18 +494,18 @@ mod tests {
         let path = dir.path().join(".W10Wheel.exclusions");
 
         // Missing file reads as empty and writing empty does not create a file.
-        assert!(ProgramListFile::read(&path, &ProgramList::new())?.is_empty());
-        ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())?;
+        assert!(ProgramListFile::read(&path, ListKind::Exclusions)?.is_empty());
+        ProgramListFile::write(&path, ListKind::Exclusions, &ProgramList::new())?;
         assert!(!path.exists());
 
         // Read in any encoding and line endings, written in UTF-8 without a BOM, in CRLF
         for bytes in in_all_encodings("C:\\ゲーム\\app.exe\n\nC:\\Tools\\tool.exe\n") {
             fs::write(&path, bytes)?;
-            let mut list = ProgramListFile::read(&path, &ProgramList::new())?;
+            let mut list = ProgramListFile::read(&path, ListKind::Exclusions)?;
             assert_eq!(list.len(), 2);
             list.remove("c:\\tools\\TOOL.EXE");
             list.add("C:\\Apps\\a.exe");
-            ProgramListFile::write(&path, &ProgramList::new(), &list)?;
+            ProgramListFile::write(&path, ListKind::Exclusions, &list)?;
             assert_eq!(fs::read(&path)?, "C:\\ゲーム\\app.exe\r\nC:\\Apps\\a.exe\r\n".as_bytes());
         }
 
@@ -447,7 +514,7 @@ mod tests {
         perms.set_readonly(true);
         fs::set_permissions(&path, perms.clone())?;
         assert_eq!(
-            ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())
+            ProgramListFile::write(&path, ListKind::Exclusions, &ProgramList::new())
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::PermissionDenied
@@ -457,7 +524,7 @@ mod tests {
         fs::set_permissions(&path, perms)?;
 
         // Writing empty list removes a regular file.
-        ProgramListFile::write(&path, &ProgramList::new(), &ProgramList::new())?;
+        ProgramListFile::write(&path, ListKind::Exclusions, &ProgramList::new())?;
         assert!(!path.exists());
         Ok(())
     }
@@ -466,28 +533,30 @@ mod tests {
     fn a_list_with_defaults_is_deleted_as_them_and_written_empty() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(".W10Wheel.hscroll");
-        let defaults = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]);
+        let kind = ListKind::HScroll;
+        let defaults = kind.defaults();
+        let explorer = defaults.entries().next().unwrap();
 
         // Not found: the defaults, and they are not written
-        assert_eq!(ProgramListFile::read(&path, &defaults)?, defaults);
-        ProgramListFile::write(&path, &defaults, &defaults)?;
+        assert_eq!(ProgramListFile::read(&path, kind)?, *defaults);
+        ProgramListFile::write(&path, kind, defaults)?;
         assert!(!path.exists());
 
         // None: an empty file (no BOM, also if the file had one), read as none
         fs::write(&path, "\u{FEFF}C:\\Apps\\a.exe\n")?;
-        ProgramListFile::write(&path, &defaults, &ProgramList::new())?;
+        ProgramListFile::write(&path, kind, &ProgramList::new())?;
         assert!(fs::read(&path)?.is_empty());
-        assert!(ProgramListFile::read(&path, &defaults)?.is_empty());
+        assert!(ProgramListFile::read(&path, kind)?.is_empty());
 
         // Back to the defaults (a path without case): deleted
-        let same = ProgramList::from_lines(["c:\\windows\\EXPLORER.EXE"]);
-        ProgramListFile::write(&path, &defaults, &same)?;
+        let same = ProgramList::from_lines([explorer.to_uppercase()]);
+        ProgramListFile::write(&path, kind, &same)?;
         assert!(!path.exists());
 
         // More than them: written
-        let more = ProgramList::from_lines(["C:\\Windows\\explorer.exe", "C:\\Apps\\a.exe"]);
-        ProgramListFile::write(&path, &defaults, &more)?;
-        assert_eq!(ProgramListFile::read(&path, &defaults)?, more);
+        let more = ProgramList::from_lines([explorer, "C:\\Apps\\a.exe"]);
+        ProgramListFile::write(&path, kind, &more)?;
+        assert_eq!(ProgramListFile::read(&path, kind)?, more);
         Ok(())
     }
 
@@ -503,7 +572,7 @@ mod tests {
             return Ok(());
         }
 
-        ProgramListFile::write(&link, &ProgramList::new(), &ProgramList::new())?;
+        ProgramListFile::write(&link, ListKind::Exclusions, &ProgramList::new())?;
         assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
         assert!(fs::read(&target)?.is_empty());
         Ok(())
@@ -565,7 +634,7 @@ mod tests {
         assert!(matcher.has_paths() && matcher.has_apps());
         assert!(matcher.matches_app(&UWP_APP.to_lowercase()));
         let wide: Vec<u16> = UWP_APP.encode_utf16().collect();
-        assert!(matcher.matches_app_utf16(&wide));
+        assert!(matcher.get_app_utf16(&wide).is_some());
         // An app is not a path, nor a path an app
         assert!(!matcher.matches_path(&app));
         assert!(!matcher.matches_app("C:\\Games\\game.exe"));
@@ -591,5 +660,35 @@ mod tests {
         assert_eq!(app_id_of_entry("aum"), None);
         // A multi-byte character where the prefix would end: no panic
         assert_eq!(app_id_of_entry("aumiä"), None);
+    }
+
+    #[test]
+    fn the_settings_of_a_program_stay_with_its_entry() {
+        let app = entry_of_app(UWP_APP);
+        let mut list = ProgramList::from_lines(["C:\\a.exe", "C:\\b.exe", &app]);
+        let plain = list.clone();
+        list.update("c:/B.EXE", |o| o.vertical_scroll_speed = Some(50));
+        list.update(&app.to_uppercase(), |o| o.inertial_scroll = Some(true));
+        list.update("C:\\none.exe", |o| o.inertial_scroll = Some(true));
+        assert_eq!(list.len(), 3);
+        // A change of a setting is one of the list, not of its entries
+        assert!(list != plain && list.same_entries(&plain));
+
+        // Added again, or another removed: kept
+        assert!(!list.add("c:\\b.exe"));
+        assert_eq!(list.find("c:/B.EXE"), Some("C:\\b.exe"));
+        assert!(list.remove("C:\\a.exe"));
+        assert_eq!(list.find("C:\\a.exe"), None);
+        assert_eq!(list.overrides("C:\\B.exe").vertical_scroll_speed, Some(50));
+        assert_eq!(list.overrides("C:\\a.exe"), Overrides::default());
+
+        let map = list.to_settings();
+        assert_eq!(map.get_path("C:\\b.EXE").unwrap().vertical_scroll_speed, Some(50));
+        assert_eq!(map.get_app(UWP_APP).unwrap().inertial_scroll, Some(true));
+        assert!(map.get_path("C:\\a.exe").is_none());
+
+        // Removed and added: none set
+        assert!(list.remove("C:\\b.exe") && list.add("C:\\b.exe"));
+        assert_eq!(list.overrides("C:\\b.exe"), Overrides::default());
     }
 }

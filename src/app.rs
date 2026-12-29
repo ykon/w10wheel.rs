@@ -116,22 +116,27 @@ impl AppState {
 /// A setting changed in a window: applied and stored, then the windows and the tray (the language,
 /// the properties) shown again
 pub(crate) fn mutate_config(cx: &mut App, edit: impl FnOnce(&mut w10wheel::config::Config)) {
+    mutate_store(cx, |store| edit(store.config_mut()));
+}
+
+/// As mutate_config, of anything stored (e.g. the settings of a program)
+pub(crate) fn mutate_store(cx: &mut App, edit: impl FnOnce(&mut ConfigStore)) {
     let state = cx.global_mut::<AppState>();
-    edit(state.store.config_mut());
+    edit(&mut state.store);
     state.apply_change();
     on_settings_changed(cx);
 }
 
-/// As mutate_config, but not stored yet: a slider being dragged changes its setting many times, and
+/// As mutate_store, but not stored yet: a slider being dragged changes its setting many times, and
 /// stores it at the end (store_config)
-pub(crate) fn mutate_config_unstored(cx: &mut App, edit: impl FnOnce(&mut w10wheel::config::Config)) {
+pub(crate) fn mutate_unstored(cx: &mut App, edit: impl FnOnce(&mut ConfigStore)) {
     let state = cx.global_mut::<AppState>();
-    edit(state.store.config_mut());
+    edit(&mut state.store);
     state.apply_unstored();
     cx.refresh_windows();
 }
 
-/// Stores the settings changed by mutate_config_unstored
+/// Stores the settings changed by mutate_unstored
 pub(crate) fn store_config(cx: &mut App) {
     let _ = cx.global_mut::<AppState>().store.store();
     on_settings_changed(cx);

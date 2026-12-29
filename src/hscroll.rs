@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::ptr::{null, null_mut};
 
 use crate::program_list::ProgramMatcher;
-use crate::sender::Point;
 use crate::win32::{self, Handle};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -254,12 +253,11 @@ pub(crate) struct HScroll {
 }
 
 impl HScroll {
-    /// When scroll mode starts at `point`: the scroll bar of the window there if it is of a
-    /// program in the list (found once: the window in the list is the one scrolled), else None
-    /// (WM_MOUSEHWHEEL)
-    pub(crate) fn find(point: Point, programs: &ProgramMatcher) -> Option<Self> {
-        let hwnd = win32::listed_window_at(point, programs)?;
-        let target = target_of(&Win32BarWindows, hwnd)?;
+    /// When scroll mode starts at a window (win32::window_at): its scroll bar if it is of a
+    /// program in the list, else None (WM_MOUSEHWHEEL)
+    pub(crate) fn find(window: usize, programs: &ProgramMatcher) -> Option<Self> {
+        win32::program_of_window(window, programs)?;
+        let target = target_of(&Win32BarWindows, window)?;
         Some(Self::new(target, wheel_scroll_chars()))
     }
 

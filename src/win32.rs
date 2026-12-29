@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::cli::{OpenDialog, build_restart_admin_args};
 use crate::config::{ProcessPriority, UiLanguage};
-use crate::program_list::ProgramMatcher;
+use crate::program_list::{ProgramMap, ProgramMatcher};
 use crate::remap::RemapConfig;
 use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
@@ -1207,11 +1207,6 @@ fn with_process_path<R>(pid: u32, f: impl FnOnce(&[u16]) -> R) -> Option<R> {
     None
 }
 
-/// The path of a process excluded
-fn matches_process_id(pid: u32, matcher: &ProgramMatcher) -> bool {
-    with_process_path(pid, |path| matcher.matches_utf16(path)).unwrap_or(false)
-}
-
 /// The full path of the program of a process (as the settings dialog adds it)
 pub fn process_path(pid: u32) -> Option<String> {
     with_process_path(pid, String::from_utf16_lossy)
@@ -1325,7 +1320,7 @@ pub fn is_app_frame_window(window: usize) -> bool {
     is_app_frame(window as Handle)
 }
 
-/// What the check of a window of a program in a list looks up (`is_window_listed`): Windows, or a
+/// What the search of the program of a window in a list looks up (`find_program`): Windows, or a
 /// fake in the tests (which counts the lookups)
 pub(crate) trait ListedWindows {
     fn window_from_point(&self, point: Point) -> Handle;
@@ -1333,11 +1328,11 @@ pub(crate) trait ListedWindows {
     fn root_window(&self, hwnd: Handle) -> Handle;
     fn process_id(&self, hwnd: Handle) -> u32;
     /// The path of a process in the list
-    fn is_listed_path(&self, pid: u32, matcher: &ProgramMatcher) -> bool;
+    fn find_path<'a, T>(&self, pid: u32, programs: &'a ProgramMap<T>) -> Option<&'a T>;
     /// The app of a process in the list (a packaged program, or the CoreWindow of a UWP app)
-    fn is_listed_app(&self, pid: u32, matcher: &ProgramMatcher) -> bool;
-    /// A frame of a UWP app (of ApplicationFrameHost.exe) whose app is in the list
-    fn is_listed_frame(&self, hwnd: Handle, matcher: &ProgramMatcher) -> bool;
+    fn find_app<'a, T>(&self, pid: u32, programs: &'a ProgramMap<T>) -> Option<&'a T>;
+    /// The app of a frame of a UWP app (of ApplicationFrameHost.exe) in the list
+    fn find_frame<'a, T>(&self, hwnd: Handle, programs: &'a ProgramMap<T>) -> Option<&'a T>;
 }
 
 struct Win32Windows;
@@ -1355,60 +1350,62 @@ impl ListedWindows for Win32Windows {
         window_process_id(hwnd as usize)
     }
 
-    fn is_listed_path(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
-        matches_process_id(pid, matcher)
+    fn find_path<'a, T>(&self, pid: u32, programs: &'a ProgramMap<T>) -> Option<&'a T> {
+        with_process_path(pid, |path| programs.get_utf16(path)).flatten()
     }
 
-    fn is_listed_app(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
+    fn find_app<'a, T>(&self, pid: u32, programs: &'a ProgramMap<T>) -> Option<&'a T> {
         let mut buf = [0u16; APP_ID_BUF_LEN];
-        process_app_id(pid, &mut buf).is_some_and(|id| matcher.matches_app_utf16(id))
+        process_app_id(pid, &mut buf).and_then(|id| programs.get_app_utf16(id))
     }
 
-    fn is_listed_frame(&self, hwnd: Handle, matcher: &ProgramMatcher) -> bool {
+    fn find_frame<'a, T>(&self, hwnd: Handle, programs: &'a ProgramMap<T>) -> Option<&'a T> {
         let mut buf = [0u16; APP_ID_BUF_LEN];
-        frame_app_id(hwnd, &mut buf).is_some_and(|id| matcher.matches_app_utf16(id))
+        frame_app_id(hwnd, &mut buf).and_then(|id| programs.get_app_utf16(id))
     }
 }
 
-/// The program of a process in a list: by its path, or by its app, each looked up only if one of
+/// The program of a process in a list: by its path, else by its app, each looked up only if one of
 /// its kind is in the list
-fn is_process_listed(
+fn find_process<'a, T>(
     windows: &impl ListedWindows,
     pid: u32,
-    matcher: &ProgramMatcher,
-) -> bool {
-    (matcher.has_paths() && windows.is_listed_path(pid, matcher))
-        || (matcher.has_apps() && windows.is_listed_app(pid, matcher))
+    programs: &'a ProgramMap<T>,
+) -> Option<&'a T> {
+    let by_path = || programs.has_paths().then(|| windows.find_path(pid, programs)).flatten();
+    let by_app = || programs.has_apps().then(|| windows.find_app(pid, programs)).flatten();
+    by_path().or_else(by_app)
 }
 
 /// Whether the window at `point` (physical coordinates, as WindowFromPoint takes them) is of a
-/// program in a list (e.g. the excluded programs), found only if the list has any (`is_window_listed`)
+/// program in a list (e.g. the excluded programs), found only if the list has any (`find_program`)
 pub(crate) fn is_window_excluded_at(
     windows: &impl ListedWindows,
     point: Point,
     matcher: &ProgramMatcher,
 ) -> bool {
-    !matcher.is_empty() && is_window_listed(windows, windows.window_from_point(point), matcher)
+    !matcher.is_empty() && find_program(windows, windows.window_from_point(point), matcher).is_some()
 }
 
-/// Whether a window found at a point (WindowFromPoint: null if none) is of a program in a list,
-/// the one the input goes to. The program of its top-level window too, if it is another: a child
-/// window can be of another process, e.g. the content of WebView2 (msedgewebview2.exe) in the
+/// The program in a list of a window found at a point (WindowFromPoint: null if none), the one the
+/// input goes to: the first found, of that window, then of its top-level window if it is another: a
+/// child window can be of another process, e.g. the content of WebView2 (msedgewebview2.exe) in the
 /// window of an app. A UWP app: the window found is often of ApplicationFrameHost.exe (its frame,
 /// the top-level window, e.g. its title bar), not of the app: the app of the frame is looked up
 /// then. It runs in the hook (e.g. at a down of a trigger only): with an empty list (e.g. no
 /// program excluded, the default), nothing is looked up; with no app in it, only the paths.
-pub(crate) fn is_window_listed(
+pub(crate) fn find_program<'a, T>(
     windows: &impl ListedWindows,
     hwnd: Handle,
-    matcher: &ProgramMatcher,
-) -> bool {
-    if matcher.is_empty() || hwnd.is_null() {
-        return false;
+    programs: &'a ProgramMap<T>,
+) -> Option<&'a T> {
+    if programs.is_empty() || hwnd.is_null() {
+        return None;
     }
+    let of_process = |pid: u32| (pid != 0).then(|| find_process(windows, pid, programs)).flatten();
     let pid = windows.process_id(hwnd);
-    if pid != 0 && is_process_listed(windows, pid, matcher) {
-        return true;
+    if let Some(found) = of_process(pid) {
+        return Some(found);
     }
     let root = windows.root_window(hwnd);
     let root = if root.is_null() { hwnd } else { root };
@@ -1417,22 +1414,23 @@ pub(crate) fn is_window_listed(
     } else {
         windows.process_id(root)
     };
-    (root_pid != pid && root_pid != 0 && is_process_listed(windows, root_pid, matcher))
-        || (matcher.has_apps() && windows.is_listed_frame(root, matcher))
+    let of_root = if root_pid == pid { None } else { of_process(root_pid) };
+    of_root.or_else(|| programs.has_apps().then(|| windows.find_frame(root, programs)).flatten())
 }
 
 pub(crate) fn is_point_excluded(point: Point, matcher: &ProgramMatcher) -> bool {
     is_window_excluded_at(&Win32Windows, point, matcher)
 }
 
-/// The window at `point` if it is of a program in a list, found once: the window in the list is
-/// the one used then (found again, it could be another meanwhile, e.g. a popup)
-pub(crate) fn listed_window_at(point: Point, matcher: &ProgramMatcher) -> Option<usize> {
-    if matcher.is_empty() {
-        return None;
-    }
-    let hwnd = Win32Windows.window_from_point(point);
-    is_window_listed(&Win32Windows, hwnd, matcher).then_some(hwnd as usize)
+/// The window at `point` (0 if none), found once for a scroll that starts there: found again, it
+/// could be another meanwhile (e.g. a popup)
+pub(crate) fn window_at(point: Point) -> usize {
+    Win32Windows.window_from_point(point) as usize
+}
+
+/// The value of the program of a window (`window_at`) in a list
+pub(crate) fn program_of_window<T>(window: usize, programs: &ProgramMap<T>) -> Option<&T> {
+    find_program(&Win32Windows, window as Handle, programs)
 }
 
 fn mouse_input(point: Point, flags: u32, data: i32, extra_info: usize) -> INPUT {
@@ -1551,12 +1549,12 @@ mod tests {
         let list = crate::program_list::ProgramList::from_lines([exe_str]);
         let matcher = list.to_matcher();
 
-        assert!(matches_process_id(std::process::id(), &matcher));
-        assert!(!matches_process_id(
+        assert!(Win32Windows.find_path(std::process::id(), &matcher).is_some());
+        assert!(Win32Windows.find_path(
             std::process::id(),
             &crate::program_list::ProgramList::from_lines(["C:\\NonExistent\\missing.exe"])
                 .to_matcher()
-        ));
+        ).is_none());
         assert!(!is_point_excluded(
             Point { x: 0, y: 0 },
             &ProgramMatcher::default()
@@ -1632,7 +1630,7 @@ mod tests {
                 hwnd as u32
             }
 
-            fn is_listed_path(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
+            fn find_path<'a, T>(&self, pid: u32, programs: &'a ProgramMap<T>) -> Option<&'a T> {
                 self.path_lookups.set(self.path_lookups.get() + 1);
                 let path = match pid as usize {
                     EXCLUDED_WINDOW => EXCLUDED_PROGRAM,
@@ -1645,21 +1643,21 @@ mod tests {
                     }
                     _ => "C:\\Apps\\app.exe",
                 };
-                matcher.matches_path(path)
+                programs.get_path(path)
             }
 
-            fn is_listed_app(&self, pid: u32, matcher: &ProgramMatcher) -> bool {
+            fn find_app<'a, T>(&self, pid: u32, programs: &'a ProgramMap<T>) -> Option<&'a T> {
                 self.app_lookups.set(self.app_lookups.get() + 1);
                 match pid as usize {
-                    APP_CORE => matcher.matches_app(UWP_APP),
-                    PACKAGED_WINDOW => matcher.matches_app(PACKAGED_APP),
-                    _ => false,
+                    APP_CORE => programs.get_app(UWP_APP),
+                    PACKAGED_WINDOW => programs.get_app(PACKAGED_APP),
+                    _ => None,
                 }
             }
 
-            fn is_listed_frame(&self, hwnd: Handle, matcher: &ProgramMatcher) -> bool {
+            fn find_frame<'a, T>(&self, hwnd: Handle, programs: &'a ProgramMap<T>) -> Option<&'a T> {
                 self.app_lookups.set(self.app_lookups.get() + 1);
-                hwnd as usize == APP_FRAME && matcher.matches_app(UWP_APP)
+                (hwnd as usize == APP_FRAME).then(|| programs.get_app(UWP_APP)).flatten()
             }
         }
 
@@ -1739,6 +1737,31 @@ mod tests {
                 &ProgramMatcher::default()
             ));
             assert_eq!(windows.path_lookups.get() + windows.app_lookups.get(), 0);
+        }
+
+        #[test]
+        fn the_program_of_the_window_itself_is_found_first() {
+            let windows = FakeWindows::default();
+            let found = |hwnd: usize, entries: &[&str]| {
+                let mut list = ProgramList::from_lines(entries);
+                // Each told by its speed: its place in the list
+                for (i, entry) in entries.iter().enumerate() {
+                    list.update(entry, |o| o.vertical_scroll_speed = Some(i as i32));
+                }
+                find_program(&windows, hwnd as Handle, &list.to_settings())
+                    .and_then(|o| o.vertical_scroll_speed)
+            };
+            let uwp = entry_of_app(UWP_APP);
+            let calculator = "C:\\Program Files\\WindowsApps\\Microsoft.WindowsCalculator_11.2607.0.0_x64__8wekyb3d8bbwe\\CalculatorApp.exe";
+            // The window's process: its path, then its app; then that of its top-level window
+            assert_eq!(found(APP_CORE, &[FRAME_HOST, &uwp, calculator]), Some(2));
+            assert_eq!(found(APP_CORE, &[FRAME_HOST, &uwp]), Some(1));
+            assert_eq!(found(APP_CORE, &[FRAME_HOST]), Some(0));
+            // The frame: its process, then its app
+            assert_eq!(found(APP_FRAME, &[&uwp, FRAME_HOST]), Some(1));
+            assert_eq!(found(APP_FRAME, &[EXCLUDED_PROGRAM, &uwp]), Some(1));
+            assert_eq!(found(OTHER_WINDOW, &[&uwp, FRAME_HOST]), None);
+            assert_eq!(found(0, &["C:\\Apps\\app.exe"]), None);
         }
 
         #[test]
