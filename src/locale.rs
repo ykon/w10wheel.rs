@@ -3,8 +3,11 @@ use crate::program_list::ListKind;
 use crate::properties::{ProfileNameError, StoreStatus};
 use crate::remap::{RemapError, RemapTarget};
 use crate::sender::MouseButton;
+use crate::update_check::UpdateState;
 
 pub const PROJECT_URL: &str = "https://github.com/ykon/w10wheel.rs";
+/// Redirected by GitHub to the page of the latest release (update_check)
+pub const LATEST_RELEASE_URL: &str = "https://github.com/ykon/w10wheel.rs/releases/latest";
 
 /// The documentation in the language
 pub fn readme_url(lang: UiLanguage) -> &'static str {
@@ -113,6 +116,13 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Architecture" => "アーキテクチャ",
         "License" => "ライセンス",
         "Libraries" => "ライブラリ",
+        "Check for updates" => "更新を確認",
+        "Asks GitHub for the latest version" => "GitHub で新しいバージョンを確認します",
+        "Checking for updates..." => "更新を確認しています...",
+        "W10Wheel is up to date" => "最新バージョンです",
+        "Version {0} is available" => "新しいバージョン {0} があります",
+        "Could not check for updates" => "更新を確認できませんでした",
+        "Release page" => "リリースのページ",
         "The license texts are in Library.txt" => "ライセンスの全文は Library.txt にあります",
         "Failed mouse hook install" => "マウスフックのインストールに失敗しました",
         "Failed keyboard hook install" => "キーボードフックのインストールに失敗しました",
@@ -643,9 +653,24 @@ pub fn format_non_exe_warning(lang: UiLanguage, rejected: &[String]) -> String {
     format!("{header}\n\n{}", lines.join("\n"))
 }
 
+/// What the check for updates has come to (None: not checked)
+pub fn update_state_text(lang: UiLanguage, state: UpdateState) -> Option<String> {
+    let text = match state {
+        UpdateState::NotChecked => return None,
+        UpdateState::Checking => tr(lang, "Checking for updates..."),
+        UpdateState::NoNewer => tr(lang, "W10Wheel is up to date"),
+        UpdateState::Newer(version) => {
+            return Some(tr(lang, "Version {0} is available").replace("{0}", &version.to_string()));
+        }
+        UpdateState::Failed => tr(lang, "Could not check for updates"),
+    };
+    Some(text.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update_check::Version;
 
     #[test]
     fn tray_tooltip_formats_profile_and_respects_utf16_limit() {
@@ -701,6 +726,23 @@ mod tests {
         for (lang, file) in [(UiLanguage::En, "README.md"), (UiLanguage::Ja, "README.ja.md")] {
             assert_eq!(readme_url(lang), format!("{PROJECT_URL}/blob/master/{file}"));
             assert!(root.join(file).is_file(), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_result_of_the_check_for_updates_is_in_the_language() {
+        let newer = UpdateState::of(Version::parse("2.23.0"), Version::parse("2.24.0"));
+        let texts = [
+            (UpdateState::NotChecked, None),
+            (UpdateState::Checking, Some(("Checking for updates...", "更新を確認しています..."))),
+            (UpdateState::NoNewer, Some(("W10Wheel is up to date", "最新バージョンです"))),
+            (newer, Some(("Version 2.24.0 is available", "新しいバージョン 2.24.0 があります"))),
+            (UpdateState::Failed, Some(("Could not check for updates", "更新を確認できませんでした"))),
+        ];
+        for (state, text) in texts {
+            let shown = |lang| update_state_text(lang, state);
+            assert_eq!(shown(UiLanguage::En).as_deref(), text.map(|(en, _)| en));
+            assert_eq!(shown(UiLanguage::Ja).as_deref(), text.map(|(_, ja)| ja));
         }
     }
 

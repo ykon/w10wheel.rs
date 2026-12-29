@@ -75,7 +75,7 @@ pub(crate) fn check(
                     .min_w_0()
                     .child(div().text_sm().child(title))
                     .when(!tip.is_empty(), |this| {
-                        this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
+                        this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip))
                     }),
             )
             .child(
@@ -189,7 +189,7 @@ pub(crate) fn number(
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().child(title))
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip)),
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip)),
             )
             .child(
                 v_flex()
@@ -274,7 +274,7 @@ pub(crate) fn slider(
                     .min_w_0()
                     .child(div().text_sm().child(title))
                     .when(!tip.is_empty(), |this| {
-                        this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
+                        this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip))
                     }),
             )
             // As wide as 3 digits and the unit: the slider keeps its place
@@ -364,7 +364,7 @@ pub(crate) fn choice(
                     .min_w_0()
                     .child(div().text_sm().child(title))
                     .when(!tip.is_empty(), |this| {
-                        this.child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip))
+                        this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip))
                     }),
             )
             .child(
@@ -447,7 +447,7 @@ pub(crate) fn note(kind: Note, text: impl Into<SharedString>) -> SettingItem {
     SettingItem::render(move |_, _, cx| note_element(kind, text.clone(), cx))
 }
 
-pub(crate) fn note_element(kind: Note, text: SharedString, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn note_element(kind: Note, text: SharedString, cx: &App) -> Div {
     let (icon, color) = match kind {
         Note::Info => (Some(IconName::Info), cx.theme().muted_foreground),
         Note::Warning => (Some(IconName::TriangleAlert), cx.theme().warning),
@@ -456,16 +456,17 @@ pub(crate) fn note_element(kind: Note, text: SharedString, cx: &App) -> impl Int
     h_flex()
         .gap_2()
         .items_start()
-        .text_sm()
+        .text_xs()
         .text_color(color)
         .when_some(icon, |this, icon| this.child(Icon::new(icon).mt(px(2.))))
         .child(div().flex_1().child(text))
 }
 
-/// The gray explanation of a setting, grayed more with it
+/// The gray explanation of a setting, grayed more with it: smaller (12 pixels) than the names and the
+/// controls (14), as the notes and as the settings of Windows 11
 pub(crate) fn explanation(text: &'static str, enabled: bool, cx: &App) -> Div {
     div()
-        .text_sm()
+        .text_xs()
         .text_color(cx.theme().muted_foreground)
         .when(!enabled, |this| this.opacity(0.5))
         .child(text)

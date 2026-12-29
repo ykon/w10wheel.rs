@@ -203,6 +203,7 @@ impl Render for PickerView {
                     .gap_2()
                     .px_2()
                     .py_1()
+                    .text_sm()
                     .rounded_sm()
                     .when(selected, |this| this.bg(cx.theme().list_active))
                     .hover(|this| this.bg(cx.theme().list_hover))
@@ -283,13 +284,13 @@ impl Render for PickerView {
             // Where the chosen are added from (the path or the AUMID), as the Readme tells
             .child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .truncate()
                     .child(if chosen.is_empty() { " ".to_owned() } else { chosen.join(", ") }),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(tr(lang, "A program not listed: open its window, then Refresh")),
             )
