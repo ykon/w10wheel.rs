@@ -20,6 +20,7 @@ use w10wheel::locale::{format_non_exe_warning, tr};
 use super::dialog::{self, Level, Message};
 use super::fields::{TabScroll, card_box, explanation, render_item};
 use super::program_details;
+use super::selection::Selection;
 use super::settings::{SettingsView, current_view, same_profile};
 use super::windows_picker;
 use crate::app::AppState;
@@ -71,7 +72,7 @@ struct Described {
 pub(crate) struct ListsState {
     described: HashMap<String, Described>,
     pending: HashSet<String>,
-    selected: [HashSet<String>; ListKind::ALL.len()],
+    selected: [Selection<String>; ListKind::ALL.len()],
 }
 
 thread_local! {
@@ -139,7 +140,7 @@ pub(crate) fn page(
     let any_selected = !selected.is_empty();
     // Under the list: the settings of the program selected, if it is the only one
     let details = (kind == ListKind::Programs).then(|| {
-        let only = selected.iter().next().filter(|_| selected.len() == 1);
+        let only = selected.only();
         let shown = |entry: &String| state.described.get(entry).map(|d| d.text.as_str());
         program_details::build(lang, only.map(|e| (e.as_str(), apps::short_name(e, shown(e)))), cx)
     });
@@ -180,18 +181,10 @@ pub(crate) fn page(
                     this.child(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
                 })
                 .on_click(move |event, _, cx| {
-                    let entry = entry_key.clone();
-                    // To change the settings of a program after another: a click selects it only
-                    // (with Ctrl: it too)
-                    let only = has_details && !event.modifiers().control;
+                    let list = cx.global::<AppState>().store.list(kind);
+                    let shown: Vec<String> = list.entries().map(str::to_owned).collect();
                     view.update(cx, |view, cx| {
-                        let selected = &mut view.lists.selected[kind.index()];
-                        if only {
-                            selected.clear();
-                        }
-                        if !selected.remove(&entry) {
-                            selected.insert(entry);
-                        }
+                        view.lists.selected[kind.index()].click(&shown, &entry_key, event.modifiers());
                         cx.notify();
                     });
                 })
@@ -347,9 +340,7 @@ fn add_programs(kind: ListKind, chosen: Vec<String>, cx: &mut App) {
     let chosen: Vec<String> = chosen.iter().filter_map(|entry| list.find(entry)).map(str::to_owned).collect();
     if let Some(view) = current_view(cx) {
         view.update(cx, |view, cx| {
-            let selected = &mut view.lists.selected[kind.index()];
-            selected.clear();
-            selected.extend(chosen);
+            view.lists.selected[kind.index()].set(chosen);
             cx.notify();
         });
     }

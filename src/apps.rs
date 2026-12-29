@@ -244,6 +244,8 @@ pub(crate) fn entry_of_window(hwnd: Handle) -> Option<String> {
 /// its program, and what the entry is (an app's name, or the program's file name)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OpenWindow {
+    /// Its handle as a number: the windows of a program are told apart by it
+    pub window: usize,
     pub title: String,
     pub entry: String,
     pub program: String,
@@ -315,6 +317,7 @@ pub(crate) fn open_windows() -> Vec<OpenWindow> {
                     .unwrap_or_else(|| entry.clone()),
             };
             Some(OpenWindow {
+                window: hwnd as usize,
                 title,
                 entry,
                 program,

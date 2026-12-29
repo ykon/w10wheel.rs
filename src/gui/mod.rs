@@ -6,6 +6,7 @@ mod fields;
 pub(crate) mod lists;
 mod program_details;
 pub(crate) mod remap;
+mod selection;
 pub(crate) mod settings;
 mod switch;
 mod theme;
