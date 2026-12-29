@@ -1,5 +1,6 @@
-//! The pages of the lists of programs (Excluded Programs, H-Scroll Compatibility): the programs
-//! with their icons, a warning icon on those not found; Add from Window..., Browse..., Remove.
+//! The pages of the lists of programs (Program Settings, with the settings of the program selected
+//! under the list: `program_details`; Excluded Programs, H-Scroll Compatibility): the programs with
+//! their icons, a warning icon on those not found; Add from Window..., Browse..., Remove.
 //! What an entry is (an app's name, whether it is installed) and its icon are looked up off the
 //! UI thread, once.
 
@@ -7,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,7 +18,8 @@ use w10wheel::config::UiLanguage;
 use w10wheel::locale::{format_non_exe_warning, tr};
 
 use super::dialog::{self, Level, Message};
-use super::fields::explanation;
+use super::fields::{card_box, explanation, render_item};
+use super::program_details;
 use super::settings::{SettingsView, current_view, same_profile};
 use super::windows_picker;
 use crate::app::AppState;
@@ -47,6 +50,13 @@ fn spec(kind: ListKind) -> Spec {
             programs_title: "Select programs for H-Scroll Compatibility",
             tip: "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)",
         },
+        ListKind::Programs => Spec {
+            title: "Program Settings",
+            heading: "Settings by Program",
+            windows_title: "Select windows to add",
+            programs_title: "Select programs to add",
+            tip: "The programs that scroll with settings of their own\nJudged by the window under the cursor when the scroll starts",
+        },
     }
 }
 
@@ -61,7 +71,7 @@ struct Described {
 pub(crate) struct ListsState {
     described: HashMap<String, Described>,
     pending: HashSet<String>,
-    selected: [HashSet<String>; 2],
+    selected: [HashSet<String>; ListKind::ALL.len()],
 }
 
 thread_local! {
@@ -127,6 +137,13 @@ pub(crate) fn page(
         .map(|e| (e.clone(), state.described.get(e).cloned(), selected.contains(e)))
         .collect();
     let any_selected = !selected.is_empty();
+    // Under the list: the settings of the program selected, if it is the only one
+    let details = (kind == ListKind::Programs).then(|| {
+        let only = selected.iter().next().filter(|_| selected.len() == 1);
+        let shown = |entry: &String| state.described.get(entry).map(|d| d.text.as_str());
+        program_details::build(lang, only.map(|e| (e.as_str(), apps::short_name(e, shown(e)))), cx)
+    });
+    let has_details = details.is_some();
     let any_missing = rows.iter().any(|(_, d, _)| d.as_ref().is_some_and(|d| !d.found));
     let missing_note = tr(lang, "A warning icon: not found (e.g. uninstalled, or updated to another folder)");
     let tip = tr(lang, spec.tip);
@@ -135,7 +152,7 @@ pub(crate) fn page(
     // Translated by browse
     let programs_title = spec.programs_title;
     let browsing = BROWSING.get();
-    let item = SettingItem::render(move |_, _, cx| {
+    let item = SettingItem::render(move |options, window, cx| {
         let rows = rows.iter().enumerate().map(|(i, (entry, described, is_selected))| {
             let view = view.clone();
             let entry_key = entry.clone();
@@ -149,8 +166,11 @@ pub(crate) fn page(
                 .px_2()
                 .py_1()
                 .rounded_sm()
-                .when(*is_selected, |this| this.bg(cx.theme().list_active))
-                .hover(|this| this.bg(cx.theme().list_hover))
+                // The one selected is still told from the others under the cursor
+                .map(|this| match *is_selected {
+                    true => this.bg(cx.theme().list_active),
+                    false => this.hover(|this| this.bg(cx.theme().list_hover)),
+                })
                 .child(match icon {
                     Some(icon) => img(icon).size(px(16.)).flex_none().into_any_element(),
                     None => div().size(px(16.)).flex_none().into_any_element(),
@@ -159,10 +179,16 @@ pub(crate) fn page(
                 .when(!found, |this| {
                     this.child(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
                 })
-                .on_click(move |_, _, cx| {
+                .on_click(move |event, _, cx| {
                     let entry = entry_key.clone();
+                    // To change the settings of a program after another: a click selects it only
+                    // (with Ctrl: it too)
+                    let only = has_details && !event.modifiers().control;
                     view.update(cx, |view, cx| {
                         let selected = &mut view.lists.selected[kind.index()];
+                        if only {
+                            selected.clear();
+                        }
                         if !selected.remove(&entry) {
                             selected.insert(entry);
                         }
@@ -171,13 +197,14 @@ pub(crate) fn page(
                 })
         });
         let remove_view = view.clone();
-        v_flex()
+        let list = v_flex()
             .gap_2()
             .child(explanation(tip, true, cx))
             .child(
                 div()
                     .id(("programs", kind.index()))
-                    .h(px(260.))
+                    // Lower with the settings of a program under it, to see them
+                    .h(px(if has_details { 150. } else { 260. }))
                     .overflow_y_scroll()
                     .p_1()
                     .border_1()
@@ -208,11 +235,44 @@ pub(crate) fn page(
                             .on_click(move |_, _, cx| remove(remove_view.clone(), kind, cx)),
                     ),
             )
-            .when(any_missing, |this| this.child(explanation(missing_note, true, cx)))
+            .when(any_missing, |this| this.child(explanation(missing_note, true, cx)));
+        let Some(details) = &details else {
+            return list.into_any_element();
+        };
+        let cards = details.cards.iter().enumerate().map(|(ix, card)| {
+            let items: Vec<_> = card
+                .items
+                .iter()
+                .enumerate()
+                .map(|(ix, item)| div().id(("item", ix)).w_full().child(render_item(item, options, window, cx)))
+                .collect();
+            card_box(("card", ix), !card.is_note).children(items)
+        });
+        let cards: Vec<_> = cards.collect();
+        v_flex()
+            .gap_1()
+            .child(card_box("list", true).child(list))
+            // As the title of a group
+            .when_some(details.title.clone(), |this, title| {
+                this.child(
+                    div()
+                        .mt_3()
+                        .mb_1()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(title),
+                )
+            })
+            .children(cards)
+            .into_any_element()
     })
     .keywords([tr(lang, spec.title), tr(lang, spec.heading), tip]);
-    SettingPage::new(tr(lang, spec.title))
-        .group(SettingGroup::new().title(tr(lang, spec.heading)).item(item))
+    let mut group = SettingGroup::new().title(tr(lang, spec.heading)).item(item);
+    if has_details {
+        // The cards are drawn above
+        group = group.variant(GroupBoxVariant::Normal);
+    }
+    SettingPage::new(tr(lang, spec.title)).group(group)
 }
 
 /// The entries not described yet, looked up on a thread (COM: the names of the apps)

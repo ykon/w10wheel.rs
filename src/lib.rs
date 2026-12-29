@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod locale;
 pub mod notch_sound;
 pub mod program_list;
+pub mod program_settings;
 pub mod properties;
 pub mod remap;
 pub mod scroll;
@@ -25,7 +26,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMatcher};
+pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMap, ProgramMatcher};
+pub use program_settings::{Overrides, ScrollSettings, SettingUses};
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
 pub use sender::MouseButton;
 use sender::{InputSender, InputSenderHandle, Point, ResendTags};
@@ -158,10 +160,16 @@ impl TriggerHost for Win32Host {
 
     fn notify_scroll_activity(&mut self) {}
 
-    fn begin_hscroll(&mut self, point: Option<Point>, programs: Option<&ProgramMatcher>) {
-        self.hscroll = point
-            .zip(programs)
-            .and_then(|(point, programs)| hscroll::HScroll::find(point, programs));
+    fn window_at(&mut self, point: Point) -> usize {
+        win32::window_at(point)
+    }
+
+    fn program_settings(&self, window: usize, programs: &ProgramMap<Overrides>) -> Option<Overrides> {
+        win32::program_of_window(window, programs).copied()
+    }
+
+    fn begin_hscroll(&mut self, listed: Option<(usize, &ProgramMatcher)>) {
+        self.hscroll = listed.and_then(|(window, programs)| hscroll::HScroll::find(window, programs));
     }
 
     /// Deltas of the horizontal wheel: to the scroll bar of H-Scroll Compatibility if there is one,

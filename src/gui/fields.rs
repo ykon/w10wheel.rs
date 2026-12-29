@@ -21,7 +21,7 @@ use w10wheel::config::{Config, UiLanguage};
 use w10wheel::locale::tr;
 
 use super::switch::Switch;
-use crate::app::{AppState, mutate_config, mutate_config_unstored, store_config};
+use crate::app::{AppState, mutate_config, mutate_unstored, store_config};
 
 pub(crate) fn config(cx: &App) -> &Config {
     cx.global::<AppState>().store.config()
@@ -233,12 +233,48 @@ pub(crate) fn slider(
     chosen: fn(&Config),
     enabled: bool,
 ) -> SettingItem {
+    let value = SliderValue {
+        id: key.into(),
+        get: Rc::new(move |cx| get(config(cx))),
+        set: Rc::new(move |value, cx| mutate_unstored(cx, |store| set(store.config_mut(), value))),
+        chosen: Rc::new(move |cx| chosen(config(cx))),
+    };
+    slider_of(value, key, lang, title, tip, range, enabled)
+}
+
+type SetNumber = Rc<dyn Fn(i32, &mut App)>;
+
+/// The number a slider sets
+#[derive(Clone)]
+pub(crate) struct SliderValue {
+    /// The slider keeps its state (and the number it sets) while this is the same: of this number
+    /// only (e.g. of a program), else a drag would set that of another
+    pub id: SharedString,
+    pub get: Rc<dyn Fn(&App) -> i32>,
+    /// Not stored yet (mutate_unstored): stored at the end of the drag
+    pub set: SetNumber,
+    pub chosen: Rc<dyn Fn(&App)>,
+}
+
+/// As slider, of any number
+pub(crate) fn slider_of(
+    value: SliderValue,
+    key: &'static str,
+    lang: UiLanguage,
+    title: &'static str,
+    tip: &'static str,
+    range: (RangeInclusive<i32>, i32, &'static str),
+    enabled: bool,
+) -> SettingItem {
+    let SliderValue { id, get, set, chosen } = value;
     let (range, step, unit) = range;
     let (title, tip) = (tr(lang, title), if tip.is_empty() { "" } else { tr(lang, tip) });
     let item = SettingItem::render(move |_, window, cx| {
-        let value = get(config(cx));
+        let value = get(cx);
         let (low, high) = (*range.start() as f32, *range.end() as f32);
-        let state = window.use_keyed_state(key, cx, |_, cx| {
+        let chosen = chosen.clone();
+        let (get, set, on_release) = (get.clone(), set.clone(), chosen.clone());
+        let state = window.use_keyed_state(id.clone(), cx, |_, cx| {
             let pressed = Rc::new(Cell::new(false));
             let unmoved = pressed.clone();
             let slider = cx.new(|_| SliderState::new().min(low).max(high).step(step as f32).default_value(value as f32));
@@ -246,13 +282,13 @@ pub(crate) fn slider(
                 SliderEvent::Change(value) => {
                     unmoved.set(false);
                     let value = value.end().round() as i32;
-                    if get(config(cx)) != value {
-                        mutate_config_unstored(cx, |c| set(c, value));
+                    if get(cx) != value {
+                        set(value, cx);
                     }
                 }
                 SliderEvent::Release(_) => {
                     store_config(cx);
-                    chosen(config(cx));
+                    on_release(cx);
                 }
             });
             SliderField { slider, pressed, _subscription: subscription }
@@ -300,7 +336,7 @@ pub(crate) fn slider(
                         })
                         .capture_any_mouse_up(move |event, _, cx| {
                             if event.button == MouseButton::Left && released.take() {
-                                chosen(config(cx));
+                                chosen(cx);
                             }
                         })
                         .on_mouse_up_out(MouseButton::Left, move |_, _, _| left.set(false))
@@ -560,11 +596,24 @@ impl CardItem {
     }
 
     fn render(&self, options: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
-        match &self.item {
-            SettingItem::Element { render, .. } => render(options, window, cx),
-            SettingItem::Item { .. } => unreachable!("the items are all SettingItem::render"),
-        }
+        render_item(&self.item, options, window, cx)
     }
+}
+
+pub(crate) fn render_item(item: &SettingItem, options: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
+    match item {
+        SettingItem::Element { render, .. } => render(options, window, cx),
+        SettingItem::Item { .. } => unreachable!("the items are all SettingItem::render"),
+    }
+}
+
+/// A card of settings (filled), or the place of a note out of the cards
+pub(crate) fn card_box(id: impl Into<ElementId>, filled: bool) -> GroupBox {
+    GroupBox::new()
+        .id(id)
+        .with_variant(if filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal })
+        // As W10Wheel.NET (16 px on all sides by default)
+        .when(filled, |this| this.content_style(StyleRefinement::default().px_3().py_2()))
 }
 
 /// The search in a page
@@ -645,14 +694,8 @@ impl Section {
                             .child(item.render(options, window, cx))
                     })
                     .collect();
-                let filled = card.note.is_none();
-                let variant = if filled { GroupBoxVariant::Fill } else { GroupBoxVariant::Normal };
                 (!items.is_empty()).then(|| {
-                    GroupBox::new()
-                        .id(("card", card_ix))
-                        .with_variant(variant)
-                        // As W10Wheel.NET (16 px on all sides by default)
-                        .when(filled, |this| this.content_style(StyleRefinement::default().px_3().py_2()))
+                    card_box(("card", card_ix), card.note.is_none())
                         .when(is_after_gap(&cards, card_ix, &searched), |this| this.mt_3())
                         .children(items)
                 })

@@ -669,10 +669,10 @@ pub fn delete_profile(dir: &Path, name: &str) -> io::Result<()> {
 
 /// The lists of programs of the properties as read from their files, in the order of
 /// ListKind::ALL
-type ReadLists = [io::Result<ProgramList>; 2];
+type ReadLists = [io::Result<ProgramList>; ListKind::ALL.len()];
 
 fn read_lists(dir: &Path, name: &str) -> ReadLists {
-    ListKind::ALL.map(|kind| ProgramListFile::read(&list_path(dir, kind, name), kind.defaults()))
+    ListKind::ALL.map(|kind| ProgramListFile::read(&list_path(dir, kind, name), kind))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,7 +758,7 @@ pub struct ConfigStore {
     /// invalid one is edited from them
     custom_read: [Option<String>; 2],
     /// The lists of programs, in the order of ListKind::ALL
-    lists: [ListState; 2],
+    lists: [ListState; ListKind::ALL.len()],
     system_lang: UiLanguage,
     /// The properties file
     properties_file: FileState,
@@ -1095,7 +1095,7 @@ impl ConfigStore {
             return Err(err);
         }
 
-        match ProgramListFile::write(&path, kind.defaults(), &state.list) {
+        match ProgramListFile::write(&path, kind, &state.list) {
             Ok(()) => {
                 state.stored = state.list.clone();
                 state.rewrite = false;
@@ -1189,7 +1189,7 @@ impl ConfigStore {
         // properties. Each written whole or not at all (the old one stays).
         for kind in ListKind::ALL {
             let path = list_path(&dir, kind, name);
-            if let Err(err) = ProgramListFile::write(&path, kind.defaults(), self.list(kind)) {
+            if let Err(err) = ProgramListFile::write(&path, kind, self.list(kind)) {
                 // Not left half made: the properties file made by this Add is deleted (that file,
                 // held since: nothing else can be at its path), they can be added again. A list
                 // written is left: it is replaced if properties of this name are added again.
@@ -1905,7 +1905,7 @@ reverseScroll=true
         store.add_profile("Gaming")?;
         let gaming_excl = exclusions_path(dir.path(), "Gaming");
         assert!(gaming_excl.is_file());
-        assert_eq!(ProgramListFile::read(&gaming_excl, &ProgramList::new())?.len(), 2);
+        assert_eq!(ProgramListFile::read(&gaming_excl, ListKind::Exclusions)?.len(), 2);
 
         // Unreadable .exclusions protects existing file from overwrite.
         let excl_lock = OpenOptions::new()
@@ -1988,6 +1988,69 @@ reverseScroll=true
         // Deleting properties deletes their list too
         store.delete_profile("Work")?;
         assert!(!list_path(dir.path(), ListKind::HScroll, "Work").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_settings_of_the_programs_go_with_the_properties() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let kind = ListKind::Programs;
+        let path = list_path(dir.path(), kind, DEFAULT_PROFILE);
+        assert!(path.ends_with(".W10Wheel.programs"));
+        let work = list_path(dir.path(), kind, "Work");
+        assert!(work.ends_with(".W10Wheel.Work.programs"));
+        let speed = |store: &ConfigStore| store.list(kind).overrides("C:\\a.exe").vertical_scroll_speed;
+
+        // None by default, no file
+        let mut store = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        store.load_startup(None);
+        store.store()?;
+        assert!(store.list(kind).is_empty() && !path.exists());
+
+        // A setting changed alone is stored
+        assert!(store.list_mut(kind).add("C:\\a.exe"));
+        store.store()?;
+        assert_eq!(fs::read_to_string(&path)?, "[C:\\a.exe]\r\n");
+        store.list_mut(kind).update("C:\\a.exe", |o| o.vertical_scroll_speed = Some(50));
+        assert!(store.has_unsaved_changes());
+        store.store()?;
+        assert_eq!(fs::read_to_string(&path)?, "[C:\\a.exe]\r\nverticalScrollSpeed=50\r\n");
+        store.reload()?;
+        assert_eq!(speed(&store), Some(50));
+
+        // Copied by an Add, then apart
+        store.add_profile("Work")?;
+        assert_eq!(speed(&store), Some(50));
+        store.list_mut(kind).update("C:\\a.exe", |o| o.vertical_scroll_speed = Some(80));
+        store.store()?;
+        store.switch_profile(DEFAULT_PROFILE)?;
+        assert_eq!(speed(&store), Some(50));
+
+        // Deleted with their properties
+        store.delete_profile("Work")?;
+        assert!(!work.exists());
+
+        // Not read (locked) at a Reload: those running are kept, not stored, and told
+        let held = lock(&path)?;
+        store.reload()?;
+        assert_eq!(speed(&store), Some(50));
+        assert_eq!(store.store_status(), Some(StoreStatus::ListUnreadableNotSaved(kind)));
+        // ... and none at a startup
+        let mut other = ConfigStore::open_in(dir.path().to_path_buf(), UiLanguage::En);
+        other.load_startup(None);
+        assert!(other.list(kind).is_empty());
+        assert_eq!(other.store_status(), Some(StoreStatus::ListUnreadableNotSaved(kind)));
+        drop(held);
+
+        // Cleared by Reset to defaults, and the file gone with the last one removed
+        store.reload()?;
+        store.reset_to_defaults()?;
+        assert!(store.list(kind).is_empty() && !path.exists());
+        assert!(store.list_mut(kind).add("C:\\a.exe"));
+        store.store()?;
+        assert!(store.list_mut(kind).remove("C:\\a.exe"));
+        store.store()?;
+        assert!(!path.exists());
         Ok(())
     }
 
@@ -2345,7 +2408,7 @@ reverseScroll=true
         store.add_profile("Work")?;
         assert_eq!(store.exclusions().entries().collect::<Vec<_>>(), ["C:\\Apps\\current.exe"]);
         assert_eq!(
-            ProgramListFile::read(&work_excl, &ProgramList::new())?.entries().collect::<Vec<_>>(),
+            ProgramListFile::read(&work_excl, ListKind::Exclusions)?.entries().collect::<Vec<_>>(),
             ["C:\\Apps\\current.exe"]
         );
 

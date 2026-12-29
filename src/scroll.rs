@@ -1,6 +1,7 @@
 use crate::config::{
     AccelPreset, Config, CustomTableState, DEFAULT_ACCEL_THRESHOLD, VhAdjusterMethod,
 };
+use crate::program_settings::Overrides;
 
 const MAX_NOTCHES_PER_PACKET: usize = 256;
 
@@ -106,6 +107,17 @@ impl ScrollConfig {
         self.first_prefer_vertical = new.first_prefer_vertical;
         self.first_min_threshold = new.first_min_threshold;
         self.inertial_scroll_strength = new.inertial_scroll_strength;
+    }
+
+    /// The settings of the program scrolled, used instead of those of all the programs: when a
+    /// scroll starts (kept until it ends, see update_in_scroll)
+    pub fn apply_overrides(&mut self, overrides: &Overrides) {
+        let o = overrides;
+        self.horizontal_scroll = o.horizontal_scroll.unwrap_or(self.horizontal_scroll);
+        self.vertical_scroll_speed = o.vertical_scroll_speed.unwrap_or(self.vertical_scroll_speed);
+        self.horizontal_scroll_speed = o.horizontal_scroll_speed.unwrap_or(self.horizontal_scroll_speed);
+        self.inertial_scroll = o.inertial_scroll.unwrap_or(self.inertial_scroll);
+        self.real_wheel_mode = o.real_wheel_mode.unwrap_or(self.real_wheel_mode);
     }
 
     /// Whether a scroll that starts now has inertia (inertia): not in Real Wheel Mode

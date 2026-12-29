@@ -5,7 +5,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_ME
 use crate::config::{Config, CustomTableState, NotchSoundKind, Trigger, TriggerKey};
 use crate::inertia::{Clock, Inertia};
 use crate::notch_sound::NotchSoundConfig;
-use crate::program_list::{ListKind, ProgramMatcher};
+use crate::program_list::{ListKind, ProgramMap, ProgramMatcher};
+use crate::program_settings::Overrides;
 use crate::properties::ConfigStore;
 use crate::remap::{RemapConfig, RemapState, RemapTarget};
 use crate::scroll::{ScrollAxis, ScrollConfig, ScrollSession, WheelEvent};
@@ -65,6 +66,8 @@ pub struct EngineConfig {
     pub exclusions: ProgramMatcher,
     /// The programs of H-Scroll Compatibility
     pub hscroll: ProgramMatcher,
+    /// The settings of the scroll by program
+    pub programs: ProgramMap<Overrides>,
     pub notch_sound: NotchSoundConfig,
 }
 
@@ -75,6 +78,7 @@ impl EngineConfig {
             trigger: TriggerConfig::from_config(config),
             exclusions: ProgramMatcher::default(),
             hscroll: ProgramMatcher::default(),
+            programs: ProgramMap::default(),
             notch_sound: NotchSoundConfig::from_config(config),
         }
     }
@@ -89,10 +93,16 @@ impl EngineConfig {
         self
     }
 
+    pub fn with_programs(mut self, programs: ProgramMap<Overrides>) -> Self {
+        self.programs = programs;
+        self
+    }
+
     pub fn from_store(store: &ConfigStore) -> Self {
         Self::from_config(store.config(), store.custom_table())
             .with_exclusions(store.exclusions().to_matcher())
             .with_hscroll(store.list(ListKind::HScroll).to_matcher())
+            .with_programs(store.list(ListKind::Programs).to_settings())
     }
 
     pub fn trigger_summary(&self) -> String {
@@ -153,10 +163,15 @@ pub trait TriggerHost {
     fn clock(&self) -> Clock;
     fn update_cursor(&mut self, axis: Option<ScrollAxis>);
     fn notify_scroll_activity(&mut self);
-    /// When scroll mode starts at `point` (None: not known, see cursor_pos): the horizontal scroll sent as WM_HSCROLL if the window
-    /// there is of a program of H-Scroll Compatibility (`programs`: None if the horizontal scroll
-    /// is not used, or the list is empty), else as WM_MOUSEHWHEEL
-    fn begin_hscroll(&mut self, point: Option<Point>, programs: Option<&ProgramMatcher>);
+    /// The window at the point where scroll mode starts (0: none), found once for that scroll, and
+    /// only if a list needs it
+    fn window_at(&mut self, point: Point) -> usize;
+    /// The settings of the program of a window (`window_at`): None if it is not in the list
+    fn program_settings(&self, window: usize, programs: &ProgramMap<Overrides>) -> Option<Overrides>;
+    /// When scroll mode starts: the horizontal scroll sent as WM_HSCROLL if the window is of a
+    /// program of H-Scroll Compatibility (`listed`: None if the horizontal scroll is not used, the
+    /// list is empty or the point is not known), else as WM_MOUSEHWHEEL
+    fn begin_hscroll(&mut self, listed: Option<(usize, &ProgramMatcher)>);
     /// `count` of the same delta (more than one: the notches of a move in Real Wheel Mode), each
     /// an input of the wheel
     fn send_wheels(&mut self, event: WheelEvent, count: u32, generation: u64);
@@ -1671,10 +1686,19 @@ impl TriggerEngine {
         if !host.start_raw_input() {
             return false;
         }
-        // Looked up only if the horizontal scroll is used and the list has any
-        let hscroll = &self.config.hscroll;
-        let used = self.config.scroll.horizontal_scroll && !hscroll.is_empty();
-        host.begin_hscroll(point, used.then_some(hscroll));
+        // The window is found once for both lists, and only if one is used: none registered (the
+        // default), nothing is looked up. The point not known: the settings of all the programs.
+        let EngineConfig { programs, hscroll, .. } = &self.config;
+        let by_program = point.filter(|_| !programs.is_empty()).map(|point| host.window_at(point));
+        if let Some(overrides) = by_program.and_then(|window| host.program_settings(window, programs)) {
+            scroll.config.apply_overrides(&overrides);
+        }
+        let listed = if scroll.config.horizontal_scroll && !hscroll.is_empty() {
+            by_program.or_else(|| point.map(|point| host.window_at(point)))
+        } else {
+            None
+        };
+        host.begin_hscroll(listed.map(|window| (window, hscroll)));
         scroll.inertia = scroll
             .config
             .is_inertia_active()
@@ -1790,7 +1814,12 @@ mod tests {
         raw_input_fails: bool,
         /// The starts of scroll mode told for H-Scroll Compatibility: the point, and whether its
         /// list was given
-        hscroll_starts: Vec<(Option<Point>, bool)>,
+        /// Where the window looked up in the list of H-Scroll Compatibility was found, a scroll
+        /// each (None: not looked up)
+        hscroll_starts: Vec<Option<Point>>,
+        windows_found: Vec<Point>,
+        /// The programs of the windows, by their points
+        window_programs: Vec<(Point, &'static str)>,
         /// The count of each send_wheels
         wheel_counts: Vec<u32>,
         /// The count of each play_notches
@@ -1816,6 +1845,8 @@ mod tests {
                 cursor_fails: false,
                 raw_input_fails: false,
                 hscroll_starts: Vec::new(),
+                windows_found: Vec::new(),
+                window_programs: Vec::new(),
                 wheel_counts: Vec::new(),
                 notches_played: Vec::new(),
                 sender_generation: 0,
@@ -1862,8 +1893,22 @@ mod tests {
         fn notify_scroll_activity(&mut self) {
             self.calls.push(HostCall::NotifyActivity);
         }
-        fn begin_hscroll(&mut self, point: Option<Point>, programs: Option<&ProgramMatcher>) {
-            self.hscroll_starts.push((point, programs.is_some()));
+        fn window_at(&mut self, point: Point) -> usize {
+            self.windows_found.push(point);
+            self.windows_found.len()
+        }
+        fn program_settings(
+            &self,
+            window: usize,
+            programs: &ProgramMap<Overrides>,
+        ) -> Option<Overrides> {
+            let at = self.windows_found[window - 1];
+            let (_, path) = self.window_programs.iter().find(|(point, _)| *point == at)?;
+            programs.get_path(path).copied()
+        }
+        fn begin_hscroll(&mut self, listed: Option<(usize, &ProgramMatcher)>) {
+            self.hscroll_starts
+                .push(listed.map(|(window, _)| self.windows_found[window - 1]));
         }
         fn play_notches(&mut self, count: u32, _kind: NotchSoundKind, _volume: i32) {
             self.notches_played.push(count);
@@ -2425,10 +2470,12 @@ mod tests {
         };
         let mut host = MockHost::new();
         let at = Some(Point { x: 30, y: 40 });
-        assert_eq!(start(&cfg, list.clone(), &mut host), Some((at, true)));
-        assert_eq!(start(&cfg, ProgramMatcher::default(), &mut host), Some((at, false)));
+        assert_eq!(start(&cfg, list.clone(), &mut host), Some(at));
+        assert_eq!(host.windows_found.len(), 1);
+        assert_eq!(start(&cfg, ProgramMatcher::default(), &mut host), Some(None));
         cfg.horizontal_scroll = false;
-        assert_eq!(start(&cfg, list.clone(), &mut host), Some((at, false)));
+        assert_eq!(start(&cfg, list.clone(), &mut host), Some(None));
+        assert_eq!(host.windows_found.len(), 1);
 
         // The keyboard trigger: at the cursor
         cfg.horizontal_scroll = true;
@@ -2441,7 +2488,169 @@ mod tests {
         );
         host.cursor = Point { x: 7, y: 8 };
         kb.handle_key(key(VK_PAUSE, KeyAction::Down, 20), &mut host);
-        assert_eq!(host.hscroll_starts.pop(), Some((Some(Point { x: 7, y: 8 }), true)));
+        assert_eq!(host.hscroll_starts.pop(), Some(Some(Point { x: 7, y: 8 })));
+    }
+
+    const GAME: &str = "C:\\Games\\game.exe";
+    const EDITOR: &str = "C:\\Apps\\editor.exe";
+    const AT_GAME: Point = Point { x: 30, y: 40 };
+    const AT_EDITOR: Point = Point { x: 300, y: 400 };
+
+    fn settings_of(programs: &[(&str, Overrides)]) -> ProgramMap<Overrides> {
+        let mut list = crate::program_list::ProgramList::new();
+        for (entry, overrides) in programs {
+            list.add(entry);
+            list.update(entry, |o| *o = *overrides);
+        }
+        list.to_settings()
+    }
+
+    fn engine_by_program(cfg: &Config, programs: &[(&str, Overrides)]) -> (TriggerEngine, MockHost) {
+        let config = EngineConfig::from_config(cfg, &CustomTableState::default())
+            .with_programs(settings_of(programs));
+        let mut host = MockHost::new();
+        host.window_programs = vec![(AT_GAME, GAME), (AT_EDITOR, EDITOR)];
+        (TriggerEngine::new(config, ResendTags::next_unique()), host)
+    }
+
+    fn middle_scroll() -> Config {
+        Config {
+            first_trigger: Trigger::Middle,
+            accel_table: false,
+            vertical_threshold: 0,
+            horizontal_threshold: 0,
+            inertial_scroll: false,
+            real_wheel_mode: false,
+            ..Config::default()
+        }
+    }
+
+    fn press(engine: &mut TriggerEngine, host: &mut MockHost, at: Point, time: u32) {
+        engine.handle_mouse(phys_mouse(HookMouseKind::Down(MouseButton::Middle), at.x, at.y, time), host);
+        assert!(engine.is_scrolling());
+        host.take_calls();
+    }
+
+    fn release(engine: &mut TriggerEngine, host: &mut MockHost, at: Point, time: u32) {
+        engine.handle_mouse(phys_mouse(HookMouseKind::Up(MouseButton::Middle), at.x, at.y, time), host);
+        assert!(!engine.is_scrolling());
+    }
+
+    /// The deltas a move sends: (vertical, horizontal)
+    fn wheels_of(engine: &mut TriggerEngine, host: &mut MockHost, time: u32, dx: i32, dy: i32) -> (i32, i32) {
+        host.take_calls();
+        engine.on_raw_motion(dx, dy, time, host);
+        host.take_calls().iter().fold((0, 0), |(v, h), call| match call {
+            HostCall::Wheel(WheelEvent::Vertical(d)) => (v + d, h),
+            HostCall::Wheel(WheelEvent::Horizontal(d)) => (v, h + d),
+            _ => (v, h),
+        })
+    }
+
+    #[test]
+    fn a_scroll_has_the_settings_of_the_program_where_it_starts_until_it_ends() {
+        let half = Overrides { vertical_scroll_speed: Some(50), ..Default::default() };
+        let cfg = Config { vertical_scroll_speed: 200, ..middle_scroll() };
+        let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, half)]);
+
+        press(&mut engine, &mut host, AT_GAME, 1000);
+        let of_game = wheels_of(&mut engine, &mut host, 1010, 0, 20).0;
+        // The settings of all the programs changed, and the program removed, while it scrolls
+        let changed = Config { vertical_scroll_speed: 100, ..cfg.clone() };
+        engine.set_config(EngineConfig::from_config(&changed, &CustomTableState::default()), &mut host);
+        assert_eq!(wheels_of(&mut engine, &mut host, 1020, 0, 20).0, of_game);
+        release(&mut engine, &mut host, AT_GAME, 5000);
+
+        // The value replaces that of all the programs (200): a quarter of it
+        engine.set_config(
+            EngineConfig::from_config(&cfg, &CustomTableState::default())
+                .with_programs(settings_of(&[(GAME, half)])),
+            &mut host,
+        );
+        press(&mut engine, &mut host, AT_EDITOR, 10000);
+        let of_editor = wheels_of(&mut engine, &mut host, 10010, 0, 20).0;
+        assert!(of_game != 0);
+        assert_eq!(of_editor, of_game * 4);
+        release(&mut engine, &mut host, AT_EDITOR, 15000);
+        assert_eq!(host.windows_found, [AT_GAME, AT_EDITOR]);
+    }
+
+    #[test]
+    fn each_setting_of_a_program_applies_to_its_scroll() {
+        // The horizontal scroll, off for all the programs
+        let cfg = Config { horizontal_scroll: false, ..middle_scroll() };
+        let on = Overrides { horizontal_scroll: Some(true), ..Default::default() };
+        let fast = Overrides { horizontal_scroll_speed: Some(200), ..on };
+        let moved = |programs: &[(&str, Overrides)], at: Point| {
+            let (mut engine, mut host) = engine_by_program(&cfg, programs);
+            press(&mut engine, &mut host, at, 1000);
+            wheels_of(&mut engine, &mut host, 1010, 20, 0).1
+        };
+        assert_eq!(moved(&[(GAME, on)], AT_EDITOR), 0);
+        assert_ne!(moved(&[(GAME, on)], AT_GAME), 0);
+        assert_eq!(moved(&[(GAME, fast)], AT_GAME), 2 * moved(&[(GAME, on)], AT_GAME));
+
+        // The inertial scroll and Real Wheel Mode, with its notch sound
+        let cfg = Config { inertial_scroll: true, notch_sound: true, ..middle_scroll() };
+        let real = Overrides { real_wheel_mode: Some(true), ..Default::default() };
+        let still = Overrides { inertial_scroll: Some(false), ..Default::default() };
+        for (overrides, inertia, is_real) in
+            [(Overrides::default(), true, false), (still, false, false), (real, false, true)]
+        {
+            let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, overrides)]);
+            press(&mut engine, &mut host, AT_GAME, 1000);
+            let scroll = engine.scroll.as_ref().unwrap();
+            assert_eq!(scroll.inertia.is_some(), inertia);
+            assert_eq!(scroll.config.real_wheel_mode, is_real);
+            wheels_of(&mut engine, &mut host, 1010, 0, 500);
+            assert_eq!(!host.notches_played.is_empty(), is_real);
+        }
+    }
+
+    #[test]
+    fn the_vh_adjuster_of_a_program_is_with_its_horizontal_scroll() {
+        let cfg = Config { horizontal_scroll: true, vh_adjuster_mode: true, ..middle_scroll() };
+        let off = Overrides { horizontal_scroll: Some(false), ..Default::default() };
+        let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, off)]);
+        press(&mut engine, &mut host, AT_GAME, 1000);
+        assert!(!engine.scroll.as_ref().unwrap().config.is_vh_adjuster_active());
+        assert_eq!(wheels_of(&mut engine, &mut host, 1010, 30, 0), (0, 0));
+        release(&mut engine, &mut host, AT_GAME, 5000);
+        press(&mut engine, &mut host, AT_EDITOR, 10000);
+        assert!(engine.scroll.as_ref().unwrap().config.is_vh_adjuster_active());
+    }
+
+    #[test]
+    fn the_window_is_found_once_for_both_lists_and_not_at_all_without_a_program() {
+        let hscroll = crate::program_list::ProgramList::from_lines([EDITOR]).to_matcher();
+        let set = |horizontal_scroll| Overrides { horizontal_scroll, ..Default::default() };
+        let started = |horizontal: bool, programs: &[(&str, Overrides)]| {
+            let cfg = Config { horizontal_scroll: horizontal, ..middle_scroll() };
+            let (mut engine, mut host) = engine_by_program(&cfg, programs);
+            let config = engine.config.clone().with_hscroll(hscroll.clone());
+            engine.set_config(config, &mut host);
+            press(&mut engine, &mut host, AT_GAME, 1000);
+            (host.windows_found.len(), host.hscroll_starts.pop().unwrap())
+        };
+        assert_eq!(started(true, &[(GAME, set(None))]), (1, Some(AT_GAME)));
+        // H-Scroll Compatibility by the horizontal scroll of the program
+        assert_eq!(started(true, &[(GAME, set(Some(false)))]), (1, None));
+        assert_eq!(started(false, &[(GAME, set(Some(true)))]), (1, Some(AT_GAME)));
+        assert_eq!(started(false, &[(EDITOR, set(Some(true)))]), (1, None));
+        assert_eq!(started(true, &[]), (1, Some(AT_GAME)));
+        assert_eq!(started(false, &[]), (0, None));
+    }
+
+    #[test]
+    fn the_settings_of_a_two_button_trigger_are_those_where_its_second_button_is_pressed() {
+        let cfg = Config { first_trigger: Trigger::Lr, ..middle_scroll() };
+        let real = Overrides { real_wheel_mode: Some(true), ..Default::default() };
+        let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, real)]);
+        let down = |button, at: Point, time| phys_mouse(HookMouseKind::Down(button), at.x, at.y, time);
+        engine.handle_mouse(down(MouseButton::Left, AT_EDITOR, 100), &mut host);
+        engine.handle_mouse(down(MouseButton::Right, AT_GAME, 120), &mut host);
+        assert!(engine.scroll.as_ref().unwrap().config.real_wheel_mode);
+        assert_eq!(host.windows_found, [AT_GAME]);
     }
 
     #[test]
@@ -2454,10 +2663,11 @@ mod tests {
             target_vk_code: TriggerKey::VkPause,
             ..Config::default()
         };
-        let list = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]).to_matcher();
+        let list = ProgramList::from_lines(["C:\\Windows\\explorer.exe"]);
         let config = EngineConfig::from_config(&cfg, &CustomTableState::default())
-            .with_exclusions(list.clone())
-            .with_hscroll(list);
+            .with_exclusions(list.to_matcher())
+            .with_hscroll(list.to_matcher())
+            .with_programs(list.to_settings());
         for cursor_fails in [false, true] {
             let mut engine = TriggerEngine::new(config.clone(), ResendTags::next_unique());
             let mut host = MockHost::new();
@@ -2466,7 +2676,7 @@ mod tests {
             engine.handle_key(key(VK_PAUSE, KeyAction::Down, 10), &mut host);
             // Excluded at any point, but there is none to look at
             assert_eq!(engine.is_scrolling(), cursor_fails);
-            assert_eq!(host.hscroll_starts.pop(), cursor_fails.then_some((None, true)));
+            assert_eq!(host.hscroll_starts.pop(), cursor_fails.then_some(None));
         }
     }
 

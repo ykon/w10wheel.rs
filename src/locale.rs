@@ -455,6 +455,28 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
             "横スクロール互換のファイルに保存できませんでした"
         }
 
+        // The page of the settings by program
+        "Program Settings" => "プログラムごとの設定",
+        "Settings by Program" => "プログラムごとのスクロール設定",
+        "The programs that scroll with settings of their own\nJudged by the window under the cursor when the scroll starts" => {
+            "登録したプログラムだけスクロールの設定を変えます\nスクロールを始めたときにカーソル下にあるウィンドウで判定します"
+        }
+        "Select windows to add" => "追加するウィンドウの選択",
+        "Select programs to add" => "追加するプログラムの選択",
+        "Settings of {0}" => "{0} の設定",
+        "Select one program to change its settings" => "設定するプログラムを1つ選んでください",
+        "Global setting ({0})" => "通常の設定 ({0})",
+        "On" => "オン",
+        "Off" => "オフ",
+        "Custom" => "指定する",
+        "Speed" => "速度",
+        "The program settings file could not be read: changes are not saved" => {
+            "プログラムごとの設定のファイルを読み込めませんでした (変更は保存されません)"
+        }
+        "The changes could not be saved to the program settings file" => {
+            "プログラムごとの設定のファイルに保存できませんでした"
+        }
+
         _ => key,
     }
 }
@@ -548,6 +570,12 @@ pub fn store_status_key(status: StoreStatus) -> &'static str {
         }
         StoreStatus::ListSaveFailed(ListKind::HScroll) => {
             "The changes could not be saved to the H-Scroll Compatibility file"
+        }
+        StoreStatus::ListUnreadableNotSaved(ListKind::Programs) => {
+            "The program settings file could not be read: changes are not saved"
+        }
+        StoreStatus::ListSaveFailed(ListKind::Programs) => {
+            "The changes could not be saved to the program settings file"
         }
         StoreStatus::PropertiesReadFailed => "The properties file could not be read",
     }

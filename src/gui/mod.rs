@@ -4,6 +4,7 @@ pub(crate) mod custom_table;
 pub(crate) mod dialog;
 mod fields;
 pub(crate) mod lists;
+mod program_details;
 pub(crate) mod remap;
 pub(crate) mod settings;
 mod switch;
