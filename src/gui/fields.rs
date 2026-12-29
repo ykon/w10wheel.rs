@@ -607,6 +607,42 @@ pub(crate) fn render_item(item: &SettingItem, options: &RenderOptions, window: &
     }
 }
 
+/// The item of the cards that Tab has moved to (its card, its index), to be scrolled to: it may be
+/// out of the window
+pub(crate) struct TabScroll(Rc<Cell<Option<(usize, usize)>>>);
+
+impl TabScroll {
+    /// Kept while the cards are shown
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        let to_show = window.use_keyed_state("to-show", cx, |_, _| Rc::new(Cell::new(None)));
+        Self(to_show.read(cx).clone())
+    }
+
+    /// An item of a card, at its place
+    pub fn item(&self, at: (usize, usize), content: impl IntoElement) -> impl IntoElement {
+        let (tabbed_to, scroll_to) = (self.0.clone(), self.0.clone());
+        div()
+            .on_children_prepainted(move |bounds, window, _| {
+                if scroll_to.get() == Some(at)
+                    && let Some(bounds) = bounds.first()
+                {
+                    scroll_to.set(None);
+                    // With the padding of the card
+                    window.request_autoscroll(bounds.dilate(px(12.)));
+                }
+            })
+            .id(("item", at.1))
+            .w_full()
+            .on_key_up(move |event, window, _| {
+                if event.keystroke.key == "tab" {
+                    tabbed_to.set(Some(at));
+                    window.refresh();
+                }
+            })
+            .child(content)
+    }
+}
+
 /// A card of settings (filled), or the place of a note out of the cards
 pub(crate) fn card_box(id: impl Into<ElementId>, filled: bool) -> GroupBox {
     GroupBox::new()
@@ -658,10 +694,7 @@ impl Section {
         }
         let searched = search.clone();
         let item = SettingItem::render(move |options, window, cx| {
-            // The item that Tab has moved to (its card, its index), to be scrolled to: it may be out of
-            // the window
-            let to_show = window.use_keyed_state("to-show", cx, |_, _| Rc::new(Cell::new(None::<(usize, usize)>)));
-            let to_show = to_show.read(cx).clone();
+            let tab_scroll = TabScroll::new(window, cx);
             // Those not shown keep their index: the box being edited would lose the focus if that of its
             // card changed
             let shown = cards.iter().enumerate().filter_map(|(card_ix, card)| {
@@ -671,27 +704,8 @@ impl Section {
                     .enumerate()
                     .filter(|(_, item)| is_shown_in(&cards, card_ix, item, &searched))
                     .map(|(ix, item)| {
-                        let at = (card_ix, ix);
-                        let (tabbed_to, scroll_to) = (to_show.clone(), to_show.clone());
-                        div()
-                            .on_children_prepainted(move |bounds, window, _| {
-                                if scroll_to.get() == Some(at)
-                                    && let Some(bounds) = bounds.first()
-                                {
-                                    scroll_to.set(None);
-                                    // With the padding of the card
-                                    window.request_autoscroll(bounds.dilate(px(12.)));
-                                }
-                            })
-                            .id(("item", ix))
-                            .w_full()
-                            .on_key_up(move |event, window, _| {
-                                if event.keystroke.key == "tab" {
-                                    tabbed_to.set(Some(at));
-                                    window.refresh();
-                                }
-                            })
-                            .child(item.render(options, window, cx))
+                        let content = item.render(options, window, cx);
+                        tab_scroll.item((card_ix, ix), content)
                     })
                     .collect();
                 (!items.is_empty()).then(|| {

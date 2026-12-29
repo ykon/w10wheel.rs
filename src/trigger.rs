@@ -2591,12 +2591,22 @@ mod tests {
         assert_eq!(moved(&[(GAME, fast)], AT_GAME), 2 * moved(&[(GAME, on)], AT_GAME));
 
         // The inertial scroll and Real Wheel Mode, with its notch sound
-        let cfg = Config { inertial_scroll: true, notch_sound: true, ..middle_scroll() };
-        let real = Overrides { real_wheel_mode: Some(true), ..Default::default() };
-        let still = Overrides { inertial_scroll: Some(false), ..Default::default() };
-        for (overrides, inertia, is_real) in
-            [(Overrides::default(), true, false), (still, false, false), (real, false, true)]
-        {
+        let real = |on| Overrides { real_wheel_mode: Some(on), ..Default::default() };
+        let inertial = |on| Overrides { inertial_scroll: Some(on), ..Default::default() };
+        // Those of all the programs (inertial, real), those of the program, then what the scroll has
+        for (common, overrides, inertia, is_real) in [
+            ((true, false), Overrides::default(), true, false),
+            ((true, false), inertial(false), false, false),
+            ((false, false), inertial(true), true, false),
+            ((true, false), real(true), false, true),
+            ((true, true), real(false), true, false),
+        ] {
+            let cfg = Config {
+                inertial_scroll: common.0,
+                real_wheel_mode: common.1,
+                notch_sound: true,
+                ..middle_scroll()
+            };
             let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, overrides)]);
             press(&mut engine, &mut host, AT_GAME, 1000);
             let scroll = engine.scroll.as_ref().unwrap();
@@ -2618,6 +2628,77 @@ mod tests {
         release(&mut engine, &mut host, AT_GAME, 5000);
         press(&mut engine, &mut host, AT_EDITOR, 10000);
         assert!(engine.scroll.as_ref().unwrap().config.is_vh_adjuster_active());
+    }
+
+    #[test]
+    fn the_cursor_and_the_wheel_of_a_drag_follow_the_horizontal_scroll_of_the_program() {
+        use ScrollAxis::{Horizontal, Vertical};
+        // The horizontal scroll of the program (that of all is the other), Swap Scroll, a move, then
+        // the axis scrolled and of the cursor
+        for (horizontal, swap_scroll, (dx, dy), axis) in [
+            (false, false, (0, 20), Some(Vertical)),
+            (false, false, (20, 0), None),
+            (false, true, (20, 0), Some(Vertical)),
+            (false, true, (0, 20), None),
+            (true, false, (0, 20), Some(Vertical)),
+            (true, false, (20, 0), Some(Horizontal)),
+            (true, true, (20, 0), Some(Vertical)),
+            (true, true, (0, 20), Some(Horizontal)),
+        ] {
+            let cfg = Config {
+                first_trigger: Trigger::MiddleDrag,
+                drag_threshold: 0,
+                cursor_change: true,
+                vh_adjuster_mode: true,
+                horizontal_scroll: !horizontal,
+                swap_scroll,
+                ..middle_scroll()
+            };
+            let own = Overrides { horizontal_scroll: Some(horizontal), ..Default::default() };
+            let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, own)]);
+            press(&mut engine, &mut host, AT_GAME, 1000);
+            let case = format!("{horizontal} {swap_scroll} {dx} {dy}");
+            assert_eq!(engine.active_cursor_axis, None, "{case}");
+            let (v, h) = wheels_of(&mut engine, &mut host, 1010, dx, dy);
+            assert_eq!((v != 0, h != 0), (axis == Some(Vertical), axis == Some(Horizontal)), "{case}");
+            assert_eq!(engine.active_cursor_axis, axis, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_program_excluded_too_is_not_scrolled() {
+        let list = crate::program_list::ProgramList::from_lines([GAME]);
+        let real = Overrides { real_wheel_mode: Some(true), ..Default::default() };
+        let (mut engine, mut host) = engine_by_program(&middle_scroll(), &[(GAME, real), (EDITOR, real)]);
+        let config = engine.config.clone().with_exclusions(list.to_matcher());
+        engine.set_config(config, &mut host);
+        host.excluded_points = vec![AT_GAME];
+        let down = phys_mouse(HookMouseKind::Down(MouseButton::Middle), AT_GAME.x, AT_GAME.y, 1000);
+        assert_eq!(engine.handle_mouse(down, &mut host), HookDecision::Pass);
+        assert!(!engine.is_scrolling() && host.windows_found.is_empty());
+        let up = phys_mouse(HookMouseKind::Up(MouseButton::Middle), AT_GAME.x, AT_GAME.y, 1050);
+        assert_eq!(engine.handle_mouse(up, &mut host), HookDecision::Pass);
+
+        press(&mut engine, &mut host, AT_EDITOR, 5000);
+        assert!(engine.scroll.as_ref().unwrap().config.real_wheel_mode);
+    }
+
+    #[test]
+    fn the_keyboard_trigger_has_the_settings_of_the_program_under_the_cursor() {
+        let cfg = Config {
+            first_trigger: Trigger::None,
+            keyboard_hook: true,
+            target_vk_code: TriggerKey::VkPause,
+            ..middle_scroll()
+        };
+        let real = Overrides { real_wheel_mode: Some(true), ..Default::default() };
+        for (cursor, is_real) in [(AT_GAME, true), (AT_EDITOR, false)] {
+            let (mut engine, mut host) = engine_by_program(&cfg, &[(GAME, real)]);
+            host.cursor = cursor;
+            engine.handle_key(key(VK_PAUSE, KeyAction::Down, 10), &mut host);
+            assert_eq!(engine.scroll.as_ref().unwrap().config.real_wheel_mode, is_real);
+            assert_eq!(host.windows_found, [cursor]);
+        }
     }
 
     #[test]

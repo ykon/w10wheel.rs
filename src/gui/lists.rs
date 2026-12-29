@@ -18,7 +18,7 @@ use w10wheel::config::UiLanguage;
 use w10wheel::locale::{format_non_exe_warning, tr};
 
 use super::dialog::{self, Level, Message};
-use super::fields::{card_box, explanation, render_item};
+use super::fields::{TabScroll, card_box, explanation, render_item};
 use super::program_details;
 use super::settings::{SettingsView, current_view, same_profile};
 use super::windows_picker;
@@ -239,19 +239,24 @@ pub(crate) fn page(
         let Some(details) = &details else {
             return list.into_any_element();
         };
-        let cards = details.cards.iter().enumerate().map(|(ix, card)| {
+        let tab_scroll = TabScroll::new(window, cx);
+        let cards = details.cards.iter().enumerate().map(|(card_ix, card)| {
             let items: Vec<_> = card
                 .items
                 .iter()
                 .enumerate()
-                .map(|(ix, item)| div().id(("item", ix)).w_full().child(render_item(item, options, window, cx)))
+                .map(|(ix, item)| {
+                    let content = render_item(item, options, window, cx);
+                    // After the card of the list
+                    tab_scroll.item((card_ix + 1, ix), content)
+                })
                 .collect();
-            card_box(("card", ix), !card.is_note).children(items)
+            card_box(("card", card_ix), !card.is_note).children(items)
         });
         let cards: Vec<_> = cards.collect();
         v_flex()
             .gap_1()
-            .child(card_box("list", true).child(list))
+            .child(card_box("list", true).child(tab_scroll.item((0, 0), list)))
             // As the title of a group
             .when_some(details.title.clone(), |this, title| {
                 this.child(
