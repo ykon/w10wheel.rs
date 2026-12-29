@@ -262,10 +262,13 @@ impl ProgramList {
     }
 
     pub fn contains(&self, path: &str) -> bool {
-        let Some(norm) = normalize_program_entry(path) else {
-            return false;
-        };
-        self.entries.contains_key(&ntfs_upcase_utf16(&norm))
+        self.find(path).is_some()
+    }
+
+    /// The entry of a program as it is written in the list (e.g. in another case)
+    pub fn find(&self, path: &str) -> Option<&str> {
+        let norm = normalize_program_entry(path)?;
+        self.entries.get(&ntfs_upcase_utf16(&norm)).map(|entry| entry.name.as_str())
     }
 
     /// Added at the end, with no settings set. false if it is in already (it keeps its settings), or
@@ -673,7 +676,9 @@ mod tests {
 
         // Added again, or another removed: kept
         assert!(!list.add("c:\\b.exe"));
+        assert_eq!(list.find("c:/B.EXE"), Some("C:\\b.exe"));
         assert!(list.remove("C:\\a.exe"));
+        assert_eq!(list.find("C:\\a.exe"), None);
         assert_eq!(list.overrides("C:\\B.exe").vertical_scroll_speed, Some(50));
         assert_eq!(list.overrides("C:\\a.exe"), Overrides::default());
 

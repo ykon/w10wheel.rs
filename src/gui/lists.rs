@@ -218,19 +218,19 @@ pub(crate) fn page(
                     .gap_2()
                     .child(
                         Button::new(("add-window", kind.index()))
-                            .label(tr(lang, "Add from Window..."))
+                            .label(tr(lang, ADD_FROM_WINDOW))
                             .disabled(windows_picker::picking())
                             .on_click(move |_, _, cx| add_from_window(kind, windows_title, cx)),
                     )
                     .child(
                         Button::new(("browse", kind.index()))
-                            .label(tr(lang, "Browse..."))
+                            .label(tr(lang, BROWSE))
                             .disabled(browsing)
                             .on_click(move |_, _, cx| browse(kind, programs_title, cx)),
                     )
                     .child(
                         Button::new(("remove", kind.index()))
-                            .label(tr(lang, "Remove"))
+                            .label(tr(lang, REMOVE))
                             .disabled(!any_selected)
                             .on_click(move |_, _, cx| remove(remove_view.clone(), kind, cx)),
                     ),
@@ -266,13 +266,23 @@ pub(crate) fn page(
             .children(cards)
             .into_any_element()
     })
-    .keywords([tr(lang, spec.title), tr(lang, spec.heading), tip]);
+    .keywords(keywords(lang, &spec));
     let mut group = SettingGroup::new().title(tr(lang, spec.heading)).item(item);
     if has_details {
         // The cards are drawn above
         group = group.variant(GroupBoxVariant::Normal);
     }
     SettingPage::new(tr(lang, spec.title)).group(group)
+}
+
+const ADD_FROM_WINDOW: &str = "Add from Window...";
+const BROWSE: &str = "Browse...";
+const REMOVE: &str = "Remove";
+
+/// What the search finds a page by, as the .NET version: its texts and its buttons. Not the
+/// settings of a program: those are found in the pages of the settings of all the programs.
+fn keywords(lang: UiLanguage, spec: &Spec) -> [&'static str; 6] {
+    [spec.title, spec.heading, spec.tip, ADD_FROM_WINDOW, BROWSE, REMOVE].map(|text| tr(lang, text))
 }
 
 /// The entries not described yet, looked up on a thread (COM: the names of the apps)
@@ -327,6 +337,9 @@ fn add_programs(kind: ListKind, chosen: Vec<String>, cx: &mut App) {
     if added_any {
         state.apply_change();
     }
+    // As they are in the list: one already in can be written there in another case
+    let list = cx.global::<AppState>().store.list(kind);
+    let chosen: Vec<String> = chosen.iter().filter_map(|entry| list.find(entry)).map(str::to_owned).collect();
     if let Some(view) = current_view(cx) {
         view.update(cx, |view, cx| {
             let selected = &mut view.lists.selected[kind.index()];
@@ -423,4 +436,29 @@ fn remove(view: Entity<SettingsView>, kind: ListKind, cx: &mut App) {
         view.lists.selected[kind.index()].clear();
         cx.notify();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ListKind, UiLanguage, keywords, spec};
+
+    #[test]
+    fn a_page_is_found_by_its_texts_and_its_buttons_not_by_the_settings_of_a_program() {
+        for kind in ListKind::ALL {
+            let found = |lang, text: &str| keywords(lang, &spec(kind)).iter().any(|keyword| keyword.contains(text));
+            for text in ["ウィンドウから追加", "参照", "削除"] {
+                assert!(found(UiLanguage::Ja, text), "{text}");
+            }
+            for text in ["Add from Window", "Browse", "Remove"] {
+                assert!(found(UiLanguage::En, text), "{text}");
+            }
+        }
+        let texts = keywords(UiLanguage::En, &spec(ListKind::Programs));
+        for text in ["Program Settings", "Settings by Program"] {
+            assert!(texts.contains(&text), "{text}");
+        }
+        for text in ["Inertial Scroll", "Real Wheel Mode", "Vertical scroll speed", "Global setting", "Custom"] {
+            assert!(!texts.iter().any(|keyword| keyword.contains(text)), "{text}");
+        }
+    }
 }
