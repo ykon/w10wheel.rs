@@ -402,7 +402,7 @@ impl Render for CustomTableView {
             .text_color(cx.theme().foreground)
             .child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(tr(lang, "A move is multiplied by the multiplier of the nearest threshold")),
             )

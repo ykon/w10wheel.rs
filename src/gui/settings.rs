@@ -603,7 +603,7 @@ impl SettingsView {
                             v_flex()
                                 .when(!admin, |this| this.opacity(0.5))
                                 .child(div().text_sm().child(title))
-                                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(tip)),
+                                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip)),
                         )
                         .when(!note_text.trim().is_empty(), |this| {
                             this.child(note_element(note_kind, tr(lang, note_text).into(), cx))
@@ -1272,12 +1272,12 @@ fn about_page(lang: UiLanguage, update: UpdateState, view: WeakEntity<SettingsVi
             .gap_3()
             .children(LIBRARIES.iter().map(|(name, license)| {
                 v_flex()
-                    .child(*name)
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(*license))
+                    .child(div().text_sm().child(*name))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(*license))
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(tr(lang, "The license texts are in Library.txt")),
             )
