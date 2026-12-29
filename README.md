@@ -66,7 +66,7 @@ W10Wheel is used in the same way as the .NET version. For the triggers, the sett
 
 ## Differences from the .NET version
 
-The dialogs and the tray menu follow the dark or light mode of Windows even if you change it while W10Wheel is running. Dark mode is also available on Windows 10.
+An open dialog also follows a change of the dark or light mode of Windows: you do not have to open it again. Dark mode is also available on Windows 10.
 
 ## Reporting a problem
 
