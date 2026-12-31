@@ -495,7 +495,8 @@ pub(crate) fn note_element(kind: Note, text: SharedString, cx: &App) -> Div {
         .text_xs()
         .text_color(color)
         .when_some(icon, |this, icon| this.child(Icon::new(icon).mt(px(2.))))
-        .child(div().flex_1().child(text))
+        // A long word (e.g. the ID of a device) is wrapped too
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 /// The gray explanation of a setting, grayed more with it: smaller (12 pixels) than the names and the

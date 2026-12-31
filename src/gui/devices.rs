@@ -94,6 +94,17 @@ fn not_connected(lang: UiLanguage, name: &str) -> String {
     format!("{name} ({})", tr(lang, "Not connected"))
 }
 
+/// A name for a sentence: the middle of a long one is cut (the end tells apart those of the same name)
+fn shorten_middle(name: &str) -> String {
+    const MAX: usize = 40;
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= MAX {
+        return name.to_owned();
+    }
+    let (start, end) = (&chars[..MAX / 2 - 1], &chars[chars.len() - MAX / 2..]);
+    start.iter().chain(&['…']).chain(end).collect()
+}
+
 /// The choices of a button: as it is, the other buttons, and Disable
 fn choices_of(physical: MouseButton) -> Vec<RemapTarget> {
     let mut choices = vec![RemapTarget::NoChange];
@@ -120,6 +131,8 @@ pub(crate) fn open(cx: &mut App, tab: Option<usize>) {
     if OPENING.replace(true) {
         return;
     }
+    let tab = tab.unwrap_or(LAST_TAB.get());
+    LAST_TAB.set(tab);
     let lang = cx.global::<AppState>().lang();
     let options = WindowOptions {
         // The same for both tabs
@@ -138,7 +151,7 @@ pub(crate) fn open(cx: &mut App, tab: Option<usize>) {
             let mut drafts = Drafts::default();
             drafts.load(&cx.global::<AppState>().remap_maps());
             DevicesView {
-                tab: tab.unwrap_or(LAST_TAB.get()),
+                tab,
                 drafts,
                 not_saved: None,
                 asked: HashSet::new(),
@@ -207,9 +220,12 @@ fn change_devices(cx: &mut App, change: impl FnOnce(&mut DeviceEntries)) {
 }
 
 impl DevicesView {
+    /// Not while a question is open: what it is about stays shown
     fn show_tab(&mut self, tab: usize) {
-        self.tab = tab;
-        LAST_TAB.set(tab);
+        if !self.asking {
+            self.tab = tab;
+            LAST_TAB.set(tab);
+        }
     }
 
     /// The name of a device is looked up on another thread, once: shown when it is known
@@ -321,8 +337,8 @@ impl DevicesView {
         }
         // The window is not changed while the question is open (it is not modal): the answer is
         // for what was asked about, which is shown
-        self.asking = true;
         self.show_tab(REMAPPING_TAB);
+        self.asking = true;
         cx.notify();
         let lang = cx.global::<AppState>().lang();
         let valid = self.errors(cx).is_empty();
@@ -433,7 +449,7 @@ impl DevicesView {
                     .disabled(!editable)
                     .on_click(cx.listener(move |view, on: &bool, _, cx| {
                         change_devices(cx, |entries| entries.set_scroll(&switched, *on));
-                        // Written with what an Apply could not
+                        // The file can be written again: what an Apply could not is still to be applied
                         if view.not_saved == Some(NotSaved::Devices)
                             && cx.global::<AppState>().devices.store_error().is_none()
                         {
@@ -517,7 +533,7 @@ impl DevicesView {
                 Some(id) => devices
                     .iter()
                     .find(|device| same_id(&device.id, id))
-                    .map_or(id.clone(), |device| device.label(lang)),
+                    .map_or(shorten_middle(id), |device| shorten_middle(&device.label(lang))),
             };
             format!("{name}: {}", remap_error_text(lang, *err))
         })
@@ -725,7 +741,7 @@ impl DevicesView {
                                 },
                             ));
                         }
-                        menu
+                        menu.scrollable(true)
                     }),
             )
             .into_any_element()
@@ -798,5 +814,19 @@ impl Render for DevicesView {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten_middle;
+
+    #[test]
+    fn a_long_name_is_cut_in_the_middle() {
+        let short = "あ".repeat(40);
+        assert_eq!(shorten_middle(&short), short);
+        let long = shorten_middle("USB Mouse - HID\\VID_1234&PID_5678&REV_0100&MI_01&Col02");
+        assert_eq!(long, "USB Mouse - HID\\VID…REV_0100&MI_01&Col02");
+        assert_eq!(long.chars().count(), 40);
     }
 }

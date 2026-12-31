@@ -54,7 +54,8 @@ pub struct DeviceEntries(Vec<DeviceEntry>);
 
 impl DeviceEntries {
     /// The sections as those of the programs (program_settings::parse): the lines after a device
-    /// already in, a line in brackets that is not valid, or before the first device, are dropped
+    /// already in, a line in brackets that is not valid, or before the first device, are dropped. A
+    /// device with nothing set is not kept.
     pub fn parse(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         let mut entries = Self::default();
         let mut in_device = false;
@@ -73,6 +74,7 @@ impl DeviceEntries {
                 entry.lines.push(line.to_owned());
             }
         }
+        entries.0.retain(|entry| !entry.lines.is_empty());
         entries
     }
 
@@ -255,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_device_is_used_for_scrolling_unless_its_scroll_is_false() {
-        let scrolls = |lines: &str| parse(&format!("[{A}]\n{lines}")).get(A).unwrap().is_scroll();
+        let scrolls = |lines: &str| !parse(&format!("[{A}]\n{lines}")).is_excluded(A);
         for lines in ["scroll=false", " scroll = FALSE ", "scroll=true\nscroll=false"] {
             assert!(!scrolls(lines), "{lines}");
         }
@@ -302,7 +304,10 @@ mod tests {
         entries.set_scroll(A, false);
         entries.set_scroll(A, true);
         assert_eq!(entries, DeviceEntries::default());
-        assert!(parse(&format!("[{A}]\n[{B}]")).to_lines().is_empty());
+        // Nor read: it would be listed, and its deletion would change nothing to store
+        assert_eq!(parse(&format!("[{A}]\n[{B}]")), DeviceEntries::default());
+        // The lines of the same device after it are dropped still
+        assert_eq!(parse(&format!("[{A}]\n[{B}]\n[{A}]\nscroll=false")), DeviceEntries::default());
     }
 
     #[test]
