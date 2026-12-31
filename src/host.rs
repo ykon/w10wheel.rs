@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 
 use w10wheel::cli::IpcCommand;
 use w10wheel::{
-    HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
+    DEVICES_CHANGED_MESSAGE, HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
     SCROLL_ACTIVITY_MESSAGE, ScrollAxis, ipc,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -41,6 +41,8 @@ pub(crate) enum HostEvent {
     Resume { automatic: bool },
     KeyboardHookFailed(HookFailure),
     MouseHookFailed { error: i32 },
+    /// The devices connected changed, while they are shown (w10wheel::take_connected_devices)
+    DevicesChanged,
     /// The registration for the lock and unlock is tried again (see HostWindow::create)
     RetrySessionNotification,
 }
@@ -223,6 +225,10 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
             send(HostEvent::MouseHookFailed {
                 error: wparam as u32 as i32,
             });
+            return 0;
+        }
+        DEVICES_CHANGED_MESSAGE => {
+            send(HostEvent::DevicesChanged);
             return 0;
         }
         WM_TIMER if wparam == RESTORE_TIMER => {

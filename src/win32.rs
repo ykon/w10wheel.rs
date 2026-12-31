@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use crate::cli::{OpenDialog, build_restart_admin_args};
 use crate::config::{ProcessPriority, UiLanguage};
 use crate::program_list::{ProgramMap, ProgramMatcher};
+use crate::device_settings::DeviceEntries;
+use crate::devices::RawMouse;
 use crate::remap::RemapConfig;
 use crate::sender::{MouseButton, Point, SendPacket, SendSink};
 use crate::trigger::{HookDecision, HookKeyEvent, HookMouseEvent, HookMouseKind, KeyAction};
@@ -53,7 +55,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RegisterRawInputDevices, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEMOUSE,
+    RegisterRawInputDevices, RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE,
+    RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
@@ -64,10 +67,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, ChangeWindowMessageFilter, ChangeWindowMessageFilterEx, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GetAncestor,
-    GetClassNameW, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HWND_MESSAGE,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GA_ROOT, GIDC_ARRIVAL,
+    GIDC_REMOVAL, GetAncestor, GetClassNameW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    GetWindowThreadProcessId, HC_ACTION, HWND_MESSAGE,
     KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
-    LLMHF_LOWER_IL_INJECTED, MSG, MSGFLT_ADD, MSGFLT_ALLOW, MSLLHOOKSTRUCT, PostMessageW,
+    LLMHF_LOWER_IL_INJECTED, MSG, MSGFLT_ADD, MSGFLT_ALLOW, MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW,
+    PostMessageW, QS_RAWINPUT, SM_SWAPBUTTON, WM_INPUT_DEVICE_CHANGE, WM_QUIT,
     PostQuitMessage, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW,
     SendMessageTimeoutW, SetTimer, SetWindowsHookExW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
     SW_SHOWNORMAL, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WindowFromPoint, WM_ENDSESSION,
@@ -123,12 +128,24 @@ pub(crate) enum Command {
     /// The input was not seen (a lock, an unlock, a suspend or a resume): the triggers are reset
     InputLost,
     WatchScroll(usize),
-    /// The remap settings applied (at startup, or Apply in the remap dialog)
-    Remap(RemapConfig),
+    /// The mappings applied (at startup, or Apply in the dialog of the devices), with the settings
+    /// of the devices
+    Mappings(RemapConfig, DeviceEntries),
+    /// The settings of the devices changed by their dialog (used for scrolling or not, deleted)
+    Devices(DeviceEntries),
+    /// The dialog of the devices is shown, or not any more
+    ShowDevices(bool),
+    /// The devices connected are read again (after a resume or an unlock)
+    RefreshDevices,
+    /// The hardware ID of a device was looked up
+    DeviceId { device: usize, path: String, id: Option<String> },
 }
 
 pub(crate) enum LoopEvent {
-    RawMotion { x: i32, y: i32, time: u32 },
+    RawInput { mouse: RawMouse, time: u32 },
+    /// The hDevice of a mouse
+    DeviceArrived(usize),
+    DeviceRemoved(usize),
     PollTimeout,
     GlideTick,
     Wake,
@@ -292,6 +309,11 @@ impl InputWindow {
         register_mouse(RIDEV_INPUTSINK, self.0)
     }
 
+    /// With the arrivals and the removals of the devices (WM_INPUT_DEVICE_CHANGE)
+    pub(crate) fn register_mouse_devices(&self) -> bool {
+        register_mouse(RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, self.0)
+    }
+
     pub(crate) fn unregister_mouse(&self) {
         register_mouse(RIDEV_REMOVE, null_mut());
     }
@@ -332,7 +354,7 @@ fn register_mouse(flags: u32, target: Handle) -> bool {
     unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
 }
 
-fn raw_motion(lparam: isize) -> Option<(i32, i32)> {
+fn raw_mouse(lparam: isize) -> Option<RawMouse> {
     let header_size = size_of::<RAWINPUTHEADER>() as u32;
     // Only the generic mouse usage is registered, so RAWINPUT's union holds RAWMOUSE.
     let min_size = size_of::<RAWINPUT>();
@@ -373,10 +395,45 @@ fn raw_motion(lparam: isize) -> Option<(i32, i32)> {
         return None;
     }
     let mouse = unsafe { &data.data.mouse };
-    // Any relative move, as Java and .NET take it: also one with no device (hDevice NULL: moves
-    // injected by mouse software or drivers). usFlags can have other bits with a relative move
-    // (e.g. MOUSE_MOVE_NOCOALESCE). W10Wheel's own wheel events carry no move (0, 0: ignored).
-    (mouse.usFlags & MOUSE_MOVE_ABSOLUTE == 0).then_some((mouse.lLastX, mouse.lLastY))
+    Some(RawMouse {
+        device: data.header.hDevice as usize,
+        // usFlags can have other bits with a relative move (e.g. MOUSE_MOVE_NOCOALESCE)
+        absolute: mouse.usFlags & MOUSE_MOVE_ABSOLUTE != 0,
+        buttons: unsafe { mouse.Anonymous.Anonymous.usButtonFlags },
+        x: mouse.lLastX,
+        y: mouse.lLastY,
+    })
+}
+
+/// Reads a WM_INPUT, then lets Windows free it
+fn read_input_message(message: &MSG) -> Option<RawMouse> {
+    let mouse = raw_mouse(message.lParam);
+    unsafe { DefWindowProcW(message.hwnd, message.message, message.wParam, message.lParam) };
+    mouse
+}
+
+/// The next WM_INPUT, taken from the queue in the mouse hook, with its time (the input None if it
+/// cannot be read); None if there is none. Only the messages of Raw Input are looked at
+/// (QS_RAWINPUT): no timer nor other message is handled meanwhile, no other hook is called.
+pub(crate) fn take_raw_input() -> Option<(Option<RawMouse>, u32)> {
+    let mut message = MSG::default();
+    let flags = PM_REMOVE | (QS_RAWINPUT << 16);
+    if unsafe { PeekMessageW(&mut message, null_mut(), WM_INPUT, WM_INPUT, flags) } == 0 {
+        return None;
+    }
+    if message.message != WM_INPUT {
+        // WM_QUIT is given whatever is asked for: posted again, for the message loop
+        if message.message == WM_QUIT {
+            unsafe { PostQuitMessage(message.wParam as i32) };
+        }
+        return None;
+    }
+    Some((read_input_message(&message), message.time))
+}
+
+/// The left and the right buttons are exchanged in Windows
+pub(crate) fn are_buttons_swapped() -> bool {
+    unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
 }
 
 fn xbutton_from_mouse_data(mouse_data: u32) -> Option<MouseButton> {
@@ -647,25 +704,16 @@ pub(crate) fn message_loop(
         let message = unsafe { message.assume_init() };
         match message.message {
             WM_INPUT => {
-                let motion = raw_motion(message.lParam);
-                // Let Windows clean up the WM_INPUT after reading its handle.
-                unsafe {
-                    DefWindowProcW(
-                        message.hwnd,
-                        message.message,
-                        message.wParam,
-                        message.lParam,
-                    );
+                if let Some(mouse) = read_input_message(&message) {
+                    on_event(LoopEvent::RawInput { mouse, time: message.time }, &mut hooks);
                 }
-                if let Some((x, y)) = motion {
-                    on_event(
-                        LoopEvent::RawMotion {
-                            x,
-                            y,
-                            time: message.time,
-                        },
-                        &mut hooks,
-                    );
+            }
+            WM_INPUT_DEVICE_CHANGE => {
+                let device = message.lParam as usize;
+                match message.wParam as u32 {
+                    GIDC_ARRIVAL => on_event(LoopEvent::DeviceArrived(device), &mut hooks),
+                    GIDC_REMOVAL => on_event(LoopEvent::DeviceRemoved(device), &mut hooks),
+                    _ => {}
                 }
             }
             WM_TIMER if message.wParam == POLL_WAIT_TIMER => {
@@ -885,6 +933,10 @@ pub(crate) fn stop_sound() {
     unsafe {
         PlaySoundW(null(), null_mut(), 0);
     }
+}
+
+pub(crate) fn current_thread_id() -> u32 {
+    unsafe { GetCurrentThreadId() }
 }
 
 /// The time now of the messages and of the hooks (MSG::time), in ms
@@ -1148,7 +1200,7 @@ pub enum AdminStartResult {
     Failed(io::Error),
 }
 
-fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
+pub(crate) fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 

@@ -79,6 +79,21 @@ impl TextFile {
 
         replace_or_write_direct(&temporary, &target, existed, &payload)
     }
+
+    /// Deletes the file of nothing to write (none: nothing done). A symbolic link is written empty
+    /// instead: it stays a link, as the properties file.
+    pub fn remove(path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+            Ok(meta) if meta.file_type().is_symlink() => Self::write(path, &Self { lines: Vec::new() }),
+            // Windows' own error (in its language), as for a write
+            Ok(meta) if meta.is_dir() || meta.permissions().readonly() => {
+                Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+            }
+            Ok(_) => fs::remove_file(path),
+        }
+    }
 }
 
 /// `target` replaced by the temporary file written with `payload`, else written directly with it if
