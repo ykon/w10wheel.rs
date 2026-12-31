@@ -241,6 +241,9 @@ struct Press {
     /// stale resent click cannot break or reorder after that press. Those sent as another button
     /// are kept (as .NET): they do not touch this button, and their click would be lost.
     releases_queued: VecDeque<(u32, bool)>,
+    /// The press whose down was resent as the button itself (0: none). Unlike UpOwner::Resent, kept
+    /// when the state is initialized: released if its device is removed (is_resent_down).
+    resent_id: u32,
     /// The press whose down was sent as another button (remapped: directly, or resent), and that
     /// button, until the up of that button is sent for it (at its physical up, or at a reset)
     remapped: Option<(u32, MouseButton)>,
@@ -385,6 +388,11 @@ impl ButtonTracker {
 }
 
 impl Press {
+    /// The down of this press was resent as the button itself, and its up has not come
+    fn is_resent_down(&self) -> bool {
+        self.id != 0 && self.resent_id == self.id && !self.up_passed
+    }
+
     fn queue_release(&mut self, id: u32, remapped: bool) {
         self.remove_queued_release(id);
         self.releases_queued.push_back((id, remapped));
@@ -1491,8 +1499,11 @@ impl TriggerEngine {
             return;
         };
         self.up_owners.set(btn, UpOwner::Resent);
-        if output != btn {
-            self.tracker.press_mut(btn).remapped = Some((press_id, output));
+        let press = self.tracker.press_mut(btn);
+        if output == btn {
+            press.resent_id = press_id;
+        } else {
+            press.remapped = Some((press_id, output));
         }
         host.send_down(output, point, self.tags.encode(ResendKind::Down, btn, press_id));
     }

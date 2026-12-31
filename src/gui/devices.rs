@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -571,18 +572,22 @@ impl DevicesView {
             "device",
             tr(lang, "Device"),
             shown.map_or(common.to_owned(), |device| device.label(lang)),
+            // The name may be cut
+            shown.map(|device| device.label(lang).into()),
             !state.devices.is_loaded() || self.asking,
             items,
             |view, id: &Option<String>, _| view.drafts.select(id.clone()),
             cx,
         );
-        let last_used = devices.iter().find(|device| device.is_last_used).map_or("-", |device| &device.name);
+        let last_used = devices.iter().find(|device| device.is_last_used);
+        let last_used_tip = last_used.map(|device| SharedString::from(device.name.clone()));
+        let last_used = last_used.map_or("-", |device| &device.name);
         let last_used = tr(lang, "Last used device: {0}").replace("{0}", last_used);
         let mapping_choice = selected.is_some().then(|| {
             let label = CHOICES.iter().find(|(c, _)| *c == choice).map_or("", |(_, key)| tr(lang, key));
             let items = CHOICES.map(|(c, key)| (tr(lang, key).to_owned(), c == choice, c));
             let choose = |view: &mut Self, choice: &RemapChoice, maps: &RemapMaps| view.drafts.choose(*choice, maps);
-            self.dropdown("mapping", tr(lang, "Remapping"), label.into(), !changeable, items.into(), choose, cx)
+            self.dropdown("mapping", tr(lang, "Remapping"), label.into(), None, !changeable, items.into(), choose, cx)
         });
         let rows = MouseButton::ALL.into_iter().map(|button| {
             let current = targets[button.index()];
@@ -594,6 +599,7 @@ impl DevicesView {
                 ("target", button.index()),
                 name,
                 remap_target_label(lang, current).into(),
+                None,
                 !editable,
                 items.collect(),
                 move |view, target: &RemapTarget, maps| view.drafts.set_target(button, *target, maps),
@@ -635,7 +641,18 @@ impl DevicesView {
                 v_flex()
                     .gap_2()
                     .child(device_choice)
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).truncate().child(last_used))
+                    .child(
+                        div()
+                            .id("last-used")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(last_used)
+                            // The name may be cut
+                            .when_some(last_used_tip, |this, tip| {
+                                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            }),
+                    )
                     .children(mapping_choice),
             ))
             .child(card_box("targets-card", true).child(v_flex().gap_2().children(rows)))
@@ -674,6 +691,7 @@ impl DevicesView {
         id: impl Into<ElementId>,
         name: &'static str,
         label: String,
+        tip: Option<SharedString>,
         disabled: bool,
         items: Vec<(String, bool, T)>,
         on_choose: impl Fn(&mut Self, &T, &RemapMaps) + 'static,
@@ -692,6 +710,7 @@ impl DevicesView {
                     .outline()
                     .dropdown_caret(true)
                     .w(px(318.))
+                    .when_some(tip, |this, tip| this.tooltip(tip))
                     .disabled(disabled)
                     .dropdown_menu(move |mut menu, _, _| {
                         for (i, (text, checked, _)) in choose.0.iter().enumerate() {

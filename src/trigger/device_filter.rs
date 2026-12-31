@@ -303,12 +303,12 @@ impl TriggerEngine {
     }
 
     /// The device that pressed a button has been removed: what W10Wheel sent for it is released
-    /// (also a down resent as the button itself, released by the physical up otherwise), and what
-    /// the triggers kept of it is forgotten
+    /// (also a down resent as the button itself, released by the physical up otherwise, even if the
+    /// state was initialized since), and what the triggers kept of it is forgotten
     fn release_button(&mut self, btn: MouseButton, host: &mut impl TriggerHost) {
         let point = host.cursor_pos().unwrap_or_default();
-        let owner = self.up_owners.take(btn);
-        if !self.release_remapped(btn, point, host) && owner == UpOwner::Resent {
+        self.up_owners.take(btn);
+        if !self.release_remapped(btn, point, host) && self.tracker.press(btn).is_resent_down() {
             let press_id = self.tracker.current_press_id(btn);
             self.tracker.mark_release_queued(btn, press_id, false);
             host.send_up(btn, point, self.tags.encode(ResendKind::Release, btn, press_id));

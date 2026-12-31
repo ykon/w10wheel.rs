@@ -883,6 +883,28 @@ fn a_down_resent_by_the_wait_is_released_when_its_device_is_removed() {
 }
 
 #[test]
+fn a_down_resent_by_the_wait_is_released_also_after_the_state_was_initialized() {
+    for received in [true, false] {
+        let mut rig = Rig::filtering(Trigger::Lr);
+        rig.down_by(BALL, Left, 1000);
+        rig.engine.on_poll_timeout(&mut rig.host);
+        let mut decisions = Vec::new();
+        if received {
+            decisions.extend(rig.receive_sent(1210));
+        }
+        // Another button released with Esc, the left one still pressed
+        rig.down_by(BALL, X1, 1300);
+        rig.host.escape_down = true;
+        rig.up_by(BALL, X1, 1400);
+        rig.host.escape_down = false;
+        rig.disconnect(BALL);
+        // Its down, and its up
+        decisions.extend(rig.receive_sent(1500));
+        assert_eq!(decisions, [Pass, Pass], "received: {received}");
+    }
+}
+
+#[test]
 fn a_remapped_button_is_released_when_its_device_is_removed_those_of_the_other_are_not() {
     let mut rig = Rig::filtering(Trigger::Middle);
     rig.set_common(true, &[(X1, Right), (X2, Left)]);
