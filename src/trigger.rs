@@ -1,14 +1,18 @@
+mod device_filter;
+
 use std::collections::VecDeque;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 
 use crate::config::{Config, CustomTableState, NotchSoundKind, Trigger, TriggerKey};
+use crate::device_settings::DeviceEntries;
+use crate::devices::{ConnectedDevice, Devices, RawMouse};
 use crate::inertia::{Clock, Inertia};
 use crate::notch_sound::NotchSoundConfig;
 use crate::program_list::{ListKind, ProgramMap, ProgramMatcher};
 use crate::program_settings::Overrides;
 use crate::properties::ConfigStore;
-use crate::remap::{RemapConfig, RemapState, RemapTarget};
+use crate::remap::{RemapConfig, RemapMaps, RemapTarget};
 use crate::scroll::{ScrollAxis, ScrollConfig, ScrollSession, WheelEvent};
 use crate::sender::{MouseButton, PRESS_ID_MASK, Point, ResendKind, ResendTags, ResentInfo};
 
@@ -154,6 +158,20 @@ pub trait TriggerHost {
     /// Registers Raw Input for scroll mode: false if Windows refused (scroll mode does not start).
     fn start_raw_input(&mut self) -> bool;
     fn stop_raw_input(&mut self);
+    /// As start_raw_input, always: the devices are told apart (see devices), with their arrivals and
+    /// removals
+    fn start_device_input(&mut self) -> bool;
+    /// The mice connected (their hDevice): None if the list cannot be read
+    fn raw_mice(&self) -> Option<Vec<usize>>;
+    /// The path of a device (of its interface): None if it cannot be read (e.g. removed)
+    fn device_path(&self, device: usize) -> Option<String>;
+    /// The hardware ID of a device read from its path on another thread, not waited for: told by
+    /// TriggerEngine::on_device_id
+    fn look_up_device(&mut self, device: usize, path: String);
+    /// The left and the right buttons are exchanged in Windows
+    fn are_buttons_swapped(&self) -> bool;
+    /// The devices connected, for the dialog that shows them (TriggerEngine::show_devices)
+    fn show_devices(&mut self, devices: Vec<ConnectedDevice>);
     fn set_poll_timer(&mut self, timeout_ms: u32);
     fn kill_poll_timer(&mut self);
     /// The timer of the inertial scroll (TriggerEngine::on_glide_tick), until killed
@@ -205,6 +223,9 @@ pub trait TriggerHost {
 struct Press {
     /// The id of the press, told by its resent events (ResendTags)
     id: u32,
+    /// The device that made it, 0 if not known: its mapping is that of the press, also when its down
+    /// or its click is resent later
+    device: usize,
     /// Its physical down was suppressed
     down_suppressed: bool,
     /// The id of the press whose down reached the application (physical, or resent), 0 when none
@@ -264,7 +285,7 @@ impl ButtonTracker {
         }
     }
 
-    fn on_before_physical(&mut self, button: MouseButton, is_down: bool) {
+    fn on_before_physical(&mut self, button: MouseButton, is_down: bool, device: usize) {
         if !is_down {
             return;
         }
@@ -272,6 +293,7 @@ impl ButtonTracker {
         let id = self.last_press_id;
         let p = self.press_mut(button);
         p.id = id;
+        p.device = device;
         p.up_passed = false;
         p.down_suppressed = false;
         p.drop_up = false;
@@ -477,6 +499,10 @@ impl KeyStates {
 #[derive(Clone, Copy, Debug)]
 struct PairWait {
     button: MouseButton,
+    /// The device that started it (0: not known)
+    device: usize,
+    /// Moves were held back in it (see device_filter)
+    move_held: bool,
     point: Point,
     press_id: u32,
     // The time of the waiting down (of the hook): a button later than pollTimeout after it is not
@@ -530,6 +556,11 @@ struct ActiveScroll {
     released: bool,
     /// The time of the trigger's down: an earlier move (Raw Input) is not of the scroll
     started_at: u32,
+    /// The devices that started it, which hold it (0: not known): the double trigger may be pressed
+    /// on two. None by the keyboard.
+    devices: Option<[usize; 2]>,
+    /// The distances from the start, by axis, of the moves held back (see device_filter)
+    held_moves: Option<(u32, u32)>,
     session: ScrollSession,
     /// The scroll settings when it started: a change applies from the next scroll, but for those
     /// read each time (ScrollConfig::update_in_scroll), as .NET (Windows.initScroll)
@@ -546,6 +577,8 @@ impl ActiveScroll {
             kind,
             released: false,
             started_at,
+            devices: None,
+            held_moves: None,
             session,
             config: config.clone(),
             inertia: None,
@@ -562,14 +595,29 @@ impl ActiveScroll {
             },
             released: false,
             started_at,
+            devices: None,
+            held_moves: None,
             session: ScrollSession::new(config),
             config: config.clone(),
             inertia: None,
         }
     }
 
+    fn started_by(mut self, devices: [usize; 2]) -> Self {
+        self.devices = Some(devices);
+        self
+    }
+
     fn is_keyboard(&self) -> bool {
         self.kind == ScrollKind::Keyboard
+    }
+
+    /// The distances of a move from the start of the drag trigger, by axis (0 for another trigger)
+    fn drag_distance(&self, point: Point) -> (u32, u32) {
+        match self.kind {
+            ScrollKind::Drag { start, .. } => (start.x.abs_diff(point.x), start.y.abs_diff(point.y)),
+            _ => (0, 0),
+        }
     }
 
     /// The trigger's up at `time` is within the locktime of its down: a short press. Signed, as the
@@ -711,8 +759,13 @@ pub struct TriggerEngine {
     /// The timer of the inertial scroll runs (sync_glide_timer)
     glide_timer: bool,
     active_cursor_axis: Option<ScrollAxis>,
-    /// The remap settings (see set_remap)
+    /// The remap settings and those of the devices (see set_mappings), and the mappings made from
+    /// them (update_maps)
     remap: RemapConfig,
+    device_settings: DeviceEntries,
+    maps: RemapMaps,
+    devices: Devices,
+    device_presses: device_filter::DevicePresses,
 }
 
 impl TriggerEngine {
@@ -730,6 +783,10 @@ impl TriggerEngine {
             glide_timer: false,
             active_cursor_axis: None,
             remap: RemapConfig::default(),
+            device_settings: DeviceEntries::default(),
+            maps: RemapMaps::default(),
+            devices: Devices::default(),
+            device_presses: device_filter::DevicePresses::default(),
         }
     }
 
@@ -768,26 +825,16 @@ impl TriggerEngine {
         if self.paused {
             return true;
         }
+        if self.holds_move(event) {
+            self.hold_move(event.point);
+            return false;
+        }
         // In a scroll first, also with a button waiting for its pair (the keyboard trigger's scroll):
         // the cursor does not move, so the move does not end the wait, as .NET (EventHandler.move).
-        if let Some(scroll) = &mut self.scroll {
-            // A drag once the moves added up by axis pass dragThreshold (e.g. the slight drift of a
-            // pointing stick is not): until then nothing is scrolled (on_raw_motion), and the up
-            // resends the click
-            if !scroll.released
-                && let ScrollKind::Drag { start, moved, moves, .. } = &mut scroll.kind
-                && !*moved
-                && !event.injected
-                && event.point != *start
-            {
-                moves.0 = moves.0.saturating_add(start.x.abs_diff(event.point.x));
-                moves.1 = moves.1.saturating_add(start.y.abs_diff(event.point.y));
-                let threshold = self.config.trigger.drag_threshold;
-                if moves.0 > threshold || moves.1 > threshold {
-                    *moved = true;
-                    scroll.session.on_drag_cursor_move(&scroll.config);
-                    self.sync_cursor(host);
-                }
+        if let Some(scroll) = &self.scroll {
+            if !event.injected {
+                let distance = scroll.drag_distance(event.point);
+                self.add_drag_move(distance, host);
             }
             return false;
         }
@@ -806,6 +853,26 @@ impl TriggerEngine {
         true
     }
 
+    /// A drag once the moves added up by axis pass dragThreshold (e.g. the slight drift of a pointing
+    /// stick is not): until then nothing is scrolled (on_raw_motion), and the up resends the click
+    fn add_drag_move(&mut self, (x, y): (u32, u32), host: &mut impl TriggerHost) {
+        if let Some(scroll) = &mut self.scroll
+            && !scroll.released
+            && let ScrollKind::Drag { moved, moves, .. } = &mut scroll.kind
+            && !*moved
+            && (x, y) != (0, 0)
+        {
+            moves.0 = moves.0.saturating_add(x);
+            moves.1 = moves.1.saturating_add(y);
+            let threshold = self.config.trigger.drag_threshold;
+            if moves.0 > threshold || moves.1 > threshold {
+                *moved = true;
+                scroll.session.on_drag_cursor_move(&scroll.config);
+                self.sync_cursor(host);
+            }
+        }
+    }
+
     fn handle_mouse_button(
         &mut self,
         btn: MouseButton,
@@ -814,6 +881,9 @@ impl TriggerEngine {
         host: &mut impl TriggerHost,
     ) -> bool {
         if event.injected {
+            if self.devices.is_matching() {
+                self.devices.drop_sent(btn, is_down, event.time);
+            }
             return match self.tags.decode(event.extra_info) {
                 Some(ResentInfo::Click) => true,
                 // Of the press of its source button (remapped, it is another button's event)
@@ -829,8 +899,15 @@ impl TriggerEngine {
             };
         }
 
+        // Whose button it is, first: the moves before it are handled
+        let device = self.device_of_button(btn, is_down, event.time, host);
         // Before this event, as the timer would have been: it comes after the wait has timed out
         self.expire_pair_wait_if_due(event.time, host);
+        let action = self.action_of_button(btn, is_down, device, host);
+        // Not recorded as a press: the button may be pressed on a device used for scrolling
+        if action == device_filter::Action::Drop {
+            return false;
+        }
 
         // A down again while the earlier press is still held as another button (its up was
         // missed): that button is released first
@@ -842,7 +919,13 @@ impl TriggerEngine {
                 self.sync_glide_timer(host);
             }
         }
-        self.tracker.on_before_physical(btn, is_down);
+        self.tracker.on_before_physical(btn, is_down, device);
+        if action == device_filter::Action::Pass {
+            if is_down {
+                self.up_owners.take(btn);
+            }
+            return self.finish_physical_mouse(btn, is_down, event.point, true, host);
+        }
 
         if !is_down && host.is_escape_down() {
             self.init_state(host);
@@ -898,12 +981,12 @@ impl TriggerEngine {
     }
 
     /// What the mapping makes of a button now: nothing while paused, nor while the mapping is
-    /// not active (off, or paused by the trigger)
+    /// not active (off, or paused by the trigger). That of the device of its press, as it is now.
     fn remap_target(&self, btn: MouseButton) -> RemapTarget {
-        if self.paused || self.remap_state() != RemapState::Active {
+        if self.paused {
             RemapTarget::NoChange
         } else {
-            self.remap.target(btn)
+            self.maps.target(self.devices.id_of(self.tracker.press(btn).device), btn)
         }
     }
 
@@ -951,17 +1034,28 @@ impl TriggerEngine {
         }
     }
 
-    /// The remap settings applied (Apply in the dialog, or at startup): the presses held as other
-    /// buttons are released, whatever changed (as .NET, Remap.applyInternal). Off unless W10Wheel
-    /// runs as administrator (the caller's choice).
-    pub fn set_remap(&mut self, remap: RemapConfig, host: &mut impl TriggerHost) {
+    /// The mappings applied (Apply in the dialog, or at startup), with the settings of the devices:
+    /// the presses held as other buttons are released, whatever changed (as .NET,
+    /// Remap.applyInternal). `remap` off unless W10Wheel runs as administrator (the caller's
+    /// choice).
+    pub fn set_mappings(&mut self, remap: RemapConfig, devices: DeviceEntries, host: &mut impl TriggerHost) {
         self.release_all_remapped(true, host);
         self.remap = remap;
+        self.device_settings = devices;
+        self.update_maps(host);
     }
 
-    /// Whether the mapping replaces the buttons with the trigger (not while W10Wheel is paused)
-    pub fn remap_state(&self) -> RemapState {
-        self.remap.state(self.config.trigger.first_trigger)
+    /// The mappings made again, after a change of the settings they are made from. Those that a
+    /// trigger pauses, or a change back: reset as for Apply (as .NET, Remap.recompute).
+    fn update_maps(&mut self, host: &mut impl TriggerHost) {
+        let maps = RemapMaps::of(self.remap, &self.device_settings, self.config.trigger.first_trigger);
+        let changed = !maps.same_active(&self.maps);
+        self.maps = maps;
+        if changed {
+            self.release_all_remapped(true, host);
+        }
+        self.devices.set_settings(&self.device_settings, self.maps.needs_devices());
+        self.update_devices(host);
     }
 
     fn on_physical_down(
@@ -986,7 +1080,8 @@ impl TriggerEngine {
                         self.exit_scroll(host);
                     }
                 } else if !self.start_scroll(
-                    ActiveScroll::new_immediate(ScrollKind::Double { first_up_seen: false }, time, &self.config.scroll),
+                    ActiveScroll::new_immediate(ScrollKind::Double { first_up_seen: false }, time, &self.config.scroll)
+                        .started_by([wait.device, self.tracker.press(btn).device]),
                     Some(point),
                     host,
                 ) {
@@ -1049,6 +1144,8 @@ impl TriggerEngine {
                 let timeout_ms = self.config.trigger.poll_timeout_ms;
                 self.pair_wait = Some(PairWait {
                     button: btn,
+                    device: self.tracker.press(btn).device,
+                    move_held: false,
                     point,
                     press_id,
                     time,
@@ -1084,7 +1181,8 @@ impl TriggerEngine {
                 ScrollKind::Single(btn),
                 time,
                 &self.config.scroll,
-            );
+            )
+            .started_by([self.tracker.press(btn).device; 2]);
             if !self.start_scroll(scroll, Some(point), host) {
                 // Scroll mode could not start: the button works as if it were not the trigger
                 return true;
@@ -1110,7 +1208,8 @@ impl TriggerEngine {
             if host.is_excluded(point, &self.config.exclusions) {
                 return true;
             }
-            let scroll = ActiveScroll::new_drag(btn, point, time, &self.config.scroll);
+            let scroll = ActiveScroll::new_drag(btn, point, time, &self.config.scroll)
+                .started_by([self.tracker.press(btn).device; 2]);
             if !self.start_scroll(scroll, Some(point), host) {
                 return true;
             }
@@ -1398,7 +1497,7 @@ impl TriggerEngine {
         host.send_down(output, point, self.tags.encode(ResendKind::Down, btn, press_id));
     }
 
-    pub fn on_raw_motion(&mut self, dx: i32, dy: i32, time: u32, host: &mut impl TriggerHost) {
+    fn on_raw_motion(&mut self, dx: i32, dy: i32, time: u32, host: &mut impl TriggerHost) {
         if self.paused || (dx == 0 && dy == 0) {
             return;
         }
@@ -1512,6 +1611,8 @@ impl TriggerEngine {
         if paused {
             self.reset(Reset::PAUSE, host);
         }
+        self.devices.set_paused(paused);
+        self.update_devices(host);
     }
 
     /// Only another trigger (or trigger key) ends what the old one started: the other settings keep
@@ -1522,14 +1623,10 @@ impl TriggerEngine {
     pub fn set_config(&mut self, config: EngineConfig, host: &mut impl TriggerHost) {
         let old = self.config.trigger;
         let new = config.trigger;
-        let was_active = self.remap_state() == RemapState::Active;
         self.config = config;
-        // A trigger that pauses the mapping, or a change back: reset as for Apply (as .NET,
-        // Remap.setScrollTrigger)
-        if (self.remap_state() == RemapState::Active) != was_active {
-            self.release_all_remapped(true, host);
-        }
+        // It may pause a mapping, or let it work again
         if new.first_trigger != old.first_trigger {
+            self.update_maps(host);
             self.reset(Reset::TRIGGER_CHANGED, host);
         }
         if new.target_vk_code != old.target_vk_code {
@@ -1666,6 +1763,7 @@ impl TriggerEngine {
                 // first, as .NET (Windows.forgetPresses)
                 self.release_all_remapped(false, host);
                 self.tracker.forget_presses();
+                self.device_presses = device_filter::DevicePresses::default();
             }
         }
         match reset.keys {
@@ -1683,7 +1781,7 @@ impl TriggerEngine {
         point: Option<Point>,
         host: &mut impl TriggerHost,
     ) -> bool {
-        if !host.start_raw_input() {
+        if !self.start_scroll_input(host) {
             return false;
         }
         // The window is found once for both lists, and only if one is used: none registered (the
@@ -1712,7 +1810,8 @@ impl TriggerEngine {
     /// The wheel events still queued are sent (the moves were made in the scroll), as .NET and Java
     fn exit_scroll(&mut self, host: &mut impl TriggerHost) {
         if self.scroll.take().is_some() {
-            host.stop_raw_input();
+            self.devices.set_scrolling(false);
+            self.update_devices(host);
         }
         self.sync_glide_timer(host);
         self.update_cursor_axis(None, host);
@@ -1780,7 +1879,9 @@ impl TriggerEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remap::RemapState;
 
+    mod devices;
     mod inertia;
     mod pairs;
 
@@ -1790,6 +1891,7 @@ mod tests {
     enum HostCall {
         StartRaw,
         StopRaw,
+        StartDevices,
         SetTimer(u32),
         KillTimer,
         Cursor(Option<ScrollAxis>),
@@ -1812,6 +1914,8 @@ mod tests {
         excluded_points: Vec<Point>,
         cursor_fails: bool,
         raw_input_fails: bool,
+        /// The devices told apart (see tests/devices.rs)
+        input: devices::DeviceInput,
         /// The starts of scroll mode told for H-Scroll Compatibility: the point, and whether its
         /// list was given
         /// Where the window looked up in the list of H-Scroll Compatibility was found, a scroll
@@ -1844,6 +1948,7 @@ mod tests {
                 excluded_points: Vec::new(),
                 cursor_fails: false,
                 raw_input_fails: false,
+                input: devices::DeviceInput::default(),
                 hscroll_starts: Vec::new(),
                 windows_found: Vec::new(),
                 window_programs: Vec::new(),
@@ -1871,6 +1976,28 @@ mod tests {
         }
         fn stop_raw_input(&mut self) {
             self.calls.push(HostCall::StopRaw);
+        }
+        fn start_device_input(&mut self) -> bool {
+            if self.raw_input_fails {
+                return false;
+            }
+            self.calls.push(HostCall::StartDevices);
+            true
+        }
+        fn raw_mice(&self) -> Option<Vec<usize>> {
+            Some(self.input.mice.iter().map(|&(device, _)| device).collect())
+        }
+        fn device_path(&self, device: usize) -> Option<String> {
+            self.input.mice.iter().find(|(d, _)| *d == device).map(|(_, path)| path.clone())
+        }
+        fn look_up_device(&mut self, device: usize, path: String) {
+            self.input.look_ups.push((device, path));
+        }
+        fn are_buttons_swapped(&self) -> bool {
+            self.input.buttons_swapped
+        }
+        fn show_devices(&mut self, devices: Vec<ConnectedDevice>) {
+            self.input.shown = devices;
         }
         fn set_poll_timer(&mut self, timeout_ms: u32) {
             self.calls.push(HostCall::SetTimer(timeout_ms));
@@ -1962,6 +2089,17 @@ mod tests {
                 return false;
             }
             self.exclude_all || self.excluded_points.contains(&point)
+        }
+    }
+
+    impl TriggerEngine {
+        /// Only the common mapping
+        fn set_remap(&mut self, remap: RemapConfig, host: &mut impl TriggerHost) {
+            self.set_mappings(remap, self.device_settings.clone(), host);
+        }
+
+        fn remap_state(&self) -> RemapState {
+            self.maps.common_state()
         }
     }
 

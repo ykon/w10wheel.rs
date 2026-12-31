@@ -17,7 +17,7 @@ use w10wheel::config::{
     ProcessPriority, SCROLL_SPEED_RANGE, Trigger, TriggerKey, UiLanguage, VhAdjusterMethod,
 };
 use w10wheel::locale::{
-    LATEST_RELEASE_URL, PROJECT_URL, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
+    LATEST_RELEASE_URL, PROJECT_URL, device_remap_paused_text, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
     update_state_text,
 };
 use w10wheel::properties::{DEFAULT_PROFILE, validate_new_profile_name};
@@ -741,17 +741,18 @@ impl SettingsView {
                 trigger.is_drag(),
             ));
 
-        // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping
-        // (as .NET: only as administrator, where it works)
-        let state = cx.global::<AppState>();
-        let remap_paused = match state.remap.config().state(trigger) {
-            RemapState::Paused(button) if is_process_elevated() => Some(button),
-            _ => None,
+        // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping,
+        // else that of a device (as .NET: only as administrator, where it works)
+        let maps = cx.global::<AppState>().remap_maps();
+        let remap_paused = match maps.common_state() {
+            _ if !is_process_elevated() => None,
+            RemapState::Paused(button) => Some(remap_paused_text(lang, button)),
+            _ => maps.device_paused().map(|button| device_remap_paused_text(lang, button)),
         };
         let status = if !mouse_on && !kb_active {
             Some(tr(lang, "Scrolling is disabled").to_owned())
         } else {
-            remap_paused.map(|button| remap_paused_text(lang, button))
+            remap_paused
         };
 
         Cards::new(tr(lang, PAGE_TITLES[1]))

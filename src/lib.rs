@@ -4,6 +4,8 @@ compile_error!("This crate targets 64-bit x86 Windows.");
 pub mod autostart;
 pub mod cli;
 pub mod config;
+pub mod device_settings;
+pub mod devices;
 mod hscroll;
 pub mod inertia;
 pub mod ipc;
@@ -12,6 +14,7 @@ pub mod notch_sound;
 pub mod program_list;
 pub mod program_settings;
 pub mod properties;
+mod raw_devices;
 pub mod remap;
 pub mod scroll;
 pub mod sender;
@@ -22,12 +25,16 @@ pub mod wm_app;
 
 use std::cell::RefCell;
 use std::io;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use device_settings::DeviceEntries;
+use devices::ConnectedDevice;
 pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMap, ProgramMatcher};
 pub use program_settings::{Overrides, ScrollSettings, SettingUses};
+pub use raw_devices::product_name;
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
 pub use sender::MouseButton;
 use sender::{InputSender, InputSenderHandle, Point, ResendTags};
@@ -49,6 +56,17 @@ thread_local! {
     static APP: RefCell<Option<HookApp>> = const { RefCell::new(None) };
 }
 
+/// The devices connected, told by the hook thread and not yet taken by the GUI
+static CONNECTED_DEVICES: Mutex<Option<Vec<ConnectedDevice>>> = Mutex::new(None);
+
+/// The devices connected, on DEVICES_CHANGED_MESSAGE: None if they were taken already
+pub fn take_connected_devices() -> Option<Vec<ConnectedDevice>> {
+    CONNECTED_DEVICES.lock().unwrap_or_else(|err| err.into_inner()).take()
+}
+
+/// The inputs a mouse hook takes from the queue, at most
+const MAX_TAKEN_INPUTS: usize = 256;
+
 const GUI_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 // How many times the mouse hook is tried at the end of a pause, and the wait in between
@@ -56,13 +74,15 @@ const RESUME_HOOK_TRIES: u32 = 3;
 const RESUME_HOOK_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub use wm_app::{
-    HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
-    SCROLL_ACTIVITY_MESSAGE,
+    DEVICES_CHANGED_MESSAGE, HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE,
+    MOUSE_HOOK_FAILED_MESSAGE, SCROLL_ACTIVITY_MESSAGE,
 };
 
 struct Win32Host {
     window: win32::InputWindow,
     sender: InputSenderHandle,
+    /// To this thread, for what is looked up on another one
+    control: EngineControl,
     scroll_window: usize,
     reported_axis: Option<ScrollAxis>,
     // A keyboard hook failure before the GUI watched (at startup): told when it does
@@ -76,10 +96,11 @@ struct Win32Host {
 }
 
 impl Win32Host {
-    fn new(window: win32::InputWindow, sender: InputSenderHandle) -> Self {
+    fn new(window: win32::InputWindow, sender: InputSenderHandle, control: EngineControl) -> Self {
         Self {
             window,
             sender,
+            control,
             scroll_window: 0,
             reported_axis: None,
             pending_hook_failure: None,
@@ -124,6 +145,40 @@ impl TriggerHost for Win32Host {
 
     fn stop_raw_input(&mut self) {
         self.window.unregister_mouse();
+    }
+
+    fn start_device_input(&mut self) -> bool {
+        self.window.register_mouse_devices()
+    }
+
+    fn raw_mice(&self) -> Option<Vec<usize>> {
+        raw_devices::raw_mice()
+    }
+
+    fn device_path(&self, device: usize) -> Option<String> {
+        raw_devices::device_path(device)
+    }
+
+    fn look_up_device(&mut self, device: usize, path: String) {
+        let control = self.control.clone();
+        thread::spawn(move || {
+            let id = raw_devices::hardware_id(&path);
+            let _ = control.send(Command::DeviceId { device, path, id });
+        });
+    }
+
+    fn are_buttons_swapped(&self) -> bool {
+        win32::are_buttons_swapped()
+    }
+
+    /// Told once for the changes until the GUI takes them
+    fn show_devices(&mut self, devices: Vec<ConnectedDevice>) {
+        let mut connected = CONNECTED_DEVICES.lock().unwrap_or_else(|err| err.into_inner());
+        if connected.replace(devices).is_none()
+            && !win32::post_window_message(self.scroll_window, DEVICES_CHANGED_MESSAGE, 0, 0)
+        {
+            *connected = None;
+        }
     }
 
     fn set_poll_timer(&mut self, timeout_ms: u32) {
@@ -262,12 +317,13 @@ impl HookApp {
     fn new(
         window: win32::InputWindow,
         sender: InputSenderHandle,
+        control: EngineControl,
         commands: Receiver<Command>,
         config: EngineConfig,
         tags: ResendTags,
     ) -> Self {
         Self {
-            host: Win32Host::new(window, sender),
+            host: Win32Host::new(window, sender, control),
             engine: TriggerEngine::new(config, tags),
             commands,
         }
@@ -275,8 +331,14 @@ impl HookApp {
 
     fn on_event(&mut self, event: LoopEvent, hooks: &mut win32::Hooks) {
         match event {
-            LoopEvent::RawMotion { x, y, time } => {
-                self.engine.on_raw_motion(x, y, time, &mut self.host);
+            LoopEvent::RawInput { mouse, time } => {
+                self.engine.on_raw_input(mouse, time, &mut self.host);
+            }
+            LoopEvent::DeviceArrived(device) => {
+                self.engine.on_device_arrived(device, &mut self.host);
+            }
+            LoopEvent::DeviceRemoved(device) => {
+                self.engine.on_device_removed(device, &mut self.host);
             }
             LoopEvent::PollTimeout => {
                 self.engine.on_poll_timeout(&mut self.host);
@@ -306,7 +368,17 @@ impl HookApp {
                         }
                         Command::ReinstallHooks => self.reinstall_hooks(hooks),
                         Command::InputLost => self.engine.on_input_lost(&mut self.host),
-                        Command::Remap(remap) => self.engine.set_remap(remap, &mut self.host),
+                        Command::Mappings(remap, devices) => {
+                            self.engine.set_mappings(remap, devices, &mut self.host);
+                        }
+                        Command::Devices(devices) => {
+                            self.engine.set_device_settings(devices, &mut self.host);
+                        }
+                        Command::ShowDevices(shown) => self.engine.show_devices(shown, &mut self.host),
+                        Command::RefreshDevices => self.engine.refresh_devices(&mut self.host),
+                        Command::DeviceId { device, path, id } => {
+                            self.engine.on_device_id(device, path, id, &mut self.host);
+                        }
                         Command::Stop => win32::quit(),
                         Command::WatchScroll(window) => {
                             self.host.scroll_window = window;
@@ -427,6 +499,7 @@ fn handle_session_end() {
 }
 
 fn handle_mouse(event: HookMouseEvent) -> HookDecision {
+    take_inputs_of(&event);
     APP.try_with(|app| {
         app.try_borrow_mut()
             .ok()
@@ -437,6 +510,31 @@ fn handle_mouse(event: HookMouseEvent) -> HookDecision {
             .unwrap_or(HookDecision::Pass)
     })
     .unwrap_or(HookDecision::Pass)
+}
+
+/// While the devices are told apart, the inputs in the queue up to that of a button, handled before
+/// it (see devices). The app not borrowed while the queue is looked in.
+fn take_inputs_of(event: &HookMouseEvent) {
+    for _ in 0..MAX_TAKEN_INPUTS {
+        let is_wanted = APP.try_with(|app| {
+            app.try_borrow().is_ok_and(|app| app.as_ref().is_some_and(|app| app.engine.wants_raw_input(event)))
+        });
+        if is_wanted != Ok(true) {
+            return;
+        }
+        let Some((mouse, time)) = win32::take_raw_input() else {
+            return;
+        };
+        if let Some(mouse) = mouse {
+            APP.with(|app| {
+                if let Ok(mut app) = app.try_borrow_mut()
+                    && let Some(app) = app.as_mut()
+                {
+                    app.engine.on_raw_input(mouse, time, &mut app.host);
+                }
+            });
+        }
+    }
 }
 
 fn handle_key(event: HookKeyEvent) -> HookDecision {
@@ -454,6 +552,7 @@ fn handle_key(event: HookKeyEvent) -> HookDecision {
 
 fn run_input_loop(
     config: EngineConfig,
+    control: EngineControl,
     commands: Receiver<Command>,
     on_ready: impl FnOnce(u32),
 ) -> io::Result<()> {
@@ -467,6 +566,7 @@ fn run_input_loop(
         app.replace(Some(HookApp::new(
             window,
             sender.handle(),
+            control,
             commands,
             config,
             tags,
@@ -559,10 +659,28 @@ impl EngineControl {
         self.send(Command::WatchScroll(window))
     }
 
-    /// The remap settings applied: the presses held as other buttons are released. The caller
-    /// passes them off unless W10Wheel runs as administrator (RemapConfig::effective).
-    pub fn set_remap(&self, remap: remap::RemapConfig) -> io::Result<()> {
-        self.send(Command::Remap(remap))
+    /// The mappings applied, with the settings of the devices: the presses held as other buttons are
+    /// released. The caller passes `remap` off unless W10Wheel runs as administrator
+    /// (RemapConfig::effective).
+    pub fn set_mappings(&self, remap: remap::RemapConfig, devices: DeviceEntries) -> io::Result<()> {
+        self.send(Command::Mappings(remap, devices))
+    }
+
+    /// The settings of the devices changed (used for scrolling or not, deleted): a scroll in
+    /// progress is ended
+    pub fn set_devices(&self, devices: DeviceEntries) -> io::Result<()> {
+        self.send(Command::Devices(devices))
+    }
+
+    /// The devices are shown, or not any more: they are told while they are
+    /// (DEVICES_CHANGED_MESSAGE, take_connected_devices)
+    pub fn show_devices(&self, shown: bool) -> io::Result<()> {
+        self.send(Command::ShowDevices(shown))
+    }
+
+    /// The devices connected are read again (after a resume or an unlock)
+    pub fn refresh_devices(&self) -> io::Result<()> {
+        self.send(Command::RefreshDevices)
     }
 }
 
@@ -577,10 +695,12 @@ impl InputEngine {
         let (ready, thread_id) = mpsc::sync_channel(0);
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (completion, completed) = mpsc::channel();
+        let own_commands = cmd_tx.clone();
         let worker = thread::Builder::new()
             .name("w10wheel-hook".into())
             .spawn(move || {
-                let result = run_input_loop(config, cmd_rx, move |id| {
+                let control = EngineControl { thread: win32::current_thread_id(), commands: own_commands };
+                let result = run_input_loop(config, control, cmd_rx, move |id| {
                     if ready.send(id).is_err() {
                         win32::quit();
                     }

@@ -400,21 +400,9 @@ impl ProgramListFile {
     /// its defaults (not found: the defaults; none for the excluded programs). A symbolic link is
     /// written instead: it stays a link, as the properties file.
     pub fn write(path: &Path, kind: ListKind, list: &ProgramList) -> io::Result<()> {
-        if list.same_entries(kind.defaults()) {
-            match fs::symlink_metadata(path) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(err) => return Err(err),
-                Ok(meta) if meta.file_type().is_symlink() => {}
-                Ok(meta) => {
-                    // Windows' own error (in its language), as for the properties file
-                    if meta.is_dir() || meta.permissions().readonly() {
-                        return Err(io::Error::from_raw_os_error(
-                            crate::properties::ERROR_ACCESS_DENIED,
-                        ));
-                    }
-                    return fs::remove_file(path);
-                }
-            }
+        let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+        if list.same_entries(kind.defaults()) && !is_link {
+            return TextFile::remove(path);
         }
 
         let lines = match kind {

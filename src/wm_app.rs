@@ -35,6 +35,10 @@ pub const DEFAULT_BUTTON_MESSAGE: u32 = WM_APP + 12;
 /// wparam is the Win32 error code.
 pub const MOUSE_HOOK_FAILED_MESSAGE: u32 = WM_APP + 13;
 
+/// To the GUI: the devices connected changed, or the last one used (take_connected_devices), while
+/// they are shown
+pub const DEVICES_CHANGED_MESSAGE: u32 = WM_APP + 14;
+
 /// The parameters of KEYBOARD_HOOK_FAILED_MESSAGE
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookFailure {
@@ -96,6 +100,7 @@ mod tests {
             WINDOWS_LISTED_MESSAGE,
             DEFAULT_BUTTON_MESSAGE,
             MOUSE_HOOK_FAILED_MESSAGE,
+            DEVICES_CHANGED_MESSAGE,
         ];
         for (i, a) in messages.iter().enumerate() {
             assert!((WM_APP..0xC000).contains(a));

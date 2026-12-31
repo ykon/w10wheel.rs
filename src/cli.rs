@@ -19,8 +19,8 @@ pub enum OpenDialog {
     None,
     /// --openSettings
     Settings,
-    /// --openRemapSettings (as .NET, Ctx.OPEN_REMAP_ARG)
-    Remap,
+    /// --openRemapping: the dialog of the devices, on that tab (as .NET, Ctx.OPEN_REMAP_ARG)
+    Remapping,
 }
 
 impl OpenDialog {
@@ -28,7 +28,7 @@ impl OpenDialog {
         match self {
             Self::None => None,
             Self::Settings => Some("--openSettings"),
-            Self::Remap => Some("--openRemapSettings"),
+            Self::Remapping => Some("--openRemapping"),
         }
     }
 }
@@ -91,7 +91,7 @@ where
             let rest = &args[1..];
             let (open, remaining) = match rest.first().map(String::as_str) {
                 Some("--openSettings") => (OpenDialog::Settings, &rest[1..]),
-                Some("--openRemapSettings") => (OpenDialog::Remap, &rest[1..]),
+                Some("--openRemapping") => (OpenDialog::Remapping, &rest[1..]),
                 _ => (OpenDialog::None, rest),
             };
             CliAction::Run(LaunchOptions {
@@ -222,11 +222,11 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_args(["--restartAdmin", "--openRemapSettings", "Work"]),
+            parse_args(["--restartAdmin", "--openRemapping", "Work"]),
             CliAction::Run(LaunchOptions {
                 profile: Some("Work".into()),
                 wait_for_lock: true,
-                open: OpenDialog::Remap,
+                open: OpenDialog::Remapping,
             })
         );
     }
@@ -251,8 +251,8 @@ mod tests {
             "--restartAdmin --openSettings \"My Profile\""
         );
         assert_eq!(
-            build_restart_admin_args(Some("Work"), OpenDialog::Remap),
-            "--restartAdmin --openRemapSettings \"Work\""
+            build_restart_admin_args(Some("Work"), OpenDialog::Remapping),
+            "--restartAdmin --openRemapping \"Work\""
         );
     }
 }

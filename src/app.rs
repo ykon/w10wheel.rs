@@ -13,13 +13,15 @@ use gpui_tray::{Icon, Tray};
 use w10wheel::autostart;
 use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
+use w10wheel::device_settings::DeviceStore;
+use w10wheel::devices::ConnectedDevice;
 use w10wheel::locale::{format_tray_tooltip, tr};
 use w10wheel::properties::{ConfigStore, DEFAULT_PROFILE, find_listed_profile};
-use w10wheel::remap::RemapStore;
+use w10wheel::remap::{RemapMaps, RemapStore};
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, HookFailure, InputEngine, InstanceLock,
     allow_setting_change_message, allow_taskbar_created_message, ipc, is_process_elevated,
-    restart_as_admin, set_process_priority, system_ui_language,
+    restart_as_admin, set_process_priority, system_ui_language, take_connected_devices,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -27,12 +29,12 @@ use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
 use crate::gui::dialog::{self, Answer, Level, Message};
-use crate::gui::{custom_table, lists, remap, settings, windows_picker};
+use crate::gui::{custom_table, devices, lists, settings, windows_picker};
 use crate::host::{self, HostEvent, HostWindow};
 use crate::tray_menu;
 use crate::win::{self, IconHandle};
 
-actions!(w10wheel, [TrayActivate, OpenSettings, OpenRemap, TogglePause, About, Exit]);
+actions!(w10wheel, [TrayActivate, OpenSettings, OpenDevices, TogglePause, About, Exit]);
 
 /// The properties of this name chosen in the tray menu
 #[derive(Action, Clone, PartialEq, Eq)]
@@ -58,9 +60,13 @@ pub(crate) struct AppState {
     engine: Option<InputEngine>,
     /// Shared by all the properties: loaded at startup only, as .NET
     pub remap: RemapStore,
+    /// As remap: whether each device is used for scrolling, and its mapping
+    pub devices: DeviceStore,
+    /// The devices connected, while they are shown
+    pub connected: Vec<ConnectedDevice>,
     pub paused: bool,
     pub settings: Option<AnyWindowHandle>,
-    pub remap_window: Option<AnyWindowHandle>,
+    pub devices_window: Option<AnyWindowHandle>,
     tray: Option<Tray>,
     run_icon: Option<Icon>,
     stop_icon: Option<Icon>,
@@ -80,11 +86,21 @@ impl AppState {
         self.store.config().ui_language
     }
 
-    /// The remap settings applied to the triggers: off unless W10Wheel runs as administrator
-    pub fn push_remap(&self) {
-        let _ = self
-            .control
-            .set_remap(self.remap.config().effective(is_process_elevated()));
+    /// The mappings applied to the triggers: off unless W10Wheel runs as administrator
+    pub fn push_mappings(&self) {
+        let remap = self.remap.config().effective(is_process_elevated());
+        let _ = self.control.set_mappings(remap, self.devices.entries().clone());
+    }
+
+    /// The mappings as they are set, whether W10Wheel runs as administrator or not
+    pub fn remap_maps(&self) -> RemapMaps {
+        self.remap.maps(&self.devices, self.store.config().first_trigger)
+    }
+
+    /// The properties, and what could not be stored of the devices
+    fn store_all(&mut self) {
+        let _ = self.store.store();
+        self.devices.store();
     }
 
     /// The properties loaded (Reload, switching, deleting or resetting them): the priority set,
@@ -105,7 +121,7 @@ impl AppState {
     /// the scroll settings it started with: see TriggerEngine::set_config), and stored
     pub fn apply_change(&mut self) {
         self.apply_unstored();
-        let _ = self.store.store();
+        self.store_all();
     }
 
     fn apply_unstored(&self) {
@@ -138,7 +154,7 @@ pub(crate) fn mutate_unstored(cx: &mut App, edit: impl FnOnce(&mut ConfigStore))
 
 /// Stores the settings changed by mutate_unstored
 pub(crate) fn store_config(cx: &mut App) {
-    let _ = cx.global_mut::<AppState>().store.store();
+    cx.global_mut::<AppState>().store_all();
     on_settings_changed(cx);
 }
 
@@ -363,6 +379,7 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
     };
 
     let remap = RemapStore::load(store.dir());
+    let devices = DeviceStore::load(store.dir());
     let (sender, receiver) = async_channel::unbounded();
     let host = HostWindow::create(sender);
     cx.update(|cx| {
@@ -370,10 +387,12 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
             control: engine.control(),
             engine: Some(engine),
             remap,
+            devices,
+            connected: Vec::new(),
             store,
             paused: false,
             settings: None,
-            remap_window: None,
+            devices_window: None,
             tray: None,
             run_icon: tray_icon(2),
             stop_icon: tray_icon(3),
@@ -391,11 +410,11 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
 }
 
 fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<HostEvent>) {
-    cx.global::<AppState>().push_remap();
+    cx.global::<AppState>().push_mappings();
 
     cx.on_action(|_: &TrayActivate, cx| on_tray_activate(cx))
         .on_action(|_: &OpenSettings, cx| settings::open(cx))
-        .on_action(|_: &OpenRemap, cx| remap::open(cx))
+        .on_action(|_: &OpenDevices, cx| devices::open(cx, None))
         .on_action(|action: &SwitchProfile, cx| switch_profile_from_outside(cx, &action.0))
         .on_action(|_: &TogglePause, cx| toggle_paused(cx))
         .on_action(|_: &About, cx| settings::open_page(cx, Some(settings::ABOUT_PAGE)))
@@ -405,6 +424,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     // own hidden window gets it, maybe before the host window). The settings are not stored here:
     // each change is stored at once (of a slider: at the end of its drag, or as the window closes).
     cx.on_window_closed(settings::on_window_closed).detach();
+    cx.on_window_closed(devices::on_window_closed).detach();
     cx.on_app_quit(|cx| {
         ipc::request_exit();
         host::restore_cursor();
@@ -482,7 +502,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     // Restarted as administrator from a window: it is opened again
     match open {
         OpenDialog::Settings => settings::open(cx),
-        OpenDialog::Remap => remap::open(cx),
+        OpenDialog::Remapping => devices::open(cx, Some(devices::REMAPPING_TAB)),
         OpenDialog::None => {}
     }
 
@@ -554,7 +574,7 @@ fn tray_menu(cx: &mut App) -> Vec<MenuItem> {
     let store = &state.store;
     let mut menu = vec![
         MenuItem::action(tr(lang, "Settings..."), OpenSettings),
-        MenuItem::action(tr(lang, "Remap Settings..."), OpenRemap),
+        MenuItem::action(tr(lang, "Device Settings..."), OpenDevices),
     ];
     menu.extend(profiles_menu(lang, &store.profile_names(), store.selected_profile(), is_switch_blocked()));
     menu.extend([
@@ -676,7 +696,9 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
             let _ = state.control.input_lost();
         }
         HostEvent::Unlock => {
-            let _ = cx.global::<AppState>().control.input_lost();
+            let state = cx.global::<AppState>();
+            let _ = state.control.input_lost();
+            let _ = state.control.refresh_devices();
             schedule_reinstall_hooks(cx);
         }
         HostEvent::Resume { automatic } => {
@@ -684,6 +706,7 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
             if resume_resets_input(&mut state.resume_seen, automatic) {
                 let _ = state.control.input_lost();
             }
+            let _ = state.control.refresh_devices();
             schedule_reinstall_hooks(cx);
         }
         HostEvent::KeyboardHookFailed(failure) => keyboard_hook_failed(cx, failure),
@@ -696,6 +719,7 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
             let lang = cx.global::<AppState>().lang();
             show_error(cx, tr(lang, "Failed mouse hook install"), &os_error(error));
         }
+        HostEvent::DevicesChanged => devices_changed(cx),
         HostEvent::RetrySessionNotification => {
             let state = cx.global_mut::<AppState>();
             state.session_tries += 1;
@@ -705,6 +729,21 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
             }
         }
     }
+}
+
+/// Shown a little later, once for the changes until then: two devices moved together would show the
+/// last one used again without end
+fn devices_changed(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+        cx.update(|cx| {
+            if let Some(connected) = take_connected_devices() {
+                cx.global_mut::<AppState>().connected = connected;
+                devices::refresh(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// A resume is notified once or twice: PBT_APMRESUMEAUTOMATIC first, always, and
@@ -800,10 +839,14 @@ pub(crate) fn restart_admin(cx: &mut App, open: OpenDialog) {
         return;
     }
     let state = cx.global_mut::<AppState>();
-    let _ = state.store.store();
+    state.store_all();
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
-    let unsaved = unsaved_loss(state, "Restarting loses the changes that could not be saved.");
+    let loss = "Restarting loses the changes that could not be saved.";
+    let unsaved = unsaved_loss(state, loss).or_else(|| {
+        let why = state.devices.store_error().map(str::to_owned);
+        state.devices.is_unstored().then(|| loss_question(lang, why, loss))
+    });
     set_restarting_admin(cx, true);
     cx.spawn(async move |cx| {
         if let Some(message) = unsaved {
@@ -846,12 +889,16 @@ pub(crate) fn unsaved_loss(state: &AppState, loss: &'static str) -> Option<Messa
     if !state.store.has_unsaved_changes() {
         return None;
     }
-    let lang = state.lang();
-    let text = match state.store.unsaved_reason() {
+    let why = state.store.unsaved_reason().map(|why| why.to_string());
+    Some(loss_question(state.lang(), why, loss))
+}
+
+fn loss_question(lang: UiLanguage, why: Option<String>, loss: &'static str) -> Message {
+    let text = match why {
         Some(why) => format!("{why}\n{}", tr(lang, loss)),
         None => tr(lang, loss).to_owned(),
     };
-    Some(Message::new(Level::Warning, tr(lang, "The changes could not be saved"), text))
+    Message::new(Level::Warning, tr(lang, "The changes could not be saved"), text)
 }
 
 /// The path of this program, as the auto start runs it

@@ -405,10 +405,39 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "These files are not programs (.exe): they were not added" => {
             "次のファイルはプログラム (.exe) ではないため追加されませんでした"
         }
-        // Remap Settings (as .NET LocaleData; the targets Left, Right and Middle in
+        // Device Settings (as .NET LocaleData; the targets Left, Right and Middle in
         // remap_target_label: here they would also translate the Middle trigger)
-        "Remap Settings..." => "リマップ設定...",
-        "Remap Settings" => "リマップ設定",
+        "Device Settings..." => "デバイス設定...",
+        "Device Settings" => "デバイス設定",
+        "Target Devices" => "対象のデバイス",
+        "Devices Used for Scrolling" => "スクロールに使うデバイス",
+        "Mice, trackballs and other pointing devices\nThe buttons of a device turned off are not triggers" => {
+            "マウスやトラックボールなどのデバイスです\nオフのデバイスのボタンはトリガーになりません"
+        }
+        "In use" => "使用中",
+        "Not connected" => "未接続",
+        "Delete the settings of this device?" => "このデバイスの設定を削除しますか？",
+        "Devices of the same model are shown as one" => "同じ機種のデバイスは1つにまとめて表示されます",
+        "The devices file could not be read: the devices cannot be changed" => {
+            "デバイスの設定のファイルを読み込めませんでした (変更できません)"
+        }
+        "The changes could not be saved to the devices file" => "デバイスの設定のファイルに保存できませんでした",
+        "Remapping" => "リマップ",
+        "Device" => "デバイス",
+        "Common mapping" => "共通のリマップ",
+        "Own mapping" => "専用のリマップ",
+        "No remapping" => "リマップしない",
+        "Last used device: {0}" => "最後に使ったデバイス: {0}",
+        "The devices file contains invalid settings: this device is not remapped" => {
+            "デバイスの設定のファイルに不正な値があります (このデバイスはリマップされません)"
+        }
+        "The devices file could not be read: only the common mapping can be changed" => {
+            "デバイスの設定のファイルを読み込めませんでした (変更できるのは共通のリマップだけです)"
+        }
+        "Nothing was applied." => "変更は何も反映されていません。",
+        "The mappings of the devices were saved and applied, but not the common mapping nor whether remapping is enabled." => {
+            "デバイス別のリマップは保存して反映しました。共通のリマップと「リマップを有効にする」の変更は反映されていません。"
+        }
         "Available only as administrator" => "管理者として実行時のみ有効です",
         "Enable button remapping" => "リマップを有効にする",
         "Left Button" => "左ボタン",
@@ -538,6 +567,16 @@ pub fn remap_paused_text(lang: UiLanguage, button: MouseButton) -> String {
         format!("Remapping paused: {name} conflicts with the trigger")
     } else {
         format!("リマップ停止中: {name}はトリガーと競合しています")
+    }
+}
+
+/// As remap_paused_text, of the own mapping of a device
+pub fn device_remap_paused_text(lang: UiLanguage, button: MouseButton) -> String {
+    let name = remap_conflict_button(lang, button);
+    if lang == UiLanguage::En {
+        format!("The mapping of a device is paused: {name} conflicts with the trigger")
+    } else {
+        format!("専用のリマップを停止中: {name}はトリガーと競合しています")
     }
 }
 
@@ -796,6 +835,10 @@ mod tests {
         );
         assert_eq!(remap_paused_text(UiLanguage::Ja, MouseButton::X2), "リマップ停止中: X2 ボタンはトリガーと競合しています");
         assert_eq!(remap_paused_text(UiLanguage::En, MouseButton::X1), "Remapping paused: X1 button conflicts with the trigger");
+        assert_eq!(
+            device_remap_paused_text(UiLanguage::Ja, MouseButton::Middle),
+            "専用のリマップを停止中: 中ボタンはトリガーと競合しています"
+        );
     }
 
     #[test]
