@@ -11,14 +11,14 @@ use std::sync::OnceLock;
 
 use gpui_kit::{Action, MenuItem};
 use w10wheel::{TRAY_CALLBACK_MESSAGE, TRAY_MENU_MESSAGE};
-use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_ESCAPE};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NOTIFY_ICON_MESSAGE,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
@@ -202,13 +202,10 @@ impl PopupMenu {
         }
     }
 
-    /// Shown at the mouse until it is closed: the action of the item chosen
+    /// Shown until it is closed: the action of the item chosen
     fn track(mut self, hwnd: Handle) -> Option<Box<dyn Action>> {
         let id = unsafe {
-            let mut point = POINT::default();
-            if GetCursorPos(&mut point) == 0 {
-                return None;
-            }
+            let point = menu_position(cursor_position(), icon_rect(hwnd))?;
             // Else the menu is not closed by a click elsewhere, and (WM_NULL) may close at once the
             // next time
             SetForegroundWindow(hwnd);
@@ -227,6 +224,33 @@ impl PopupMenu {
     }
 }
 
+fn cursor_position() -> Option<POINT> {
+    let mut point = POINT::default();
+    (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)
+}
+
+/// Where the icon is on the screen
+fn icon_rect(hwnd: Handle) -> Option<RECT> {
+    let icon = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: ICON_ID,
+        ..Default::default()
+    };
+    let mut rect = RECT::default();
+    (unsafe { Shell_NotifyIconGetRect(&icon, &mut rect) } == 0).then_some(rect)
+}
+
+/// The menu opens at the mouse if it is on the icon, else (opened with the keys) at the icon
+fn menu_position(cursor: Option<POINT>, icon: Option<RECT>) -> Option<POINT> {
+    let Some(icon) = icon else {
+        return cursor;
+    };
+    let is_on_icon =
+        |p: &POINT| (icon.left..icon.right).contains(&p.x) && (icon.top..icon.bottom).contains(&p.y);
+    cursor.filter(is_on_icon).or(Some(POINT { x: icon.left, y: icon.top }))
+}
+
 impl Drop for PopupMenu {
     fn drop(&mut self) {
         unsafe { DestroyMenu(self.handle) };
@@ -236,14 +260,31 @@ impl Drop for PopupMenu {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Menu, MenuItem, actions};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, MF_CHECKED,
         MF_GRAYED, MF_SEPARATOR,
     };
 
-    use super::PopupMenu;
+    use super::{PopupMenu, menu_position};
 
     actions!(tray_test, [First, Second, Third]);
+
+    #[test]
+    fn the_menu_opens_at_the_mouse_on_the_icon_else_at_the_icon() {
+        // On a screen at the left of the main one
+        let icon = Some(RECT { left: -200, top: 1040, right: -176, bottom: 1080 });
+        let at = |cursor: Option<(i32, i32)>, icon| {
+            menu_position(cursor.map(|(x, y)| POINT { x, y }), icon).map(|p| (p.x, p.y))
+        };
+        assert_eq!(at(Some((-190, 1060)), icon), Some((-190, 1060)));
+        for cursor in [Some((500, 300)), Some((-176, 1060)), Some((-190, 1039)), None] {
+            assert_eq!(at(cursor, icon), Some((-200, 1040)));
+        }
+        // The place of the icon is not known
+        assert_eq!(at(Some((500, 300)), None), Some((500, 300)));
+        assert_eq!(at(None, None), None);
+    }
 
     fn text(menu: HMENU, position: u32) -> String {
         let mut buffer = [0u16; 64];
