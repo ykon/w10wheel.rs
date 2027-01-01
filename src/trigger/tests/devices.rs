@@ -758,6 +758,33 @@ fn a_device_turned_off_or_on_ends_scroll_mode_and_the_wait() {
 }
 
 #[test]
+fn a_reload_ends_scroll_mode_and_the_wait_whatever_changed() {
+    let read = |excluded: &[usize]| {
+        let mut settings = Document::default();
+        excluded.iter().for_each(|device| settings.set_scroll(&id(*device), false));
+        settings.devices()
+    };
+    for excluded in [&[BALL, MOUSE][..], &[MOUSE]] {
+        let mut rig = Rig::filtering(Trigger::Lr);
+        rig.down_by(BALL, Left, 1000);
+        // Apply does not
+        rig.engine.set_mappings(rig.engine.remap, read(&[MOUSE]), &mut rig.host);
+        assert!(rig.engine.pair_wait.is_some());
+        rig.engine.load_mappings(rig.engine.remap, read(excluded), &mut rig.host);
+        assert!(rig.engine.pair_wait.is_none());
+        // The down is sent again
+        assert_eq!(rig.receive_sent(1050), [Pass]);
+        assert_eq!(rig.up_by(BALL, Left, 1100), Pass);
+
+        let mut rig = Rig::filtering(Trigger::Middle);
+        rig.down_by(BALL, Middle, 1000);
+        rig.engine.load_mappings(rig.engine.remap, read(excluded), &mut rig.host);
+        assert!(!rig.is_scrolling());
+        assert_eq!(rig.up_by(BALL, Middle, 1100), Suppress);
+    }
+}
+
+#[test]
 fn a_down_dropped_has_its_up_dropped_with_no_device_told_apart_any_more() {
     let mut rig = Rig::filtering(Trigger::Middle);
     rig.down_by(BALL, Middle, 1000);

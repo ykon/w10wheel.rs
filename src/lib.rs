@@ -374,6 +374,9 @@ impl HookApp {
                         Command::Mappings(remap, devices) => {
                             self.engine.set_mappings(remap, devices, &mut self.host);
                         }
+                        Command::LoadMappings(remap, devices) => {
+                            self.engine.load_mappings(remap, devices, &mut self.host);
+                        }
                         Command::Devices(devices) => {
                             self.engine.set_device_settings(devices, &mut self.host);
                         }
@@ -667,6 +670,12 @@ impl EngineControl {
     /// (RemapConfig::effective).
     pub fn set_mappings(&self, remap: remap::RemapConfig, devices: DeviceEntries) -> io::Result<()> {
         self.send(Command::Mappings(remap, devices))
+    }
+
+    /// As set_mappings, those read again (Reload): the double trigger's wait and a scroll in progress
+    /// are ended too
+    pub fn load_mappings(&self, remap: remap::RemapConfig, devices: DeviceEntries) -> io::Result<()> {
+        self.send(Command::LoadMappings(remap, devices))
     }
 
     /// The settings of the devices changed (used for scrolling or not, deleted): a scroll in

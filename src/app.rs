@@ -16,6 +16,7 @@ use w10wheel::config::UiLanguage;
 use w10wheel::config_store::ConfigStore;
 use w10wheel::devices::ConnectedDevice;
 use w10wheel::locale::{format_tray_tooltip, tr};
+use w10wheel::remap::RemapConfig;
 use w10wheel::settings::{DEFAULT_PROFILE, FILE_NAME, LoadError, find_profile, peek_language, user_profile_dir};
 use w10wheel::{
     AdminStartResult, EngineConfig, EngineControl, HookFailure, InputEngine, InstanceLock,
@@ -83,8 +84,11 @@ impl AppState {
 
     /// The mappings applied to the triggers: off unless W10Wheel runs as administrator
     pub fn push_mappings(&self) {
-        let remap = self.store.remap().effective(is_process_elevated());
-        let _ = self.control.set_mappings(remap, self.store.devices().clone());
+        let _ = self.control.set_mappings(self.effective_remap(), self.store.devices().clone());
+    }
+
+    fn effective_remap(&self) -> RemapConfig {
+        self.store.remap().effective(is_process_elevated())
     }
 
     /// The settings of a profile loaded (Reload, switching, deleting or resetting it): the priority
@@ -786,7 +790,7 @@ pub(crate) fn reload_settings(cx: &mut App) -> bool {
     let state = cx.global_mut::<AppState>();
     let is_loaded = state.store.reload().is_ok();
     if is_loaded {
-        state.push_mappings();
+        let _ = state.control.load_mappings(state.effective_remap(), state.store.devices().clone());
         state.apply_load();
         devices::show_loaded(cx);
     }
