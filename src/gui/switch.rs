@@ -97,7 +97,7 @@ impl RenderOnce for Switch {
         BaseSwitch::new(self.id.clone())
             .checked(self.checked)
             .disabled(self.disabled)
-            .accessibility_label(self.name.clone())
+            .accessibility_label(self.name)
             .track_focus(&focus_handle)
             .when_some(self.on_click, |this, on_click| {
                 this.on_change(move |next, _, window, cx| on_click(&next, window, cx))
