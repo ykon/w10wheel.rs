@@ -343,7 +343,7 @@ impl Document {
         self.root.get(DEVICES).map(DeviceEntries::read).unwrap_or_default()
     }
 
-    /// Whether a device is used for scrolling: the default is not written
+    /// Whether a device is turned on: the default is not written
     pub fn set_scroll(&mut self, id: &str, scroll: bool) {
         if self.devices().is_excluded(id) == scroll {
             let value = (!scroll).then(|| (device_settings::SCROLL, false.into()));

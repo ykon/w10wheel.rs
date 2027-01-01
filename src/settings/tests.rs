@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::config::{CustomTableError, CustomTableState, custom_table_texts};
-use crate::remap::{MappingStopped, RemapChoice, RemapMaps, RemapTarget, RemapTargets};
+use crate::remap::{RemapChoice, RemapMaps, RemapTarget, RemapTargets};
 use crate::sender::MouseButton;
 
 const LANG: UiLanguage = UiLanguage::En;
@@ -172,7 +172,7 @@ fn the_values_used_are_those_of_the_samples() {
                 let map = maps.device(&device.id);
                 let (remap, targets) = match map.map(|map| (map.stopped, map.mapping)) {
                     None => ("common", RemapTargets::default()),
-                    Some((Some(MappingStopped::InvalidFile), _)) => ("invalid", RemapTargets::default()),
+                    Some((Some(_), _)) => ("invalid", RemapTargets::default()),
                     Some((_, mapping)) if mapping.choice == RemapChoice::Off => ("none", RemapTargets::default()),
                     Some((_, mapping)) => ("own", mapping.targets()),
                 };

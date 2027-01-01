@@ -1,11 +1,11 @@
-//! The input of the devices not used for scrolling (device_settings), told apart by Devices, as
-//! .NET (DeviceFilter.fs): it does not reach the triggers. Their buttons and their moves pass, but
-//! in scroll mode and during the double trigger's wait, where they are dropped: the cursor would
-//! move away from the start of the scroll. The wheel always passes.
+//! The input of the devices turned off (device_settings), told apart by Devices, as .NET
+//! (DeviceFilter.fs): it does not reach the triggers, and is not remapped (RemapMaps::target). Their
+//! buttons and their moves pass, but in scroll mode and during the double trigger's wait, where they
+//! are dropped: the cursor would move away from the start of the scroll. The wheel always passes.
 //!
 //! The moves of scroll mode and of the wait are held back in the hook, suppressed: whose they are
 //! is known only at the WM_INPUT of the next move, which comes after the hook. Decided then, all at
-//! once (judge_held_moves): those of a device used for scrolling do what a move does, the others
+//! once (judge_held_moves): those of a device turned on do what a move does, the others
 //! nothing. Not one by one: several moves can come as one WM_INPUT.
 
 use super::*;
@@ -15,7 +15,7 @@ use super::*;
 pub(super) enum Action {
     /// As without the devices
     Handle,
-    /// Passed (remapped, not seen by the triggers)
+    /// Passed (not seen by the triggers)
     Pass,
     Drop,
 }
@@ -27,10 +27,10 @@ struct OtherPress {
     dropped: bool,
 }
 
-/// Which device has each button pressed, on either side: one used for scrolling, or one that is
-/// not. An up is that of its down, whatever has changed since: a dropped down with its up passed
-/// would release a button not pressed in the application. Kept when the state is initialized
-/// (Esc), forgotten with the presses of the hook.
+/// Which device has each button pressed, on either side: one turned on, or one turned off. An up
+/// is that of its down, whatever has changed since: a dropped down with its up passed would release
+/// a button not pressed in the application. Kept when the state is initialized (Esc), forgotten
+/// with the presses of the hook.
 #[derive(Debug, Default)]
 pub(super) struct DevicePresses {
     of_scrolling: [Option<usize>; MouseButton::COUNT],
@@ -108,9 +108,9 @@ impl TriggerEngine {
         }
         for btn in MouseButton::ALL {
             let i = btn.index();
-            let of_scrolling = self.device_presses.of_scrolling[i].take_if(|by| *by == device);
-            let of_others = self.device_presses.of_others[i].take_if(|press| press.device == device);
-            if of_scrolling.is_some() || of_others.is_some_and(|press| !press.dropped) {
+            // Nothing is sent for those of a device turned off
+            self.device_presses.of_others[i].take_if(|press| press.device == device);
+            if self.device_presses.of_scrolling[i].take_if(|by| *by == device).is_some() {
                 self.release_button(btn, host);
             }
         }
@@ -144,13 +144,13 @@ impl TriggerEngine {
         self.devices.tell(host);
     }
 
-    /// The settings of the devices changed by their dialog (whether one is used for scrolling, or
+    /// The settings of the devices changed by their dialog (one turned on or off, or
     /// deleted). Scroll mode and the double trigger's wait end: they were started with the devices
     /// as they were.
     pub fn set_device_settings(&mut self, devices: DeviceEntries, host: &mut impl TriggerHost) {
         self.end_wait_and_scroll(host);
         self.device_settings = devices;
-        // The trigger takes the button of a device or not any more: its mapping may stop or work again
+        // The mappings work on a device or not any more
         self.update_maps(host);
     }
 
@@ -209,7 +209,7 @@ impl TriggerEngine {
         }
     }
 
-    /// `scrolls`: they are of a device used for scrolling
+    /// `scrolls`: they are of a device turned on
     fn judge_held_moves(&mut self, scrolls: bool, host: &mut impl TriggerHost) {
         if let Some(scroll) = &mut self.scroll {
             if let Some(distance) = scroll.held_moves.take()
@@ -249,7 +249,7 @@ impl TriggerEngine {
         device
     }
 
-    /// Also with no device told apart any more, while a button of one that was not used is pressed
+    /// Also with no device told apart any more, while a button of one turned off is pressed
     pub(super) fn action_of_button(
         &mut self,
         btn: MouseButton,

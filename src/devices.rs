@@ -4,7 +4,7 @@
 //! with the same time: the hook takes the inputs in the queue until that of its button
 //! (`has_record`, see lib.rs). If it has not come, the device is taken to be the last one used.
 //!
-//! Only while a device is not used for scrolling (device_settings), or does not use the common
+//! Only while a device is turned off (device_settings), or does not use the common
 //! mapping (remap), or the devices are shown, is Raw Input received always: else in scroll mode
 //! only, as without these settings, and nothing here is done.
 //!
@@ -108,7 +108,7 @@ pub(crate) struct Devices {
     paused: bool,
     /// Some settings of the devices need them told apart
     needed: bool,
-    /// The IDs of the devices not used for scrolling
+    /// The IDs of the devices turned off
     excluded: Vec<String>,
     connected: HashMap<usize, Device>,
     /// The IDs found, by path: a device connected again is known at once
@@ -135,7 +135,7 @@ impl Devices {
         self.is_always() && !self.paused
     }
 
-    /// One of them is not used for scrolling: the moves are told apart too
+    /// One of them is turned off: the moves are told apart too
     pub fn is_filtering(&self) -> bool {
         self.is_matching() && !self.excluded.is_empty()
     }
@@ -201,7 +201,7 @@ impl Devices {
         self.connected.get(&device)?.id.as_deref()
     }
 
-    /// Used for scrolling until its ID is known
+    /// Taken to be turned on until its ID is known
     pub fn is_excluded(&self, device: usize) -> bool {
         self.id_of(device).is_some_and(|id| self.excluded.iter().any(|excluded| same_id(excluded, id)))
     }

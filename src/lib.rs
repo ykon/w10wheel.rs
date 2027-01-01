@@ -680,7 +680,7 @@ impl EngineControl {
         self.send(Command::LoadMappings(remap, devices))
     }
 
-    /// The settings of the devices changed (used for scrolling or not, deleted): a scroll in
+    /// The settings of the devices changed (turned on or off, deleted): a scroll in
     /// progress is ended
     pub fn set_devices(&self, devices: DeviceEntries) -> io::Result<()> {
         self.send(Command::Devices(devices))

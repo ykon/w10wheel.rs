@@ -352,7 +352,7 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Whether a device is used for scrolling: in use at once, stored if it can be
+    /// Whether a device is turned on: in use at once, stored if it can be
     pub fn set_device_scroll(&mut self, id: &str, scroll: bool) {
         self.change_devices(|document| document.set_scroll(id, scroll));
     }
