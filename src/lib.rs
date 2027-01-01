@@ -323,13 +323,13 @@ impl HookApp {
         control: EngineControl,
         commands: Receiver<Command>,
         config: EngineConfig,
+        (remap, devices): (remap::RemapConfig, DeviceEntries),
         tags: ResendTags,
     ) -> Self {
-        Self {
-            host: Win32Host::new(window, sender, control),
-            engine: TriggerEngine::new(config, tags),
-            commands,
-        }
+        let mut host = Win32Host::new(window, sender, control);
+        let mut engine = TriggerEngine::new(config, tags);
+        engine.set_mappings(remap, devices, &mut host);
+        Self { host, engine, commands }
     }
 
     fn on_event(&mut self, event: LoopEvent, hooks: &mut win32::Hooks) {
@@ -558,6 +558,7 @@ fn handle_key(event: HookKeyEvent) -> HookDecision {
 
 fn run_input_loop(
     config: EngineConfig,
+    mappings: (remap::RemapConfig, DeviceEntries),
     control: EngineControl,
     commands: Receiver<Command>,
     on_ready: impl FnOnce(u32),
@@ -575,6 +576,7 @@ fn run_input_loop(
             control,
             commands,
             config,
+            mappings,
             tags,
         )));
     });
@@ -703,7 +705,8 @@ pub struct InputEngine {
 }
 
 impl InputEngine {
-    pub fn start(config: EngineConfig) -> io::Result<Self> {
+    /// remap, devices: see EngineControl::set_mappings. In use before the hooks are installed.
+    pub fn start(config: EngineConfig, remap: remap::RemapConfig, devices: DeviceEntries) -> io::Result<Self> {
         let (ready, thread_id) = mpsc::sync_channel(0);
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (completion, completed) = mpsc::channel();
@@ -712,7 +715,7 @@ impl InputEngine {
             .name("w10wheel-hook".into())
             .spawn(move || {
                 let control = EngineControl { thread: win32::current_thread_id(), commands: own_commands };
-                let result = run_input_loop(config, control, cmd_rx, move |id| {
+                let result = run_input_loop(config, (remap, devices), control, cmd_rx, move |id| {
                     if ready.send(id).is_err() {
                         win32::quit();
                     }

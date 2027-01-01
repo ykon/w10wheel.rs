@@ -82,13 +82,9 @@ impl AppState {
         self.store.config().ui_language
     }
 
-    /// The mappings applied to the triggers: off unless W10Wheel runs as administrator
+    /// The mappings applied (Apply)
     pub fn push_mappings(&self) {
-        let _ = self.control.set_mappings(self.effective_remap(), self.store.devices().clone());
-    }
-
-    fn effective_remap(&self) -> RemapConfig {
-        self.store.remap().effective(is_process_elevated())
+        let _ = self.control.set_mappings(effective_remap(&self.store), self.store.devices().clone());
     }
 
     /// The settings of a profile loaded (Reload, switching, deleting or resetting it): the priority
@@ -115,6 +111,11 @@ impl AppState {
     fn apply_unstored(&self) {
         let _ = self.control.set_config(EngineConfig::from_store(&self.store));
     }
+}
+
+/// The common mapping for the triggers: off unless W10Wheel runs as administrator
+fn effective_remap(store: &ConfigStore) -> RemapConfig {
+    store.remap().effective(is_process_elevated())
 }
 
 /// A setting changed in a window: applied and stored, then the windows and the tray (the language,
@@ -341,7 +342,8 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
     }
 
     let _ = set_process_priority(store.config().process_priority);
-    let engine = match InputEngine::start(EngineConfig::from_store(&store)) {
+    let config = EngineConfig::from_store(&store);
+    let engine = match InputEngine::start(config, effective_remap(&store), store.devices().clone()) {
         Ok(engine) => engine,
         Err(error) => {
             let detail = error.to_string();
@@ -385,9 +387,7 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
 }
 
 fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<HostEvent>) {
-    let state = cx.global::<AppState>();
-    state.push_mappings();
-    list_profiles_for_commands(&state.store);
+    list_profiles_for_commands(&cx.global::<AppState>().store);
 
     cx.on_action(|_: &TrayActivate, cx| on_tray_activate(cx))
         .on_action(|_: &OpenSettings, cx| settings::open(cx))
@@ -790,7 +790,7 @@ pub(crate) fn reload_settings(cx: &mut App) -> bool {
     let state = cx.global_mut::<AppState>();
     let is_loaded = state.store.reload().is_ok();
     if is_loaded {
-        let _ = state.control.load_mappings(state.effective_remap(), state.store.devices().clone());
+        let _ = state.control.load_mappings(effective_remap(&state.store), state.store.devices().clone());
         state.apply_load();
         devices::show_loaded(cx);
     }

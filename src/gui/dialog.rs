@@ -2,7 +2,7 @@
 //! language of the settings, shown from the settings, the tray or the startup alike. Not modal:
 //! the answer is awaited.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -81,8 +81,8 @@ pub(crate) fn init(cx: &mut App) {
 
 thread_local! {
     static SHOWN: Cell<usize> = const { Cell::new(0) };
-    /// The window of the last one shown
-    static LAST: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
+    /// The windows of those open, the last one opened at the end
+    static OPEN: RefCell<Vec<AnyWindowHandle>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Whether a dialog is shown (or being opened)
@@ -90,10 +90,26 @@ pub(crate) fn is_shown() -> bool {
     SHOWN.get() > 0
 }
 
-/// Brings the dialog shown to the front, if one is
+/// Brings the dialog open to the front, if one is: the last one opened
 pub(crate) fn bring_to_front(cx: &mut App) {
-    if let Some(handle) = LAST.get() {
+    if let Some(handle) = OPEN.with_borrow(|open| open.last().copied()) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// The window of a dialog is open until it is dropped with it
+struct Open(AnyWindowHandle);
+
+impl Open {
+    fn new(handle: AnyWindowHandle) -> Self {
+        OPEN.with_borrow_mut(|open| open.push(handle));
+        Self(handle)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        OPEN.with_borrow_mut(|open| open.retain(|handle| handle.window_id() != self.0.window_id()));
     }
 }
 
@@ -153,7 +169,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
     };
     let shown = Shown::new();
     gpui_kit::open_window(options, cx, move |window, cx| {
-        LAST.set(Some(window.window_handle()));
+        let open = Open::new(window.window_handle());
         crate::gui::sync_theme(Some(window), cx);
         cx.new(|cx| {
             let focus = cx.focus_handle();
@@ -177,6 +193,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
                 focus,
                 _appearance: appearance,
                 _shown: shown,
+                _open: open,
             }
         })
     })
@@ -221,6 +238,7 @@ struct DialogView {
     button_focus: Vec<FocusHandle>,
     _appearance: Subscription,
     _shown: Shown,
+    _open: Open,
 }
 
 impl DialogView {

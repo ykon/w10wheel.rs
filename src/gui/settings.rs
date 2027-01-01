@@ -1359,7 +1359,7 @@ const LIBRARIES: [(&str, &str); 8] = [
     ("gpui-tray", "Apache-2.0"),
     ("Lucide icons", "ISC"),
     ("windows-rs", "MIT / Apache-2.0"),
-    ("time, indexmap, image, async-channel", "MIT / Apache-2.0"),
+    ("time, indexmap, serde_json, image, async-channel", "MIT / Apache-2.0"),
     ("strum", "MIT"),
     ("Rust", "MIT / Apache-2.0"),
 ];

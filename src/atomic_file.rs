@@ -426,6 +426,17 @@ mod tests {
         write(&path, b"2")?;
         assert_eq!(fs::read(&path)?, b"2");
         assert_eq!(files(dir.path())?, ["a.json"]);
+
+        // Made by a write and opened in another program at once: written all the same
+        let mut open = None;
+        write_with(&path, b"3", |target, temporary, backup| {
+            replace_file(target, temporary, backup)?;
+            open = Some(OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(backup)?);
+            Ok(())
+        })?;
+        assert!(open.is_some());
+        assert_eq!(fs::read(&path)?, b"3");
+        assert_eq!(files(dir.path())?, ["a.json", "a.json.replace-backup"]);
         Ok(())
     }
 

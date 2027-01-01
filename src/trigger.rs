@@ -1042,7 +1042,7 @@ impl TriggerEngine {
         }
     }
 
-    /// The mappings applied (Apply in the dialog, or at startup), with the settings of the devices:
+    /// The mappings applied (at startup, or Apply in the dialog), with the settings of the devices:
     /// the presses held as other buttons are released, whatever changed (as .NET,
     /// Remap.applyInternal). `remap` off unless W10Wheel runs as administrator (the caller's
     /// choice).

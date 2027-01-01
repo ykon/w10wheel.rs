@@ -260,7 +260,7 @@ impl ConfigStore {
         self.validate_new_profile_name(name).map_err(|err| {
             io::Error::new(io::ErrorKind::InvalidInput, tr(self.config.ui_language, profile_name_error_key(err)))
         })?;
-        self.store();
+        self.write_changes();
         let selected = &self.selected;
         self.file.try_store(|document| document.add_profile(selected, name))?;
         self.selected = name.to_owned();
@@ -504,7 +504,8 @@ mod tests {
             assert!(store.add_profile(name).is_err(), "{name}");
         }
         store.add_profile("New").unwrap();
-        assert_eq!((store.selected_profile(), speed(&store)), ("New", 70));
+        // With the changes not stored before, in one write
+        assert_eq!((store.selected_profile(), speed(&store), store.writes()), ("New", 70, 1));
         let read = dir.store("New");
         assert_eq!((speed(&read), read.exclusions().entries().collect::<Vec<_>>()), (70, vec!["C:\\a.exe"]));
 

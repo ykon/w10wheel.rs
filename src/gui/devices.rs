@@ -347,7 +347,11 @@ impl DevicesView {
             .buttons([tr(lang, "Discard and Close"), tr(lang, "Cancel")])
         };
         let handle = window.window_handle();
+        // From now until it is done: the settings are not read again by a command just before or after the
+        // question
+        let shown = dialog::Shown::new();
         cx.spawn(async move |this, cx| {
+            let _shown = shown;
             let answer = dialog::ask(cx, message).await.button;
             let _ = this.update(cx, |view, cx| {
                 view.asking = false;
@@ -377,7 +381,10 @@ impl DevicesView {
         let detail = name_of(&id).map_or(id.clone(), |name| format!("{name}\n{id}"));
         let message = Message::new(Level::Warning, tr(lang, "Delete the settings of this device?"), detail)
             .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
+        // As in close
+        let shown = dialog::Shown::new();
         cx.spawn(async move |this, cx| {
+            let _shown = shown;
             let answer = dialog::ask(cx, message).await.button;
             let _ = this.update(cx, |view, cx| {
                 view.asking = false;

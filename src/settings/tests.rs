@@ -433,8 +433,12 @@ fn a_backup_left_alone_has_the_last_settings() {
     file.load().unwrap();
     assert!(speed(file.document()) == 50 && dir.path().exists() && !dir.backup().exists());
 
-    // Beside the file: deleted
+    // Beside the file: deleted, and the file read even if it cannot be
     fs::write(dir.backup(), "old").unwrap();
+    let open = OpenOptions::new().read(true).share_mode(1 | 2).open(dir.backup()).unwrap();
+    assert_eq!(speed(dir.loaded().document()), 50);
+    assert!(dir.backup().exists());
+    drop(open);
     dir.loaded();
     assert!(!dir.backup().exists());
 }
