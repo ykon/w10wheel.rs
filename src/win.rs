@@ -84,6 +84,10 @@ impl IconHandle {
         (!icon.is_null()).then_some(Self(icon))
     }
 
+    pub fn raw(&self) -> Handle {
+        self.0
+    }
+
     /// Its pixels, top-down BGRA (as GPUI draws them), with its width and height
     pub fn to_bgra(&self) -> Option<(Vec<u8>, u32, u32)> {
         unsafe {

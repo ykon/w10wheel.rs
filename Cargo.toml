@@ -12,9 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel = "2"
-# The GUI: GPUI with the components of GPUI Kit, and the tray of gpui-tray (on the same GPUI)
+# The GUI: GPUI with the components of GPUI Kit
 gpui-kit = "0.13"
-gpui-tray = { version = "0.3", default-features = false, features = ["gpui-kit", "menu-state"] }
 # GPUI's own (for the frames of the icons drawn)
 image = { version = "0.25", default-features = false }
 indexmap = "2.14.2"

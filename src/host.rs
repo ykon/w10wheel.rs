@@ -1,17 +1,18 @@
 //! The hidden window of W10Wheel beside GPUI's: the target of the commands (ipc::CommandWindow
-//! posts IPC_COMMAND_MESSAGE to it) and of the hook thread (the scroll mode for the cursor, the
-//! hooks that could not be installed), and the lock, unlock, suspend and resume. GPUI's message
-//! loop dispatches its messages (GetMessageW for all the windows of the thread); those the app
-//! acts on are passed on a channel, as the window procedure has no access to the App. The cursor
-//! is changed here at once, as before.
+//! posts IPC_COMMAND_MESSAGE to it), of the clicks on the tray icon (tray) and of the hook thread
+//! (the scroll mode for the cursor, the hooks that could not be installed), and the lock, unlock,
+//! suspend and resume. GPUI's message loop dispatches its messages (GetMessageW for all the windows
+//! of the thread); those the app acts on are passed on a channel, as the window procedure has no
+//! access to the App. The cursor is changed here at once, as before.
 
 use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 
+use gpui_kit::Action;
 use w10wheel::cli::IpcCommand;
 use w10wheel::{
     DEVICES_CHANGED_MESSAGE, HookFailure, IPC_COMMAND_MESSAGE, KEYBOARD_HOOK_FAILED_MESSAGE, MOUSE_HOOK_FAILED_MESSAGE,
-    SCROLL_ACTIVITY_MESSAGE, ScrollAxis, ipc,
+    SCROLL_ACTIVITY_MESSAGE, ScrollAxis, TRAY_CALLBACK_MESSAGE, TRAY_MENU_MESSAGE, ipc,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
@@ -27,14 +28,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::cursor::{RESTORE_TIMER, ScrollCursor};
+use crate::tray;
 use crate::win::{Handle, kill_timer, set_timer, sync_menu_theme, to_wide};
 
 pub(crate) enum HostEvent {
     Command(IpcCommand),
     /// --sendLoadProp: the name as listed
     LoadProp(String),
-    /// The tray icon was clicked to open its menu (see tray_menu)
+    TrayDoubleClick,
+    /// The tray icon was clicked to open its menu
     TrayMenu,
+    /// Chosen in the menu of the tray icon
+    TrayAction(Box<dyn Action>),
+    TaskbarCreated,
     Lock,
     Unlock,
     Suspend,
@@ -78,7 +84,7 @@ impl HostWindow {
                 ..std::mem::zeroed()
             };
             RegisterClassW(&wc);
-            // Top-level (hidden), as the tray window was: it gets the broadcasts
+            // Top-level (hidden): it gets the broadcasts
             CreateWindowExW(
                 0,
                 class.as_ptr(),
@@ -235,6 +241,14 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
             send(HostEvent::DevicesChanged);
             return 0;
         }
+        TRAY_CALLBACK_MESSAGE => {
+            tray::on_callback(lparam as u32);
+            return 0;
+        }
+        TRAY_MENU_MESSAGE => {
+            tray::open_menu(hwnd);
+            return 0;
+        }
         WM_TIMER if wparam == RESTORE_TIMER => {
             CURSOR.with(|c| c.borrow_mut().retry_restore(hwnd));
             return 0;
@@ -257,6 +271,7 @@ unsafe extern "system" fn window_proc(hwnd: Handle, msg: u32, wparam: usize, lpa
             PBT_APMRESUMESUSPEND => send(HostEvent::Resume { automatic: false }),
             _ => {}
         },
+        _ if msg == tray::taskbar_created_message() => send(HostEvent::TaskbarCreated),
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }

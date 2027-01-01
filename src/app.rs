@@ -6,10 +6,9 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::*;
-use gpui_tray::{Icon, Tray};
 use w10wheel::autostart;
 use w10wheel::cli::{CliAction, IpcCommand, LaunchOptions, OpenDialog, parse_args};
 use w10wheel::config::UiLanguage;
@@ -23,18 +22,14 @@ use w10wheel::{
     allow_setting_change_message, allow_taskbar_created_message, ipc, is_process_elevated,
     restart_as_admin, set_process_priority, system_ui_language, take_connected_devices,
 };
-use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
-use windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
 use crate::gui::dialog::{self, Answer, Level, Message};
 use crate::gui::{custom_table, devices, lists, settings, windows_picker};
 use crate::host::{self, HostEvent, HostWindow};
-use crate::tray_menu;
-use crate::win::{self, IconHandle};
+use crate::tray::{self, Tray};
+use crate::win;
 
-actions!(w10wheel, [TrayActivate, OpenSettings, OpenDevices, TogglePause, About, Exit]);
+actions!(w10wheel, [OpenSettings, OpenDevices, TogglePause, About, Exit]);
 
 /// The profile of this name chosen in the tray menu
 #[derive(Action, Clone, PartialEq, Eq)]
@@ -64,9 +59,6 @@ pub(crate) struct AppState {
     pub settings: Option<AnyWindowHandle>,
     pub devices_window: Option<AnyWindowHandle>,
     tray: Option<Tray>,
-    run_icon: Option<Icon>,
-    stop_icon: Option<Icon>,
-    last_activate: Option<Instant>,
     resume_seen: bool,
     // A later resume or unlock replaces the hooks installed again for an earlier one
     reinstall_generation: u64,
@@ -371,9 +363,6 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
             settings: None,
             devices_window: None,
             tray: None,
-            run_icon: tray_icon(2),
-            stop_icon: tray_icon(3),
-            last_activate: None,
             resume_seen: false,
             reinstall_generation: 0,
             loads: 0,
@@ -389,8 +378,7 @@ async fn start(cx: &mut AsyncApp, options: LaunchOptions) {
 fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<HostEvent>) {
     list_profiles_for_commands(&cx.global::<AppState>().store);
 
-    cx.on_action(|_: &TrayActivate, cx| on_tray_activate(cx))
-        .on_action(|_: &OpenSettings, cx| settings::open(cx))
+    cx.on_action(|_: &OpenSettings, cx| settings::open(cx))
         .on_action(|_: &OpenDevices, cx| devices::open(cx, None))
         .on_action(|action: &SwitchProfile, cx| switch_profile_from_outside(cx, &action.0))
         .on_action(|_: &TogglePause, cx| toggle_paused(cx))
@@ -406,11 +394,7 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
         ipc::request_exit();
         host::restore_cursor();
         let state = cx.global_mut::<AppState>();
-        let tray = state.tray.take();
-        if let Some(tray) = tray {
-            let _ = tray.close(cx);
-        }
-        let state = cx.global_mut::<AppState>();
+        state.tray = None;
         let _ = state.control.watch_scroll(0);
         // The host window first: no command is taken while exiting
         state.host = None;
@@ -422,19 +406,12 @@ fn init_app(cx: &mut App, open: OpenDialog, receiver: async_channel::Receiver<Ho
     .detach();
 
     let state = cx.global::<AppState>();
-    let tray = Tray::builder()
-        .tooltip(tray_tooltip(state))
-        .on_activate(TrayActivate)
-        .menu(tray_menu);
-    let tray = match state.run_icon.clone() {
-        Some(icon) => tray.icon(icon),
-        None => tray,
+    let tray = match state.host.as_ref() {
+        Some(host) => Tray::add(host.hwnd(), state.paused, &tray_tooltip(state)),
+        None => Err(std::io::Error::other("the hidden window could not be created")),
     };
-    match tray.build(cx) {
-        Ok(tray) => {
-            cx.global_mut::<AppState>().tray = Some(tray);
-            tray_menu::hook();
-        }
+    match tray {
+        Ok(tray) => cx.global_mut::<AppState>().tray = Some(tray),
         Err(error) => {
             let lang = cx.global::<AppState>().lang();
             let message = Message::new(
@@ -585,41 +562,11 @@ fn tray_tooltip(state: &AppState) -> String {
     format_tray_tooltip(state.lang(), state.paused, state.store.selected_profile())
 }
 
-/// The tray shows the state: its icon, its tooltip (the profile), its menu (in the language)
+/// The tray shows the state: its icon, its tooltip (the profile). Its menu is made as it opens.
 pub(crate) fn sync_tray(cx: &mut App) {
     let state = cx.global::<AppState>();
-    let Some(tray) = state.tray.clone() else {
-        return;
-    };
-    let tooltip = tray_tooltip(state);
-    let icon = if state.paused {
-        state.stop_icon.clone()
-    } else {
-        state.run_icon.clone()
-    };
-    if let Some(icon) = icon {
-        let _ = tray.set_icon(icon, cx);
-    }
-    let _ = tray.set_tooltip(Some(tooltip), cx);
-    if !tray_menu::is_hooked() {
-        let _ = tray.refresh_menu(cx);
-    }
-}
-
-/// gpui-tray sends a left click (WM_LBUTTONUP) only: a double click is two of them within the
-/// double-click time
-fn on_tray_activate(cx: &mut App) {
-    let now = Instant::now();
-    let interval = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
-    let state = cx.global_mut::<AppState>();
-    if state
-        .last_activate
-        .is_some_and(|last| now.duration_since(last) <= interval)
-    {
-        state.last_activate = None;
-        toggle_paused(cx);
-    } else {
-        state.last_activate = Some(now);
+    if let Some(tray) = state.tray.as_ref() {
+        tray.update(state.paused, &tray_tooltip(state));
     }
 }
 
@@ -669,15 +616,14 @@ fn on_host_event(cx: &mut App, event: HostEvent) {
         }
         HostEvent::LoadProp(name) => switch_profile_from_outside(cx, &name),
         HostEvent::TrayMenu => {
-            // Open already: not opened again once it is closed, as it was made before
-            if tray_menu::is_open() {
-                return;
+            let menu = tray_menu(cx);
+            if let Some(host) = cx.global::<AppState>().host.as_ref() {
+                tray::show_menu(host.hwnd(), menu);
             }
-            if let Some(tray) = cx.global::<AppState>().tray.clone() {
-                let _ = tray.refresh_menu(cx);
-            }
-            tray_menu::show();
         }
+        HostEvent::TrayDoubleClick => toggle_paused(cx),
+        HostEvent::TrayAction(action) => cx.dispatch_action(action.as_ref()),
+        HostEvent::TaskbarCreated => sync_tray(cx),
         // The input is not seen meanwhile (the secure desktop, the sleep): a scroll ended and the
         // records of the keys and buttons reset, at the event
         HostEvent::Lock => {
@@ -924,28 +870,6 @@ pub(crate) fn exe_path() -> String {
 /// The state of the auto start for this program (read again)
 pub(crate) fn autostart_status() -> Result<autostart::Status, String> {
     autostart::get_status(&exe_path()).map_err(|e| autostart::error_message(&e))
-}
-
-/// An icon of the tray (2: running, 3: paused, as W10Wheel.rc numbers them) at the size of the
-/// small icons, as gpui-tray takes it (RGBA)
-fn tray_icon(id: u16) -> Option<Icon> {
-    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
-    let module = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
-    // Scaled down from a larger size if the icon has not this one (as before); destroyed with the
-    // handle
-    let mut raw = std::ptr::null_mut();
-    let result = unsafe { LoadIconWithScaleDown(module, id as usize as *const u16, size, size, &mut raw) };
-    if result != 0 {
-        return None;
-    }
-    let (bgra, width, height) = IconHandle::from_raw(raw)?.to_bgra()?;
-    let rgba: Vec<u8> = bgra
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| [p[2], p[1], p[0], p[3]])
-        .collect();
-    Icon::from_rgba(rgba, width, height).build().ok()
 }
 
 #[cfg(test)]
