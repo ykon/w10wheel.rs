@@ -303,11 +303,12 @@ pub(crate) fn slider_of(
         h_flex()
             .gap_4()
             .items_center()
-            .when(!enabled, |this| this.opacity(0.5))
+            // The slider fades by itself
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .when(!enabled, |this| this.opacity(0.5))
                     .child(div().text_sm().child(title))
                     .when(!tip.is_empty(), |this| {
                         this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip))
@@ -320,6 +321,7 @@ pub(crate) fn slider_of(
                     .w(px(if unit.is_empty() { 32. } else { 48. }))
                     .text_right()
                     .text_sm()
+                    .when(!enabled, |this| this.opacity(0.5))
                     .child(format!("{value}{unit}")),
             )
             .child(
