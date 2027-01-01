@@ -5,7 +5,7 @@ const WM_APP: u32 = 0x8000;
 
 /// To the hook thread (a thread message): commands were queued (EngineControl)
 pub const COMMAND_WAKE_MESSAGE: u32 = WM_APP;
-/// To the tray window: a notification of its icon (NOTIFYICONDATA's uCallbackMessage)
+/// To the GUI: a notification of the tray icon (NOTIFYICONDATA's uCallbackMessage)
 pub const TRAY_CALLBACK_MESSAGE: u32 = WM_APP + 1;
 // WM_APP + 2: not used
 /// To the GUI: scroll cursor state starts, changes axis, or stops
@@ -38,6 +38,8 @@ pub const MOUSE_HOOK_FAILED_MESSAGE: u32 = WM_APP + 13;
 /// To the GUI: the devices connected changed, or the last one used (take_connected_devices), while
 /// they are shown
 pub const DEVICES_CHANGED_MESSAGE: u32 = WM_APP + 14;
+/// To the GUI, from itself: the menu of the tray icon, made, to be opened
+pub const TRAY_MENU_MESSAGE: u32 = WM_APP + 15;
 
 /// The parameters of KEYBOARD_HOOK_FAILED_MESSAGE
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +103,7 @@ mod tests {
             DEFAULT_BUTTON_MESSAGE,
             MOUSE_HOOK_FAILED_MESSAGE,
             DEVICES_CHANGED_MESSAGE,
+            TRAY_MENU_MESSAGE,
         ];
         for (i, a) in messages.iter().enumerate() {
             assert!((WM_APP..0xC000).contains(a));

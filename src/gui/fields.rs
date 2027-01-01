@@ -303,11 +303,12 @@ pub(crate) fn slider_of(
         h_flex()
             .gap_4()
             .items_center()
-            .when(!enabled, |this| this.opacity(0.5))
+            // The slider fades by itself
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .when(!enabled, |this| this.opacity(0.5))
                     .child(div().text_sm().child(title))
                     .when(!tip.is_empty(), |this| {
                         this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(tip))
@@ -320,6 +321,7 @@ pub(crate) fn slider_of(
                     .w(px(if unit.is_empty() { 32. } else { 48. }))
                     .text_right()
                     .text_sm()
+                    .when(!enabled, |this| this.opacity(0.5))
                     .child(format!("{value}{unit}")),
             )
             .child(
@@ -656,7 +658,7 @@ pub(crate) fn card_box(id: impl Into<ElementId>, filled: bool) -> GroupBox {
 /// The search in a page
 #[derive(Clone)]
 struct Search {
-    /// The text of the search box
+    /// The text of the search box, without the spaces around it (as gpui-component searches)
     query: SharedString,
     /// Found by its name, or no search: all that has a use is shown
     whole_page: bool,
@@ -664,8 +666,9 @@ struct Search {
 
 impl Search {
     fn new(query: &SharedString, page_title: &str) -> Self {
+        let query = query.trim();
         Self {
-            query: query.clone(),
+            query: query.to_owned().into(),
             whole_page: query.is_empty() || is_found(page_title, query),
         }
     }
@@ -832,6 +835,19 @@ mod tests {
         assert!(!is_shown(false, &keywords, &search("wheel mode")));
         assert!(is_shown(false, &keywords, &search("wheelmode")));
         assert!(is_shown(false, &["Wheel delta".into()], &search("wheel")));
+    }
+
+    #[test]
+    fn the_spaces_around_the_text_searched_for_are_ignored() {
+        let keywords = ["Dragged Lock".into()];
+        // Also those of Japanese
+        for query in [" dragged lock ", "\u{3000}dragged lock\u{3000}"] {
+            assert!(is_shown(false, &keywords, &search(query)));
+        }
+        assert!(is_shown(true, &keywords, &search(" wheel mode ")));
+        // Nothing else: no search
+        assert!(is_shown(true, &keywords, &search("  ")));
+        assert!(!is_shown(false, &keywords, &search("  ")));
     }
 
     fn item(name: &'static str) -> SettingItem {

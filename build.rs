@@ -26,7 +26,7 @@ fn main() {
     let assets_dir = manifest_dir.join("assets");
 
     // The version of Cargo.toml, the one source of the version: the version information of the
-    // exe and About (env!("CARGO_PKG_VERSION")). The manifest is GPUI's (gpui-pre embeds it: DPI
+    // exe and About (env!("CARGO_PKG_VERSION")). The manifest is GPUI's (gpui embeds it: DPI
     // awareness per monitor, asInvoker, Common Controls 6): a second one does not link.
     let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
     let numbers = version_numbers(&version);

@@ -1353,10 +1353,9 @@ fn link_button(id: &'static str, text: &'static str, url: &'static str) -> Butto
         .on_click(move |_, _, cx| cx.open_url(url))
 }
 
-const LIBRARIES: [(&str, &str); 8] = [
+const LIBRARIES: [(&str, &str); 7] = [
     ("GPUI", "Apache-2.0"),
     ("GPUI Kit (gpui-kit, gpui-component)", "Apache-2.0"),
-    ("gpui-tray", "Apache-2.0"),
     ("Lucide icons", "ISC"),
     ("windows-rs", "MIT / Apache-2.0"),
     ("time, indexmap, serde_json, image, async-channel", "MIT / Apache-2.0"),

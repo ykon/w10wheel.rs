@@ -17,7 +17,7 @@ How to build, test and release W10Wheel.rs. For using it, see the [README](READM
 
 ## Source
 
-W10Wheel.rs is written in Rust with GPUI ([GPUI Kit](https://github.com/longbridge/gpui-kit) for the dialogs, [gpui-tray](https://github.com/domenkozar/gpui-tray) for the tray icon) and calls Windows through [windows-rs](https://github.com/microsoft/windows-rs).
+W10Wheel.rs is written in Rust with GPUI ([GPUI Kit](https://github.com/longbridge/gpui-kit) for the dialogs) and calls Windows through [windows-rs](https://github.com/microsoft/windows-rs).
 
 | Folder | |
 |---|---|
@@ -34,7 +34,7 @@ W10Wheel also has a [Java version](https://github.com/ykon/w10wheel) and a [.NET
 
 How the code is organized:
 
-- `src/lib.rs` is the library: the hooks, the triggers, the scrolling and the settings file (`src/settings.rs`). `src/main.rs` is the executable built on it, with the tray icon (`src/app.rs`) and the dialogs (`src/gui/`).
+- `src/lib.rs` is the library: the hooks, the triggers, the scrolling and the settings file (`src/settings.rs`). `src/main.rs` is the executable built on it, with the startup and the exit (`src/app.rs`), the tray icon (`src/tray.rs`) and the dialogs (`src/gui/`).
 - The main thread manages the tray icon and the dialogs. The hook thread (`src/lib.rs`) owns the hooks and updates the state of the triggers. The sender thread (`src/sender.rs`) sends the simulated input.
 - The triggers call Windows through `TriggerHost` (`src/trigger.rs`), which the tests replace.
 
