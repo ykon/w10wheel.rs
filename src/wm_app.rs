@@ -44,12 +44,12 @@ pub const DEVICES_CHANGED_MESSAGE: u32 = WM_APP + 14;
 pub struct HookFailure {
     /// The Win32 error code
     pub error: i32,
-    /// Installed for a load of the properties (at startup, Reload, switching...): the setting is
+    /// Installed for a load of a profile (at startup, Reload, switching...): the setting is
     /// then turned off without being written to the file, as .NET does. Otherwise (the setting
     /// changed in the dialog) the change is stored as off.
     pub on_load: bool,
     /// The number of the last load the hook thread had done (EngineControl::load_config, 0 at
-    /// startup): the failure is not of the settings loaded after it (e.g. of other properties
+    /// startup): the failure is not of the settings loaded after it (e.g. of another profile
     /// switched to before the GUI got the message)
     pub load: u32,
 }

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
+use std::str::FromStr;
 
+use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr};
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -9,7 +11,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SNAPSHOT, VK_TAB,
 };
 
-/// Property keys shared with Java (Scala) and .NET (F#) W10Wheel v2.10.0.
+/// The names of the settings in the settings file, shared with the Java and .NET versions
 pub mod keys {
     // String settings
     pub const FIRST_TRIGGER: &str = "firstTrigger";
@@ -61,7 +63,7 @@ pub mod keys {
     pub const INERTIAL_SCROLL_STRENGTH: &str = "inertialScrollStrength";
     pub const DRAG_THRESHOLD: &str = "dragThreshold";
 
-    // Read-only custom acceleration table arrays
+    // The custom acceleration table, two arrays
     pub const CUSTOM_ACCEL_THRESHOLD: &str = "customAccelThreshold";
     pub const CUSTOM_ACCEL_MULTIPLIER: &str = "customAccelMultiplier";
 }
@@ -273,7 +275,7 @@ impl VhAdjusterMethod {
     }
 }
 
-/// The sound of the notch sound (notch_sound): its name in the properties as in Java and .NET
+/// The sound of the notch sound (notch_sound): its name in the settings as in Java and .NET
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumString, IntoStaticStr)]
 pub enum NotchSoundKind {
     /// Two ticks: the detent left, then entered
@@ -351,7 +353,6 @@ pub struct Config {
     pub horizontal_scroll: bool,
     /// Of the vertical scroll
     pub reverse_scroll: bool,
-    /// As reverse_scroll in a file without it: that was of both directions before
     pub reverse_horizontal_scroll: bool,
     pub quick_first: bool,
     pub quick_turn: bool,
@@ -456,260 +457,157 @@ impl Config {
         }
     }
 
-    /// Parses properties into `Config` and `CustomTableState`, falling back to defaults per key.
-    pub fn from_property_map(
-        map: &BTreeMap<String, String>,
-        system_lang: UiLanguage,
-    ) -> (Self, CustomTableState) {
-        let mut config = Self::default_for_language(system_lang);
-
-        if let Some(v) = map.get(keys::FIRST_TRIGGER).and_then(|s| Trigger::parse(s)) {
-            config.first_trigger = v;
-        }
-        if let Some(v) = map
-            .get(keys::PROCESS_PRIORITY)
-            .and_then(|s| ProcessPriority::parse(s))
-        {
-            config.process_priority = v;
-        }
-        if let Some(v) = map
-            .get(keys::ACCEL_MULTIPLIER)
-            .and_then(|s| AccelPreset::parse(s))
-        {
-            config.accel_multiplier = v;
-        }
-        if let Some(v) = map
-            .get(keys::TARGET_VK_CODE)
-            .and_then(|s| TriggerKey::parse(s))
-        {
-            config.target_vk_code = v;
-        }
-        if let Some(v) = map
-            .get(keys::VH_ADJUSTER_METHOD)
-            .and_then(|s| VhAdjusterMethod::parse(s))
-        {
-            config.vh_adjuster_method = v;
-        }
-        if let Some(v) = map
-            .get(keys::UI_LANGUAGE)
-            .and_then(|s| UiLanguage::parse(s))
-        {
-            config.ui_language = v;
-        }
-        if let Some(v) = map
-            .get(keys::NOTCH_SOUND_TYPE)
-            .and_then(|s| NotchSoundKind::parse(s))
-        {
-            config.notch_sound_type = v;
-        }
-
-        apply_bool(map, keys::REAL_WHEEL_MODE, &mut config.real_wheel_mode);
-        apply_bool(map, keys::CURSOR_CHANGE, &mut config.cursor_change);
-        apply_bool(map, keys::HORIZONTAL_SCROLL, &mut config.horizontal_scroll);
-        apply_bool(map, keys::REVERSE_SCROLL, &mut config.reverse_scroll);
-        // Missing or invalid: as reverseScroll
-        config.reverse_horizontal_scroll = config.reverse_scroll;
-        apply_bool(
-            map,
-            keys::REVERSE_HORIZONTAL_SCROLL,
-            &mut config.reverse_horizontal_scroll,
-        );
-        apply_bool(map, keys::QUICK_FIRST, &mut config.quick_first);
-        apply_bool(map, keys::QUICK_TURN, &mut config.quick_turn);
-        apply_bool(map, keys::ACCEL_TABLE, &mut config.accel_table);
-        apply_bool(map, keys::CUSTOM_ACCEL_TABLE, &mut config.custom_accel_table);
-        apply_bool(map, keys::DRAGGED_LOCK, &mut config.dragged_lock);
-        apply_bool(map, keys::SWAP_SCROLL, &mut config.swap_scroll);
-        apply_bool(map, keys::SEND_MIDDLE_CLICK, &mut config.send_middle_click);
-        apply_bool(map, keys::KEYBOARD_HOOK, &mut config.keyboard_hook);
-        apply_bool(map, keys::VH_ADJUSTER_MODE, &mut config.vh_adjuster_mode);
-        apply_bool(
-            map,
-            keys::FIRST_PREFER_VERTICAL,
-            &mut config.first_prefer_vertical,
-        );
-        apply_bool(map, keys::ADMIN_CHECK, &mut config.admin_check);
-        apply_bool(map, keys::NOTCH_SOUND, &mut config.notch_sound);
-        apply_bool(map, keys::INERTIAL_SCROLL, &mut config.inertial_scroll);
-        apply_bool(map, keys::IGNORE_DRAG_WITH_SHIFT, &mut config.ignore_drag_with_shift);
-        apply_bool(map, keys::IGNORE_DRAG_WITH_CTRL, &mut config.ignore_drag_with_ctrl);
-        apply_bool(map, keys::IGNORE_DRAG_WITH_ALT, &mut config.ignore_drag_with_alt);
-        apply_bool(map, keys::IGNORE_DRAG_WITH_WIN, &mut config.ignore_drag_with_win);
-        apply_bool(map, keys::REINSTALL_HOOKS, &mut config.reinstall_hooks);
-
-        apply_int(
-            map,
-            keys::POLL_TIMEOUT,
-            POLL_TIMEOUT_RANGE,
-            &mut config.poll_timeout,
-        );
-        apply_int(
-            map,
-            keys::SCROLL_LOCKTIME,
-            SCROLL_LOCKTIME_RANGE,
-            &mut config.scroll_locktime,
-        );
-        apply_int(
-            map,
-            keys::VERTICAL_THRESHOLD,
-            VERTICAL_THRESHOLD_RANGE,
-            &mut config.vertical_threshold,
-        );
-        apply_int(
-            map,
-            keys::HORIZONTAL_THRESHOLD,
-            HORIZONTAL_THRESHOLD_RANGE,
-            &mut config.horizontal_threshold,
-        );
-        apply_int(
-            map,
-            keys::VERTICAL_SCROLL_SPEED,
-            SCROLL_SPEED_RANGE,
-            &mut config.vertical_scroll_speed,
-        );
-        apply_int(
-            map,
-            keys::HORIZONTAL_SCROLL_SPEED,
-            SCROLL_SPEED_RANGE,
-            &mut config.horizontal_scroll_speed,
-        );
-        apply_int(
-            map,
-            keys::WHEEL_DELTA,
-            WHEEL_DELTA_RANGE,
-            &mut config.wheel_delta,
-        );
-        apply_int(
-            map,
-            keys::V_WHEEL_MOVE,
-            V_WHEEL_MOVE_RANGE,
-            &mut config.v_wheel_move,
-        );
-        apply_int(
-            map,
-            keys::H_WHEEL_MOVE,
-            H_WHEEL_MOVE_RANGE,
-            &mut config.h_wheel_move,
-        );
-        apply_int(
-            map,
-            keys::FIRST_MIN_THRESHOLD,
-            FIRST_MIN_THRESHOLD_RANGE,
-            &mut config.first_min_threshold,
-        );
-        apply_int(
-            map,
-            keys::SWITCHING_THRESHOLD,
-            SWITCHING_THRESHOLD_RANGE,
-            &mut config.switching_threshold,
-        );
-        apply_int(
-            map,
-            keys::NOTCH_SOUND_VOLUME,
-            NOTCH_SOUND_VOLUME_RANGE,
-            &mut config.notch_sound_volume,
-        );
-        apply_int(
-            map,
-            keys::INERTIAL_SCROLL_STRENGTH,
-            INERTIAL_SCROLL_STRENGTH_RANGE,
-            &mut config.inertial_scroll_strength,
-        );
-        apply_int(
-            map,
-            keys::DRAG_THRESHOLD,
-            DRAG_THRESHOLD_RANGE,
-            &mut config.drag_threshold,
-        );
-
-        let custom_table = parse_custom_table(map);
-        (config, custom_table)
+    /// The settings with their names in the settings file, those of a choice first
+    fn fields(&mut self) -> Vec<(&'static str, Field<'_>)> {
+        use Field::{Choice, OnOff};
+        let number = |value, range| Field::Number(value, range);
+        vec![
+            (keys::FIRST_TRIGGER, Choice(&mut self.first_trigger)),
+            (keys::ACCEL_MULTIPLIER, Choice(&mut self.accel_multiplier)),
+            (keys::PROCESS_PRIORITY, Choice(&mut self.process_priority)),
+            (keys::TARGET_VK_CODE, Choice(&mut self.target_vk_code)),
+            (keys::VH_ADJUSTER_METHOD, Choice(&mut self.vh_adjuster_method)),
+            (keys::UI_LANGUAGE, Choice(&mut self.ui_language)),
+            (keys::NOTCH_SOUND_TYPE, Choice(&mut self.notch_sound_type)),
+            (keys::REAL_WHEEL_MODE, OnOff(&mut self.real_wheel_mode)),
+            (keys::CURSOR_CHANGE, OnOff(&mut self.cursor_change)),
+            (keys::HORIZONTAL_SCROLL, OnOff(&mut self.horizontal_scroll)),
+            (keys::REVERSE_SCROLL, OnOff(&mut self.reverse_scroll)),
+            (keys::REVERSE_HORIZONTAL_SCROLL, OnOff(&mut self.reverse_horizontal_scroll)),
+            (keys::QUICK_FIRST, OnOff(&mut self.quick_first)),
+            (keys::QUICK_TURN, OnOff(&mut self.quick_turn)),
+            (keys::ACCEL_TABLE, OnOff(&mut self.accel_table)),
+            (keys::CUSTOM_ACCEL_TABLE, OnOff(&mut self.custom_accel_table)),
+            (keys::DRAGGED_LOCK, OnOff(&mut self.dragged_lock)),
+            (keys::SWAP_SCROLL, OnOff(&mut self.swap_scroll)),
+            (keys::SEND_MIDDLE_CLICK, OnOff(&mut self.send_middle_click)),
+            (keys::KEYBOARD_HOOK, OnOff(&mut self.keyboard_hook)),
+            (keys::VH_ADJUSTER_MODE, OnOff(&mut self.vh_adjuster_mode)),
+            (keys::FIRST_PREFER_VERTICAL, OnOff(&mut self.first_prefer_vertical)),
+            (keys::ADMIN_CHECK, OnOff(&mut self.admin_check)),
+            (keys::NOTCH_SOUND, OnOff(&mut self.notch_sound)),
+            (keys::INERTIAL_SCROLL, OnOff(&mut self.inertial_scroll)),
+            (keys::IGNORE_DRAG_WITH_SHIFT, OnOff(&mut self.ignore_drag_with_shift)),
+            (keys::IGNORE_DRAG_WITH_CTRL, OnOff(&mut self.ignore_drag_with_ctrl)),
+            (keys::IGNORE_DRAG_WITH_ALT, OnOff(&mut self.ignore_drag_with_alt)),
+            (keys::IGNORE_DRAG_WITH_WIN, OnOff(&mut self.ignore_drag_with_win)),
+            (keys::REINSTALL_HOOKS, OnOff(&mut self.reinstall_hooks)),
+            (keys::POLL_TIMEOUT, number(&mut self.poll_timeout, POLL_TIMEOUT_RANGE)),
+            (keys::SCROLL_LOCKTIME, number(&mut self.scroll_locktime, SCROLL_LOCKTIME_RANGE)),
+            (keys::VERTICAL_THRESHOLD, number(&mut self.vertical_threshold, VERTICAL_THRESHOLD_RANGE)),
+            (keys::HORIZONTAL_THRESHOLD, number(&mut self.horizontal_threshold, HORIZONTAL_THRESHOLD_RANGE)),
+            (keys::VERTICAL_SCROLL_SPEED, number(&mut self.vertical_scroll_speed, SCROLL_SPEED_RANGE)),
+            (keys::HORIZONTAL_SCROLL_SPEED, number(&mut self.horizontal_scroll_speed, SCROLL_SPEED_RANGE)),
+            (keys::WHEEL_DELTA, number(&mut self.wheel_delta, WHEEL_DELTA_RANGE)),
+            (keys::V_WHEEL_MOVE, number(&mut self.v_wheel_move, V_WHEEL_MOVE_RANGE)),
+            (keys::H_WHEEL_MOVE, number(&mut self.h_wheel_move, H_WHEEL_MOVE_RANGE)),
+            (keys::FIRST_MIN_THRESHOLD, number(&mut self.first_min_threshold, FIRST_MIN_THRESHOLD_RANGE)),
+            (keys::SWITCHING_THRESHOLD, number(&mut self.switching_threshold, SWITCHING_THRESHOLD_RANGE)),
+            (keys::NOTCH_SOUND_VOLUME, number(&mut self.notch_sound_volume, NOTCH_SOUND_VOLUME_RANGE)),
+            (
+                keys::INERTIAL_SCROLL_STRENGTH,
+                number(&mut self.inertial_scroll_strength, INERTIAL_SCROLL_STRENGTH_RANGE),
+            ),
+            (keys::DRAG_THRESHOLD, number(&mut self.drag_threshold, DRAG_THRESHOLD_RANGE)),
+        ]
     }
 
-    /// Serializes all the persisted settings into sorted property pairs.
-    pub fn to_property_map(&self) -> BTreeMap<String, String> {
-        let mut map = BTreeMap::new();
-        map.insert(
-            keys::FIRST_TRIGGER.into(),
-            self.first_trigger.as_property_value().into(),
-        );
-        map.insert(
-            keys::PROCESS_PRIORITY.into(),
-            self.process_priority.as_property_value().into(),
-        );
-        map.insert(
-            keys::ACCEL_MULTIPLIER.into(),
-            self.accel_multiplier.as_property_value().into(),
-        );
-        map.insert(
-            keys::TARGET_VK_CODE.into(),
-            self.target_vk_code.as_property_value().into(),
-        );
-        map.insert(
-            keys::VH_ADJUSTER_METHOD.into(),
-            self.vh_adjuster_method.as_property_value().into(),
-        );
-        map.insert(
-            keys::UI_LANGUAGE.into(),
-            self.ui_language.as_property_value().into(),
-        );
-        map.insert(
-            keys::NOTCH_SOUND_TYPE.into(),
-            self.notch_sound_type.as_property_value().into(),
-        );
-
-        for (key, value) in [
-            (keys::REAL_WHEEL_MODE, self.real_wheel_mode),
-            (keys::CURSOR_CHANGE, self.cursor_change),
-            (keys::HORIZONTAL_SCROLL, self.horizontal_scroll),
-            (keys::REVERSE_SCROLL, self.reverse_scroll),
-            (keys::REVERSE_HORIZONTAL_SCROLL, self.reverse_horizontal_scroll),
-            (keys::QUICK_FIRST, self.quick_first),
-            (keys::QUICK_TURN, self.quick_turn),
-            (keys::ACCEL_TABLE, self.accel_table),
-            (keys::CUSTOM_ACCEL_TABLE, self.custom_accel_table),
-            (keys::DRAGGED_LOCK, self.dragged_lock),
-            (keys::SWAP_SCROLL, self.swap_scroll),
-            (keys::SEND_MIDDLE_CLICK, self.send_middle_click),
-            (keys::KEYBOARD_HOOK, self.keyboard_hook),
-            (keys::VH_ADJUSTER_MODE, self.vh_adjuster_mode),
-            (keys::FIRST_PREFER_VERTICAL, self.first_prefer_vertical),
-            (keys::ADMIN_CHECK, self.admin_check),
-            (keys::NOTCH_SOUND, self.notch_sound),
-            (keys::INERTIAL_SCROLL, self.inertial_scroll),
-            (keys::IGNORE_DRAG_WITH_SHIFT, self.ignore_drag_with_shift),
-            (keys::IGNORE_DRAG_WITH_CTRL, self.ignore_drag_with_ctrl),
-            (keys::IGNORE_DRAG_WITH_ALT, self.ignore_drag_with_alt),
-            (keys::IGNORE_DRAG_WITH_WIN, self.ignore_drag_with_win),
-            (keys::REINSTALL_HOOKS, self.reinstall_hooks),
-        ] {
-            map.insert(key.into(), value.to_string());
+    /// The settings of a profile (`settings` in the settings file): each that is not there, or not
+    /// valid, has its default value
+    pub fn from_settings(settings: &Map<String, Value>, system_lang: UiLanguage) -> Self {
+        let mut config = Self::default_for_language(system_lang);
+        for (key, field) in config.fields() {
+            if let Some(value) = settings.get(key) {
+                field.set(value);
+            }
         }
+        config
+    }
 
-        for (key, value) in [
-            (keys::POLL_TIMEOUT, self.poll_timeout),
-            (keys::SCROLL_LOCKTIME, self.scroll_locktime),
-            (keys::VERTICAL_THRESHOLD, self.vertical_threshold),
-            (keys::HORIZONTAL_THRESHOLD, self.horizontal_threshold),
-            (keys::VERTICAL_SCROLL_SPEED, self.vertical_scroll_speed),
-            (keys::HORIZONTAL_SCROLL_SPEED, self.horizontal_scroll_speed),
-            (keys::WHEEL_DELTA, self.wheel_delta),
-            (keys::V_WHEEL_MOVE, self.v_wheel_move),
-            (keys::H_WHEEL_MOVE, self.h_wheel_move),
-            (keys::FIRST_MIN_THRESHOLD, self.first_min_threshold),
-            (keys::SWITCHING_THRESHOLD, self.switching_threshold),
-            (keys::NOTCH_SOUND_VOLUME, self.notch_sound_volume),
-            (keys::INERTIAL_SCROLL_STRENGTH, self.inertial_scroll_strength),
-            (keys::DRAG_THRESHOLD, self.drag_threshold),
-        ] {
-            map.insert(key.into(), value.to_string());
+    /// All of them, by their names in the settings file
+    pub fn to_settings(&self) -> Map<String, Value> {
+        self.clone().fields().into_iter().map(|(key, field)| (key.to_owned(), field.value())).collect()
+    }
+
+    /// The settings of the properties file of an older version (names and texts): those valid, as in
+    /// the settings file. Not a choice that is not known: as it is written, from_settings ignores it.
+    pub(crate) fn settings_of_texts(texts: &BTreeMap<String, String>) -> Map<String, Value> {
+        let read = |key: &str, field: &Field| -> Option<Value> {
+            let text = texts.get(key)?;
+            match field {
+                Field::OnOff(_) => parse_bool(text).map(Value::from),
+                Field::Number(_, range) => text.parse().ok().filter(|n| range.contains(n)).map(Value::from),
+                Field::Choice(_) => Some(Value::from(text.as_str())),
+            }
+        };
+        let mut config = Self::default();
+        let mut settings: Map<_, _> =
+            config.fields().iter().filter_map(|(key, field)| Some(((*key).to_owned(), read(key, field)?))).collect();
+        // That was of both directions before there was one for the horizontal scroll
+        if !settings.contains_key(keys::REVERSE_HORIZONTAL_SCROLL)
+            && let Some(reverse) = settings.get(keys::REVERSE_SCROLL).cloned()
+        {
+            settings.insert(keys::REVERSE_HORIZONTAL_SCROLL.to_owned(), reverse);
         }
-
-        map
+        settings
     }
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
+/// A setting as it is read and written in the settings file
+enum Field<'a> {
+    OnOff(&'a mut bool),
+    Number(&'a mut i32, RangeInclusive<i32>),
+    Choice(&'a mut dyn ChoiceField),
+}
+
+/// One of the enums above
+trait ChoiceField {
+    fn set_name(&mut self, name: &str);
+    fn name(&self) -> &'static str;
+}
+
+impl<T: Copy + FromStr + Into<&'static str>> ChoiceField for T {
+    fn set_name(&mut self, name: &str) {
+        if let Ok(value) = name.parse() {
+            *self = value;
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        (*self).into()
+    }
+}
+
+impl Field<'_> {
+    /// Not changed if `value` is not valid
+    fn set(self, value: &Value) {
+        match self {
+            Self::OnOff(b) => *b = value.as_bool().unwrap_or(*b),
+            Self::Number(n, range) => *n = as_i32(value).filter(|n| range.contains(n)).unwrap_or(*n),
+            Self::Choice(choice) => {
+                if let Some(name) = value.as_str() {
+                    choice.set_name(name);
+                }
+            }
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Self::OnOff(b) => (*b).into(),
+            Self::Number(n, _) => (*n).into(),
+            Self::Choice(choice) => choice.name().into(),
+        }
+    }
+}
+
+/// An integer written as one: neither 1.0 nor 1e2
+pub(crate) fn as_i32(value: &Value) -> Option<i32> {
+    value.as_i64().and_then(|n| n.try_into().ok())
+}
+
+/// "true" or "false" in any case, as the older versions wrote them
+pub(crate) fn parse_bool(value: &str) -> Option<bool> {
     if value.eq_ignore_ascii_case("true") {
         Some(true)
     } else if value.eq_ignore_ascii_case("false") {
@@ -719,58 +617,68 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn apply_bool(map: &BTreeMap<String, String>, key: &str, target: &mut bool) {
-    if let Some(value) = map.get(key).and_then(|s| parse_bool(s)) {
-        *target = value;
+impl CustomTableState {
+    /// The custom table of the settings of a profile: its two arrays are read together
+    pub fn from_settings(settings: &Map<String, Value>) -> Self {
+        // None: not an array, or one of its values is not a number (of the type)
+        fn numbers<T>(value: &Value, read: fn(&Value) -> Option<T>) -> Option<Vec<T>> {
+            value.as_array()?.iter().map(read).collect()
+        }
+        let (thresholds, multipliers) =
+            match (settings.get(keys::CUSTOM_ACCEL_THRESHOLD), settings.get(keys::CUSTOM_ACCEL_MULTIPLIER)) {
+                (None, None) => return Self::NotWritten,
+                (Some(t), Some(m)) => (numbers(t, as_i32), numbers(m, Value::as_f64)),
+                _ => return Self::Invalid(CustomTableError::MissingPair),
+            };
+        let (Some(thresholds), Some(multipliers)) = (thresholds, multipliers) else {
+            return Self::Invalid(CustomTableError::ParseError);
+        };
+        if thresholds.is_empty() && multipliers.is_empty() {
+            return Self::NotWritten;
+        }
+        match check_custom_table(&thresholds, &multipliers) {
+            Some(err) => Self::Invalid(err),
+            None => Self::Loaded { thresholds, multipliers },
+        }
     }
 }
 
-fn apply_int(
-    map: &BTreeMap<String, String>,
-    key: &str,
-    range: RangeInclusive<i32>,
-    target: &mut i32,
-) {
-    if let Some(value) = map
-        .get(key)
-        .and_then(|s| s.parse::<i32>().ok())
-        .filter(|n| range.contains(n))
-    {
-        *target = value;
-    }
+/// What the dialog that edits the custom table starts from if it is not valid: the numbers and the
+/// texts as they are written, another value empty
+pub fn custom_table_texts(settings: &Map<String, Value>) -> (Vec<String>, Vec<String>) {
+    let text = |value: &Value| match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let texts = |key| {
+        settings.get(key).and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().map(text).collect())
+    };
+    (texts(keys::CUSTOM_ACCEL_THRESHOLD), texts(keys::CUSTOM_ACCEL_MULTIPLIER))
 }
 
-fn parse_custom_table(map: &BTreeMap<String, String>) -> CustomTableState {
-    let threshold_raw = map.get(keys::CUSTOM_ACCEL_THRESHOLD);
-    let multiplier_raw = map.get(keys::CUSTOM_ACCEL_MULTIPLIER);
-    match (threshold_raw, multiplier_raw) {
-        (Option::None, Option::None) => CustomTableState::NotWritten,
-        (Some(_), Option::None) | (Option::None, Some(_)) => {
-            CustomTableState::Invalid(CustomTableError::MissingPair)
-        }
-        (Some(t_str), Some(m_str)) => {
-            let Ok(thresholds) = parse_csv(t_str, |s| s.parse::<i32>().ok()) else {
-                return CustomTableState::Invalid(CustomTableError::ParseError);
-            };
-            let Ok(multipliers) = parse_csv(m_str, |s| s.parse::<f64>().ok()) else {
-                return CustomTableState::Invalid(CustomTableError::ParseError);
-            };
-            if thresholds.is_empty() && multipliers.is_empty() {
-                return CustomTableState::NotWritten;
-            }
-            match check_custom_table(&thresholds, &multipliers) {
-                Some(err) => CustomTableState::Invalid(err),
-                None => CustomTableState::Loaded {
-                    thresholds,
-                    multipliers,
-                },
-            }
-        }
+/// The custom table of the properties file of an older version, even if it is not valid (the settings
+/// window tells why). Neither of its lines if one has something that is not a number: it cannot be
+/// written.
+pub(crate) fn custom_table_of_texts(texts: &BTreeMap<String, String>) -> Map<String, Value> {
+    fn numbers<T: Into<Value>>(text: &str, read: fn(&str) -> Option<T>) -> Option<Value> {
+        text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| read(s).map(T::into)).collect()
     }
+    let thresholds = texts.get(keys::CUSTOM_ACCEL_THRESHOLD).map(|s| numbers(s, |s| s.parse::<i32>().ok()));
+    let multipliers = texts
+        .get(keys::CUSTOM_ACCEL_MULTIPLIER)
+        .map(|s| numbers(s, |s| s.parse::<f64>().ok().filter(|d| d.is_finite())));
+    if thresholds == Some(None) || multipliers == Some(None) {
+        return Map::new();
+    }
+    [(keys::CUSTOM_ACCEL_THRESHOLD, thresholds), (keys::CUSTOM_ACCEL_MULTIPLIER, multipliers)]
+        .into_iter()
+        .filter_map(|(key, numbers)| Some((key.to_owned(), numbers??)))
+        .collect()
 }
 
 /// Why a custom table cannot be used (LengthMismatch, InvalidThresholds or InvalidMultipliers),
-/// as its lines are checked: the thresholds are looked up in ascending order, and a multiplier
+/// as it is checked when read: the thresholds are looked up in ascending order, and a multiplier
 /// that is not a number (NaN, inf) would make the delta invalid
 pub fn check_custom_table(thresholds: &[i32], multipliers: &[f64]) -> Option<CustomTableError> {
     if thresholds.len() != multipliers.len() {
@@ -784,33 +692,18 @@ pub fn check_custom_table(thresholds: &[i32], multipliers: &[f64]) -> Option<Cus
     }
 }
 
-/// A multiplier of an accel table as it is shown and written in the properties: with its decimal
-/// point (1.0, as the tables in the Readme), read back as the same number
+/// A multiplier of an accel table as it is shown: with its decimal point (1.0, as the tables in the
+/// Readme), read back as the same number
 pub fn multiplier_text(d: f64) -> String {
     // -0 as 0 (a multiplier of 0 or more)
     let s = if d == 0.0 { 0.0 } else { d }.to_string();
     if s.contains(['.', 'e', 'E']) || !d.is_finite() { s } else { s + ".0" }
 }
 
-/// The custom table as written in the properties: the numbers separated by ", " (as in the Readme)
-pub fn format_custom_table(thresholds: &[i32], multipliers: &[f64]) -> (String, String) {
-    let join = |items: Vec<String>| items.join(", ");
-    (
-        join(thresholds.iter().map(i32::to_string).collect()),
-        join(multipliers.iter().map(|&d| multiplier_text(d)).collect()),
-    )
-}
-
-fn parse_csv<T>(raw: &str, parse_item: fn(&str) -> Option<T>) -> Result<Vec<T>, ()> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| parse_item(s).ok_or(()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -859,15 +752,11 @@ mod tests {
         assert!(!cfg.ignore_drag_with_win);
         assert!(cfg.reinstall_hooks);
 
-        let serialized = cfg.to_property_map();
-        assert_eq!(serialized.len(), 44);
-        assert!(!serialized.contains_key("passMode"));
-        assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_THRESHOLD));
-        assert!(!serialized.contains_key(keys::CUSTOM_ACCEL_MULTIPLIER));
-        assert_eq!(
-            serialized.get(keys::FIRST_TRIGGER).map(String::as_str),
-            Some("RightDragTrigger")
-        );
+        let settings = cfg.to_settings();
+        assert_eq!(settings.len(), 44);
+        assert_eq!(settings[keys::FIRST_TRIGGER], "RightDragTrigger");
+        assert_eq!(Config::from_settings(&settings, UiLanguage::En), cfg);
+        assert_eq!(Config::from_settings(&Map::new(), UiLanguage::Ja), cfg);
     }
 
     #[test]
@@ -933,339 +822,96 @@ mod tests {
         assert_eq!(AccelPreset::M9.multipliers()[11], 8.7);
     }
 
-    #[test]
-    fn from_property_map_enforces_ranges_and_case_insensitive_booleans() {
-        let mut map = BTreeMap::new();
-        map.insert(keys::FIRST_TRIGGER.into(), "LR".into());
-        map.insert(keys::PROCESS_PRIORITY.into(), "Above Normal".into());
-        map.insert(keys::ACCEL_MULTIPLIER.into(), "M8".into());
-        map.insert(keys::TARGET_VK_CODE.into(), "VK_LWIN".into());
-        map.insert(keys::VH_ADJUSTER_METHOD.into(), "Fixed".into());
-        map.insert(keys::UI_LANGUAGE.into(), "ja".into());
-
-        // .NET writes "True"/"False"
-        map.insert(keys::ACCEL_TABLE.into(), "False".into());
-        map.insert(keys::REVERSE_SCROLL.into(), "True".into());
-        map.insert(keys::ADMIN_CHECK.into(), "FALSE".into());
-        map.insert(keys::SWAP_SCROLL.into(), "yes".into()); // invalid -> default false
-
-        // Boundary values & out-of-range fallback
-        map.insert(keys::POLL_TIMEOUT.into(), "50".into());
-        map.insert(keys::SCROLL_LOCKTIME.into(), "500".into());
-        map.insert(keys::VERTICAL_THRESHOLD.into(), "500".into());
-        map.insert(keys::HORIZONTAL_THRESHOLD.into(), "501".into()); // out of bounds -> 75
-        map.insert(keys::WHEEL_DELTA.into(), "9".into()); // out of bounds -> 120
-        map.insert(keys::V_WHEEL_MOVE.into(), "10".into());
-        map.insert(keys::H_WHEEL_MOVE.into(), "500".into());
-        map.insert(keys::FIRST_MIN_THRESHOLD.into(), "10".into());
-        map.insert(keys::SWITCHING_THRESHOLD.into(), "9".into()); // out of bounds -> 50
-
-        let (cfg, table) = Config::from_property_map(&map, UiLanguage::En);
-        assert_eq!(cfg.first_trigger, Trigger::Lr);
-        assert_eq!(cfg.process_priority, ProcessPriority::AboveNormal);
-        assert_eq!(cfg.accel_multiplier, AccelPreset::M8);
-        assert_eq!(cfg.target_vk_code, TriggerKey::VkLwin);
-        assert_eq!(cfg.vh_adjuster_method, VhAdjusterMethod::Fixed);
-        assert_eq!(cfg.ui_language, UiLanguage::Ja);
-
-        assert!(!cfg.accel_table);
-        assert!(cfg.reverse_scroll);
-        assert!(!cfg.admin_check);
-        assert!(!cfg.swap_scroll);
-
-        assert_eq!(cfg.poll_timeout, 50);
-        assert_eq!(cfg.scroll_locktime, 500);
-        assert_eq!(cfg.vertical_threshold, 500);
-        assert_eq!(cfg.horizontal_threshold, 75);
-        assert_eq!(cfg.wheel_delta, 120);
-        assert_eq!(cfg.v_wheel_move, 10);
-        assert_eq!(cfg.h_wheel_move, 500);
-        assert_eq!(cfg.first_min_threshold, 10);
-        assert_eq!(cfg.switching_threshold, 50);
-        assert_eq!(table, CustomTableState::NotWritten);
+    fn settings(json: Value) -> Map<String, Value> {
+        json.as_object().unwrap().clone()
     }
 
     #[test]
-    fn notch_sound_settings_are_loaded_an_invalid_one_is_its_default_and_stored_as_set() {
-        let load = |pairs: &[(&str, &str)]| {
-            let map: BTreeMap<String, String> = pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect();
-            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
-            (cfg.notch_sound, cfg.notch_sound_type, cfg.notch_sound_volume)
-        };
-        let not_defaults = [
-            (keys::NOTCH_SOUND, "True"),
-            (keys::NOTCH_SOUND_TYPE, "Plastic"),
-            (keys::NOTCH_SOUND_VOLUME, "80"),
-        ];
-        assert_eq!(load(&not_defaults), (true, NotchSoundKind::Plastic, 80));
-        // Out of the range (1-100) or unknown: the default, whatever was loaded before
-        assert_eq!(
-            load(&[
-                (keys::NOTCH_SOUND, "true"),
-                (keys::NOTCH_SOUND_TYPE, "Bell"),
-                (keys::NOTCH_SOUND_VOLUME, "0"),
-            ]),
-            (true, NotchSoundKind::Ratchet, 50)
-        );
-        assert_eq!(
-            load(&[
-                (keys::NOTCH_SOUND, "yes"),
-                (keys::NOTCH_SOUND_TYPE, "Click"),
-                (keys::NOTCH_SOUND_VOLUME, "101"),
-            ]),
-            (false, NotchSoundKind::Click, 50)
-        );
-        assert_eq!(load(&[(keys::NOTCH_SOUND_VOLUME, "1")]).2, 1);
-        assert_eq!(load(&[(keys::NOTCH_SOUND_VOLUME, "100")]).2, 100);
-
-        for kind in NotchSoundKind::ALL {
-            assert_eq!(NotchSoundKind::parse(kind.as_property_value()), Some(kind));
-        }
-
-        // Stored as set, read back
-        let cfg = Config {
-            notch_sound: true,
-            notch_sound_type: NotchSoundKind::Click,
-            notch_sound_volume: 1,
+    fn a_setting_not_valid_has_its_default_value_and_the_others_are_read() {
+        let read = |json| Config::from_settings(&settings(json), UiLanguage::En);
+        let config = read(json!({
+            "firstTrigger": "LR", "processPriority": "Above Normal", "uiLanguage": "ja",
+            "accelTable": false, "verticalThreshold": 500, "dragThreshold": 0, "unknown": 1
+        }));
+        let expected = Config {
+            first_trigger: Trigger::Lr,
+            ui_language: UiLanguage::Ja,
+            accel_table: false,
+            vertical_threshold: 500,
+            drag_threshold: 0,
             ..Config::default()
         };
-        let map = cfg.to_property_map();
-        assert_eq!(map.get(keys::NOTCH_SOUND).map(String::as_str), Some("true"));
-        assert_eq!(map.get(keys::NOTCH_SOUND_TYPE).map(String::as_str), Some("Click"));
-        assert_eq!(map.get(keys::NOTCH_SOUND_VOLUME).map(String::as_str), Some("1"));
-        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
-    }
-
-    #[test]
-    fn inertial_scroll_settings_are_loaded_an_invalid_one_is_its_default_and_stored_as_set() {
-        let load = |on: &str, strength: &str| {
-            let map = [(keys::INERTIAL_SCROLL, on), (keys::INERTIAL_SCROLL_STRENGTH, strength)]
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .into();
-            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
-            (cfg.inertial_scroll, cfg.inertial_scroll_strength)
-        };
-        let default = Config::default();
-        assert_eq!((default.inertial_scroll, default.inertial_scroll_strength), (false, 5));
-        assert_eq!(load("true", "1"), (true, 1));
-        assert_eq!(load("True", "10"), (true, 10));
-        for strength in ["0", "11", "Strong"] {
-            assert_eq!(load("yes", strength), (false, 5));
+        assert_eq!(config, expected);
+        // Written with the whole names
+        assert_eq!(config.to_settings()["firstTrigger"], "LRTrigger");
+        for (name, value) in [
+            ("firstTrigger", json!("lr")),
+            ("accelTable", json!("false")),
+            ("accelTable", Value::Null),
+            ("dragThreshold", json!(501)),
+            ("dragThreshold", json!(-1)),
+            ("dragThreshold", json!(7.0)),
+            ("dragThreshold", json!("7")),
+            ("dragThreshold", json!(4_294_967_303_u64)),
+        ] {
+            assert_eq!(read(json!({ name: value })), Config::default(), "{name}: {value}");
         }
-
-        let cfg = Config { inertial_scroll: true, inertial_scroll_strength: 2, ..default };
-        let map = cfg.to_property_map();
-        assert_eq!(map.get("inertialScroll").map(String::as_str), Some("true"));
-        assert_eq!(map.get("inertialScrollStrength").map(String::as_str), Some("2"));
-        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
     }
 
     #[test]
-    fn scroll_speeds_are_loaded_an_invalid_one_is_its_default_and_stored_as_set() {
-        let load = |vertical: &str, horizontal: &str| {
-            let map = [
-                ("verticalScrollSpeed", vertical),
-                ("horizontalScrollSpeed", horizontal),
-            ]
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .into();
-            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
-            (cfg.vertical_scroll_speed, cfg.horizontal_scroll_speed)
+    fn the_texts_of_an_older_version_are_made_settings_if_they_are_valid() {
+        let read = |lines: &[(&str, &str)]| {
+            let texts = lines.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            Value::Object(Config::settings_of_texts(&texts))
         };
-        let default = Config::default();
-        assert_eq!((default.vertical_scroll_speed, default.horizontal_scroll_speed), (100, 100));
-        assert_eq!(load("10", "200"), (10, 200));
-        // Not only the tens of the slider
-        assert_eq!(load("75", "123"), (75, 123));
-        for speed in ["9", "201", "fast", "-50"] {
-            assert_eq!(load(speed, "50"), (100, 50));
-            assert_eq!(load("50", speed), (50, 100));
-        }
-
-        let cfg = Config { vertical_scroll_speed: 40, horizontal_scroll_speed: 150, ..default };
-        let map = cfg.to_property_map();
-        assert_eq!(map.get("verticalScrollSpeed").map(String::as_str), Some("40"));
-        assert_eq!(map.get("horizontalScrollSpeed").map(String::as_str), Some("150"));
-        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
-    }
-
-    #[test]
-    fn the_horizontal_scroll_is_reversed_as_the_vertical_one_unless_the_file_says() {
-        let load = |pairs: &[(&str, &str)]| {
-            let map = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
-            (cfg.reverse_scroll, cfg.reverse_horizontal_scroll)
-        };
+        assert_eq!(
+            read(&[
+                ("firstTrigger", "LR"),
+                ("accelMultiplier", "M4"),
+                ("cursorChange", "False"),
+                ("quickFirst", "yes"),
+                ("wheelDelta", "+50"),
+                ("pollTimeout", "49"),
+                ("unknown", "1"),
+            ]),
+            json!({ "firstTrigger": "LR", "accelMultiplier": "M4", "cursorChange": false, "wheelDelta": 50 })
+        );
+        let reverse = |lines: &[(&str, &str)]| read(lines).get("reverseHorizontalScroll").cloned();
         let (vertical, horizontal) = ("reverseScroll", "reverseHorizontalScroll");
-        assert_eq!(load(&[]), (false, false));
-        assert_eq!(load(&[(vertical, "true")]), (true, true));
-        assert_eq!(load(&[(vertical, "true"), (horizontal, "yes")]), (true, true));
-        assert_eq!(load(&[(horizontal, "")]), (false, false));
-        assert_eq!(load(&[(vertical, "true"), (horizontal, "false")]), (true, false));
-        assert_eq!(load(&[(horizontal, "True")]), (false, true));
+        assert_eq!(reverse(&[]), None);
+        assert_eq!(reverse(&[(vertical, "true")]), Some(json!(true)));
+        assert_eq!(reverse(&[(vertical, "True"), (horizontal, "yes")]), Some(json!(true)));
+        assert_eq!(reverse(&[(vertical, "true"), (horizontal, "false")]), Some(json!(false)));
     }
 
     #[test]
-    fn drag_threshold_is_loaded_in_0_500_else_its_default_3() {
-        let load = |value: Option<&str>| {
-            let map: BTreeMap<String, String> = value
-                .map(|v| (keys::DRAG_THRESHOLD.to_owned(), v.to_owned()))
-                .into_iter()
-                .collect();
-            Config::from_property_map(&map, UiLanguage::En).0.drag_threshold
+    fn why_a_custom_table_is_not_valid_is_told() {
+        let read = |t: Value, m: Value| {
+            let mut map = settings(json!({ "customAccelThreshold": t, "customAccelMultiplier": m }));
+            map.retain(|_, value| !value.is_null());
+            CustomTableState::from_settings(&map)
         };
-        assert_eq!(Config::default().drag_threshold, 3);
-        assert_eq!(load(Some("500")), 500);
-        assert_eq!(load(Some("7")), 7);
-        // 0 stored (the default before 3) is kept
-        assert_eq!(load(Some("0")), 0);
-        assert_eq!(load(Some("501")), 3);
-        assert_eq!(load(Some("-1")), 3);
-        assert_eq!(load(Some("x")), 3);
-        // Missing (the properties of 2.16.0 and before)
-        assert_eq!(load(None), 3);
-
-        let cfg = Config {
-            drag_threshold: 7,
-            ..Config::default()
-        };
-        let map = cfg.to_property_map();
-        assert_eq!(map.get(keys::DRAG_THRESHOLD).map(String::as_str), Some("7"));
-        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
-    }
-
-    #[test]
-    fn modifier_keys_of_the_drag_triggers_and_reinstall_hooks_are_loaded_and_stored() {
-        let load = |pairs: &[(&str, &str)]| {
-            let map: BTreeMap<String, String> = pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect();
-            let cfg = Config::from_property_map(&map, UiLanguage::En).0;
-            (
-                [
-                    cfg.ignore_drag_with_shift,
-                    cfg.ignore_drag_with_ctrl,
-                    cfg.ignore_drag_with_alt,
-                    cfg.ignore_drag_with_win,
-                ],
-                cfg.reinstall_hooks,
-            )
-        };
-        // Missing (the properties of 2.17.0 and before): the defaults
-        assert_eq!(load(&[]), ([false; 4], true));
-        // .NET writes "True"/"False"
+        assert_eq!(read(Value::Null, Value::Null), CustomTableState::NotWritten);
+        assert_eq!(read(json!([]), json!([])), CustomTableState::NotWritten);
+        for (t, m, error) in [
+            (json!([1, 2]), Value::Null, CustomTableError::MissingPair),
+            (Value::Null, json!([]), CustomTableError::MissingPair),
+            (json!([1, "2"]), json!([1, 2]), CustomTableError::ParseError),
+            (json!([1, 2.0]), json!([1, 2]), CustomTableError::ParseError),
+            (json!("1, 2"), json!([1, 2]), CustomTableError::ParseError),
+            (json!([1, 2, 3]), json!([1, 2]), CustomTableError::LengthMismatch),
+            (json!([1, 2, 2]), json!([1, 2, 3]), CustomTableError::InvalidThresholds),
+            (json!([-1, 2]), json!([1, 2]), CustomTableError::InvalidThresholds),
+            (json!([1, 5]), json!([1, -0.5]), CustomTableError::InvalidMultipliers),
+        ] {
+            assert_eq!(read(t, m), CustomTableState::Invalid(error));
+        }
         assert_eq!(
-            load(&[
-                (keys::IGNORE_DRAG_WITH_SHIFT, "True"),
-                (keys::IGNORE_DRAG_WITH_CTRL, "true"),
-                (keys::IGNORE_DRAG_WITH_ALT, "TRUE"),
-                (keys::IGNORE_DRAG_WITH_WIN, "True"),
-                (keys::REINSTALL_HOOKS, "False"),
-            ]),
-            ([true; 4], false)
-        );
-        // Invalid: the default
-        assert_eq!(
-            load(&[(keys::IGNORE_DRAG_WITH_ALT, "yes"), (keys::REINSTALL_HOOKS, "no")]),
-            ([false; 4], true)
-        );
-
-        let cfg = Config {
-            ignore_drag_with_alt: true,
-            ignore_drag_with_win: true,
-            reinstall_hooks: false,
-            ..Config::default()
-        };
-        let map = cfg.to_property_map();
-        assert_eq!(map.get(keys::IGNORE_DRAG_WITH_SHIFT).map(String::as_str), Some("false"));
-        assert_eq!(map.get(keys::IGNORE_DRAG_WITH_ALT).map(String::as_str), Some("true"));
-        assert_eq!(map.get(keys::REINSTALL_HOOKS).map(String::as_str), Some("false"));
-        assert_eq!(Config::from_property_map(&map, UiLanguage::En).0, cfg);
-    }
-
-    #[test]
-    fn custom_accel_table_validation_covers_all_cases() {
-        let parse = |t: Option<&str>, m: Option<&str>| {
-            let mut map = BTreeMap::new();
-            if let Some(v) = t {
-                map.insert(keys::CUSTOM_ACCEL_THRESHOLD.into(), v.into());
-            }
-            if let Some(v) = m {
-                map.insert(keys::CUSTOM_ACCEL_MULTIPLIER.into(), v.into());
-            }
-            Config::from_property_map(&map, UiLanguage::En).1
-        };
-
-        assert_eq!(parse(Option::None, Option::None), CustomTableState::NotWritten);
-        assert_eq!(parse(Some(","), Some(", ")), CustomTableState::NotWritten);
-        assert_eq!(
-            parse(Some("1, 2"), Option::None),
-            CustomTableState::Invalid(CustomTableError::MissingPair)
-        );
-        assert_eq!(
-            parse(Option::None, Some("1.0")),
-            CustomTableState::Invalid(CustomTableError::MissingPair)
-        );
-        assert_eq!(
-            parse(Some("1, abc"), Some("1.0, 2.0")),
-            CustomTableState::Invalid(CustomTableError::ParseError)
-        );
-        assert_eq!(
-            parse(Some("1, 2, 3"), Some("1.0, 2.0")),
-            CustomTableState::Invalid(CustomTableError::LengthMismatch)
-        );
-        assert_eq!(
-            parse(Some("1, 2, 2"), Some("1.0, 2.0, 3.0")),
-            CustomTableState::Invalid(CustomTableError::InvalidThresholds)
-        );
-        assert_eq!(
-            parse(Some("-1, 2"), Some("1.0, 2.0")),
-            CustomTableState::Invalid(CustomTableError::InvalidThresholds)
-        );
-        assert_eq!(
-            parse(Some("1, 5"), Some("1.0, NaN")),
-            CustomTableState::Invalid(CustomTableError::InvalidMultipliers)
-        );
-        assert_eq!(
-            parse(Some("1, 5"), Some("1.0, Infinity")),
-            CustomTableState::Invalid(CustomTableError::InvalidMultipliers)
-        );
-        assert_eq!(
-            parse(Some("1, 5"), Some("1.0, -0.5")),
-            CustomTableState::Invalid(CustomTableError::InvalidMultipliers)
-        );
-        assert_eq!(
-            parse(Some("0, 5, 10"), Some("0.5, 1.5, 3")),
-            CustomTableState::Loaded {
-                thresholds: vec![0, 5, 10],
-                multipliers: vec![0.5, 1.5, 3.0],
-            }
-        );
-    }
-
-    #[test]
-    fn a_custom_table_is_written_with_the_decimal_points_and_read_back() {
-        let (t, m) = format_custom_table(&[0, 5, 10], &[1.0, 2.5, 0.1 + 0.2]);
-        assert_eq!(t, "0, 5, 10");
-        assert_eq!(m, "1.0, 2.5, 0.30000000000000004");
-        let map = BTreeMap::from([
-            (keys::CUSTOM_ACCEL_THRESHOLD.to_owned(), t),
-            (keys::CUSTOM_ACCEL_MULTIPLIER.to_owned(), m),
-        ]);
-        assert_eq!(
-            Config::from_property_map(&map, UiLanguage::En).1,
-            CustomTableState::Loaded {
-                thresholds: vec![0, 5, 10],
-                multipliers: vec![1.0, 2.5, 0.1 + 0.2],
-            }
+            read(json!([0, 5]), json!([0.5, 3])),
+            CustomTableState::Loaded { thresholds: vec![0, 5], multipliers: vec![0.5, 3.0] }
         );
         assert_eq!(multiplier_text(1e21), "1000000000000000000000.0");
         assert_eq!(multiplier_text(-0.0), "0.0");
-        assert_eq!(check_custom_table(&[1, 2], &[1.0]), Some(CustomTableError::LengthMismatch));
         assert_eq!(check_custom_table(&[], &[]), None);
     }
 }

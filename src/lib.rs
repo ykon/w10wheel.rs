@@ -1,9 +1,11 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("This crate targets 64-bit x86 Windows.");
 
+mod atomic_file;
 pub mod autostart;
 pub mod cli;
 pub mod config;
+pub mod config_store;
 pub mod device_settings;
 pub mod devices;
 mod hscroll;
@@ -11,13 +13,14 @@ pub mod inertia;
 pub mod ipc;
 pub mod locale;
 pub mod notch_sound;
+mod old_settings;
 pub mod program_list;
 pub mod program_settings;
-pub mod properties;
 mod raw_devices;
 pub mod remap;
 pub mod scroll;
 pub mod sender;
+pub mod settings;
 pub mod trigger;
 pub mod update_check;
 mod win32;
@@ -32,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use device_settings::DeviceEntries;
 use devices::ConnectedDevice;
-pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMap, ProgramMatcher};
+pub use program_list::{ListKind, ProgramList, ProgramMap, ProgramMatcher};
 pub use program_settings::{Overrides, ScrollSettings, SettingUses};
 pub use raw_devices::product_name;
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
@@ -633,7 +636,7 @@ impl EngineControl {
         self.send(Command::Config(Box::new(config)))
     }
 
-    /// The properties loaded (Reload, switching, adding, deleting or resetting them): applied, the
+    /// A profile loaded (Reload, switching, adding, deleting or resetting it): applied, the
     /// keyboard hook installed again, and a scroll in progress ended. load: the number of this load,
     /// told with a failure of the hook since (HookFailure::load).
     pub fn load_config(&self, config: EngineConfig, load: u32) -> io::Result<()> {

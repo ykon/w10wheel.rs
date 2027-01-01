@@ -31,7 +31,7 @@ pub(crate) struct Message {
     pub buttons: Vec<String>,
     /// A check box under the text (e.g. "Don't ask again"), checked or not at first
     pub check: Option<(String, bool)>,
-    /// A text to type (e.g. the name of new properties), with its first value
+    /// A text to type (e.g. the name of a new profile), with its first value
     pub input: Option<String>,
 }
 
@@ -81,11 +81,20 @@ pub(crate) fn init(cx: &mut App) {
 
 thread_local! {
     static SHOWN: Cell<usize> = const { Cell::new(0) };
+    /// The window of the last one shown
+    static LAST: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
 }
 
 /// Whether a dialog is shown (or being opened)
 pub(crate) fn is_shown() -> bool {
     SHOWN.get() > 0
+}
+
+/// Brings the dialog shown to the front, if one is
+pub(crate) fn bring_to_front(cx: &mut App) {
+    if let Some(handle) = LAST.get() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
 }
 
 /// Counts a dialog as shown until it is dropped with it. Also held by a task that will show one: it
@@ -144,6 +153,7 @@ fn open(cx: &mut App, message: Message, sender: async_channel::Sender<Answer>) {
     };
     let shown = Shown::new();
     gpui_kit::open_window(options, cx, move |window, cx| {
+        LAST.set(Some(window.window_handle()));
         crate::gui::sync_theme(Some(window), cx);
         cx.new(|cx| {
             let focus = cx.focus_handle();

@@ -128,9 +128,13 @@ impl HostWindow {
     }
 
     /// The commands (--sendExit...) taken from now on: once all is ready. Not fatal: W10Wheel
-    /// runs without them. find_profile: see ipc::CommandWindow::create.
-    pub(crate) fn take_commands(&mut self, find_profile: impl Fn(&str) -> Option<String> + 'static) {
-        self._commands = ipc::CommandWindow::create(self.hwnd as usize, find_profile).ok();
+    /// runs without them. find_profile, can_reload: see ipc::CommandWindow::create.
+    pub(crate) fn take_commands(
+        &mut self,
+        find_profile: impl Fn(&str) -> Option<String> + 'static,
+        can_reload: impl Fn() -> bool + 'static,
+    ) {
+        self._commands = ipc::CommandWindow::create(self.hwnd as usize, find_profile, can_reload).ok();
     }
 
     /// The window the hook thread reports to (EngineControl::watch_scroll)

@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::core::w;
 
 use crate::cli::RESTART_ADMIN_ARG;
-use crate::properties::PROGRAM_NAME;
+use crate::settings::PROGRAM_NAME;
 use crate::win32::{self, ComApartment};
 
 /// An error of Task Scheduler, of the registry (a windows::core::Error: its HRESULT and the
@@ -301,7 +301,7 @@ fn escape_xml(s: &str) -> String {
 /// started on battery too (DisallowStartIfOnBatteries is true by default), never stopped (the
 /// default ExecutionTimeLimit of 72 hours would end W10Wheel), at the normal priority (7 by default:
 /// a lower I/O and memory priority; W10Wheel sets its CPU priority itself), and not started again
-/// if it is running. No arguments: the Default properties, as W10Wheel started by hand. Started 10
+/// if it is running. No arguments: the Default profile, as W10Wheel started by hand. Started 10
 /// seconds after sign-in (about when Windows starts the Startup and Run items): its hooks installed
 /// after those of the programs started at sign-in, they are called first (the last installed low
 /// level hook is called first), and the taskbar is ready for the tray icon. user: the SID of the
@@ -1418,7 +1418,7 @@ mod tests {
             assert_eq!(element(&xml, name), value, "{name}");
         }
         assert_eq!(xml.matches(&format!("<UserId>{sid}</UserId>")).count(), 2);
-        // No arguments: the Default properties
+        // No arguments: the Default profile
         assert!(!xml.contains("<Arguments>"));
 
         // As Task Scheduler reads it

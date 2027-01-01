@@ -6,6 +6,9 @@ use super::HookDecision::{Pass, Suppress};
 use super::MouseButton::{Left, Middle, Right, X1, X2};
 use super::*;
 use crate::remap::MappingStopped;
+use crate::settings::Document;
+
+use serde_json::{Value, json};
 
 /// What the host tells of the devices, and the inputs in the queue
 #[derive(Default)]
@@ -42,6 +45,7 @@ fn flag(button: MouseButton, is_down: bool) -> u16 {
 struct Rig {
     engine: TriggerEngine,
     host: MockHost,
+    settings: Document,
 }
 
 impl Rig {
@@ -51,7 +55,7 @@ impl Rig {
 
     fn with(trigger: Trigger, edit: impl FnOnce(&mut Config)) -> Self {
         let (engine, _, host) = engine_with(trigger, edit);
-        let mut rig = Self { engine, host };
+        let mut rig = Self { engine, host, settings: Document::default() };
         rig.connect(BALL);
         rig.connect(MOUSE);
         rig
@@ -93,18 +97,17 @@ impl Rig {
         self.engine.on_device_removed(device, &mut self.host);
     }
 
-    fn change(&mut self, change: impl FnOnce(&mut DeviceEntries)) {
-        let mut entries = self.engine.device_settings.clone();
-        change(&mut entries);
-        self.engine.set_device_settings(entries, &mut self.host);
+    fn change(&mut self, change: impl FnOnce(&mut Document)) {
+        change(&mut self.settings);
+        self.engine.set_device_settings(self.settings.devices(), &mut self.host);
         self.look_up();
     }
 
     fn exclude(&mut self, devices: &[usize]) {
-        self.change(|entries| {
-            *entries = DeviceEntries::default();
+        self.change(|settings| {
+            *settings = Document::default();
             for device in devices {
-                entries.set_scroll(&id(*device), false);
+                settings.set_scroll(&id(*device), false);
             }
         });
     }
@@ -118,8 +121,8 @@ impl Rig {
         self.look_up();
     }
 
-    fn set_devices(&mut self, lines: &[String]) {
-        self.change(|entries| *entries = DeviceEntries::parse(lines));
+    fn set_devices(&mut self, devices: &Value) {
+        self.change(|settings| *settings = Document::of_devices(devices));
     }
 
     // The input
@@ -735,7 +738,7 @@ fn the_same_button_pressed_on_both_leaves_nothing_pressed() {
 #[test]
 fn a_device_turned_off_or_on_ends_scroll_mode_and_the_wait() {
     let mut rig = Rig::filtering(Trigger::Middle);
-    let set = |rig: &mut Rig, scroll| rig.change(|entries| entries.set_scroll(&id(BALL), scroll));
+    let set = |rig: &mut Rig, scroll| rig.change(|settings| settings.set_scroll(&id(BALL), scroll));
     rig.down_by(BALL, Middle, 1000);
     set(&mut rig, false);
     assert!(!rig.is_scrolling());
@@ -1010,16 +1013,21 @@ fn the_button_pressed_now_is_not_released_for_a_press_that_ended_while_not_told_
 
 // The mappings of the devices
 
-fn lines(device: usize, settings: &[&str]) -> Vec<String> {
-    std::iter::once(format!("[{}]", id(device))).chain(settings.iter().map(|s| (*s).to_owned())).collect()
+/// The devices of the settings file: only this one
+fn only(device: usize, scroll: bool, mapping: &[(&str, &str)]) -> Value {
+    let mut entry = json!({ "id": id(device), "scroll": scroll });
+    for (key, value) in mapping {
+        entry[*key] = json!(value);
+    }
+    json!([entry])
 }
 
 /// Right and Middle exchanged on the ball, X1 a right click on the others
-fn ball_own() -> Vec<String> {
-    lines(BALL, &["remap=own", "right=Middle", "middle=Right"])
+fn ball_own() -> Value {
+    only(BALL, true, &[("remap", "own"), ("right", "Middle"), ("middle", "Right")])
 }
 
-fn remapping(trigger: Trigger, devices: &[String]) -> Rig {
+fn remapping(trigger: Trigger, devices: &Value) -> Rig {
     let mut rig = Rig::new(trigger);
     rig.set_common(true, &[(X1, Right)]);
     rig.set_devices(devices);
@@ -1043,7 +1051,7 @@ fn raw_input_is_received_always_while_a_device_has_no_common_mapping_only_when_a
     rig.set_common(true, &[]);
     assert_eq!(rig.registration(), Always);
     // The device that is not remapped, and nothing else is
-    rig.set_devices(&lines(BALL, &["remap=none"]));
+    rig.set_devices(&only(BALL, true, &[("remap", "none")]));
     assert_eq!(rig.registration(), Off);
     rig.set_common(true, &[(X1, Right)]);
     assert_eq!(rig.registration(), Always);
@@ -1070,7 +1078,7 @@ fn each_device_has_its_mapping_used_in_turn() {
     assert_eq!(rig.down_by(0, X1, 6000), Suppress);
     assert_eq!(rig.up_by(0, X1, 6050), Suppress);
     // Not remapped
-    rig.set_devices(&lines(BALL, &["remap=none"]));
+    rig.set_devices(&only(BALL, true, &[("remap", "none")]));
     assert_eq!(rig.down_by(BALL, X1, 7000), Pass);
     assert_eq!(rig.up_by(BALL, X1, 7050), Pass);
 }
@@ -1090,7 +1098,7 @@ fn the_up_releases_what_the_down_sent_whichever_device_it_is_taken_for() {
 
 #[test]
 fn a_click_held_back_by_the_double_trigger_is_resent_by_the_mapping_of_its_device() {
-    let swapped = lines(BALL, &["remap=own", "left=Right", "right=Left"]);
+    let swapped = only(BALL, true, &[("remap", "own"), ("left", "Right"), ("right", "Left")]);
     let mut rig = remapping(Trigger::Lr, &swapped);
     // By a move, of the other one too
     rig.down_by(BALL, Left, 1000);
@@ -1112,7 +1120,7 @@ fn a_click_held_back_by_the_double_trigger_is_resent_by_the_mapping_of_its_devic
     assert_eq!(rig.sent(), [(Left, true), (Left, false)]);
     // By the mapping applied meanwhile
     rig.down_by(BALL, Left, 5000);
-    let applied = DeviceEntries::parse(lines(BALL, &["remap=own", "left=Middle", "x1=Left"]));
+    let applied = DeviceEntries::read(&only(BALL, true, &[("remap", "own"), ("left", "Middle"), ("x1", "Left")]));
     rig.engine.set_mappings(rig.engine.remap, applied, &mut rig.host);
     rig.engine.on_poll_timeout(&mut rig.host);
     assert_eq!(rig.sent(), [(Middle, true)]);
@@ -1136,7 +1144,7 @@ fn the_click_of_a_drag_trigger_is_resent_by_the_mapping_of_its_device() {
 
 #[test]
 fn a_device_not_used_for_scrolling_is_remapped_too() {
-    let mut rig = remapping(Trigger::Middle, &lines(MOUSE, &["scroll=false", "remap=own", "middle=X1"]));
+    let mut rig = remapping(Trigger::Middle, &only(MOUSE, false, &[("remap", "own"), ("middle", "X1")]));
     rig.down_by(MOUSE, Middle, 1000);
     assert!(!rig.is_scrolling());
     rig.up_by(MOUSE, Middle, 1100);
@@ -1166,7 +1174,7 @@ fn with_raw_input_that_cannot_be_registered_all_the_devices_have_the_common_mapp
 
 #[test]
 fn a_trigger_that_takes_the_left_button_of_a_device_stops_only_its_mapping() {
-    let mut rig = remapping(Trigger::None, &lines(BALL, &["remap=own", "left=Middle", "middle=Left"]));
+    let mut rig = remapping(Trigger::None, &only(BALL, true, &[("remap", "own"), ("left", "Middle"), ("middle", "Left")]));
     let set_trigger = |rig: &mut Rig, trigger| {
         let mut config = rig.engine.config.clone();
         config.trigger.first_trigger = trigger;
@@ -1184,11 +1192,11 @@ fn a_trigger_that_takes_the_left_button_of_a_device_stops_only_its_mapping() {
     rig.up_by(MOUSE, X1, 2300);
     assert_eq!(rig.sent(), [(Right, true), (Right, false)]);
     // Left to a device not used for scrolling
-    rig.change(|entries| entries.set_scroll(&id(BALL), false));
+    rig.change(|settings| settings.set_scroll(&id(BALL), false));
     assert_eq!(rig.stopped(BALL), None);
     rig.down_by(BALL, Middle, 3000);
     // Used for scrolling again: what it holds is released
-    rig.change(|entries| entries.set_scroll(&id(BALL), true));
+    rig.change(|settings| settings.set_scroll(&id(BALL), true));
     assert_eq!(rig.sent(), [(Left, true), (Left, false)]);
     set_trigger(&mut rig, Trigger::Lr);
     assert_eq!(rig.stopped(BALL), None);

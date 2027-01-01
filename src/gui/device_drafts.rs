@@ -64,11 +64,6 @@ impl Drafts {
         self.devices.retain(|(of, _)| !same_id(of, id));
     }
 
-    /// Those of all the devices given up, or applied
-    pub fn remove_devices(&mut self) {
-        self.devices.clear();
-    }
-
     // The mapping shown
 
     pub fn choice(&self, maps: &RemapMaps) -> RemapChoice {
@@ -133,7 +128,7 @@ impl Drafts {
         self.devices.iter().any(|(of, draft)| {
             same_id(of, id)
                 && match maps.device(id) {
-                    Some(device) => device.has_invalid_value || draft.mapping() != device.mapping,
+                    Some(device) => device.has_invalid_target || draft.mapping() != device.mapping,
                     None => draft.choice != RemapChoice::Common,
                 }
         })
@@ -159,6 +154,7 @@ impl Drafts {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
     use w10wheel::MouseButton::{Left, Middle, Right, X1, X2};
     use w10wheel::config::Trigger;
     use w10wheel::device_settings::DeviceEntries;
@@ -168,10 +164,10 @@ mod tests {
     const BALL: &str = "HID\\VID_0001";
     const MOUSE: &str = "HID\\VID_0002";
 
-    fn maps(devices: &str) -> RemapMaps {
+    fn maps(devices: Value) -> RemapMaps {
         let mut common = RemapConfig::new(true, RemapTargets::default());
         common.set_target(X1, RemapTarget::Button(Right));
-        RemapMaps::of(common, &DeviceEntries::parse(devices.lines()), Trigger::Lr)
+        RemapMaps::of(common, &DeviceEntries::read(&devices), Trigger::Lr)
     }
 
     fn drafts(maps: &RemapMaps) -> Drafts {
@@ -182,7 +178,7 @@ mod tests {
 
     #[test]
     fn an_own_mapping_starts_as_the_common_one_is_now_and_is_kept_by_the_other_choices() {
-        let maps = maps("");
+        let maps = maps(json!([]));
         let mut drafts = drafts(&maps);
         drafts.set_target(X2, RemapTarget::Button(Left), &maps);
         let common = drafts.targets(&maps);
@@ -210,7 +206,7 @@ mod tests {
 
     #[test]
     fn a_mapping_changed_back_is_not_a_change() {
-        let maps = maps(&format!("[{BALL}]\nremap=own\nleft=Right\nright=Left"));
+        let maps = maps(json!([{ "id": BALL, "remap": "own", "left": "Right", "right": "Left" }]));
         let mut drafts = drafts(&maps);
         assert!(!drafts.is_changed(&maps));
         // In another case
@@ -236,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_device_not_valid_in_the_file_is_changed_once_it_is_touched() {
-        let maps = maps(&format!("[{BALL}]\nremap=own\nleft=what"));
+        let maps = maps(json!([{ "id": BALL, "remap": "own", "left": "what" }]));
         let mut drafts = drafts(&maps);
         drafts.select(Some(BALL.into()));
         assert!(!drafts.is_changed(&maps));

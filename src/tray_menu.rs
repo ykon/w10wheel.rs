@@ -1,6 +1,6 @@
-//! The menu of the tray icon as it is when it opens: gpui-tray keeps a menu made before, but the
-//! files of the properties may have been added or deleted since, and whether they can be switched
-//! changes with the windows open. gpui-tray tells nothing of the opening: the click that opens the
+//! The menu of the tray icon as it is when it opens: gpui-tray keeps a menu made before, but
+//! profiles may have been added or deleted since, and whether they can be switched changes with the
+//! windows open. gpui-tray tells nothing of the opening: the click that opens the
 //! menu is taken here from its hidden window (subclassed), the menu made again (HostEvent::TrayMenu:
 //! the window procedure has no access to the App), then the click given to it (show).
 

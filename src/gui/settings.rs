@@ -1,4 +1,4 @@
-//! The settings window: the properties above (switch, add, delete, open the folder, reload), the
+//! The settings window: the profile above (switch, add, delete, open the folder, reload), the
 //! pages (gpui-component's Settings: the list of the pages, a search), and below them Reset to
 //! defaults and whether the changes are saved. A change is applied and stored at once. Dark or
 //! light as Windows, followed while open.
@@ -20,11 +20,11 @@ use w10wheel::locale::{
     LATEST_RELEASE_URL, PROJECT_URL, device_remap_paused_text, format_custom_table_status, readme_url, remap_paused_text, store_status_key, tr,
     update_state_text,
 };
-use w10wheel::properties::{DEFAULT_PROFILE, validate_new_profile_name};
 use w10wheel::locale::profile_name_error_key;
 use w10wheel::remap::RemapState;
+use w10wheel::settings::DEFAULT_PROFILE;
 use w10wheel::update_check::{self, UpdateState};
-use w10wheel::{ListKind, SettingUses, ipc, is_process_elevated, notch_sound, set_process_priority};
+use w10wheel::{ListKind, SettingUses, is_process_elevated, notch_sound, set_process_priority};
 
 use super::dialog::{self, Level, Message};
 use gpui_kit::component::group_box::GroupBoxVariant;
@@ -32,10 +32,10 @@ use super::fields::{
     Cards, Note, check, check_setting, choice, config, explanation, keyed, note, note_element, number, radios, slider,
 };
 use super::switch::Switch;
-use super::{custom_table, lists};
+use super::{custom_table, lists, windows_picker};
 use crate::app::{
-    AppState, PROGRAM_VERSION, autostart_status, exe_path, mutate_config, on_settings_changed, restart_admin,
-    restarting_admin, show_error, show_properties_read_error, store_config, unsaved_loss,
+    AppState, PROGRAM_VERSION, autostart_status, exe_path, is_reload_blocked, mutate_config, on_settings_changed,
+    reload_settings, restart_admin, restarting_admin, show_error, show_load_error, store_config,
 };
 
 const PAGE_TITLES: [&str; 6] = [
@@ -298,9 +298,7 @@ pub(crate) fn on_window_closed(cx: &mut App, closed: WindowId) {
     if cx.global::<AppState>().settings.is_some_and(|handle| handle.window_id() == closed) {
         lists::close_choosers(cx);
         custom_table::close(cx);
-        if cx.global::<AppState>().store.has_unsaved_changes() {
-            store_config(cx);
-        }
+        store_config(cx);
     }
     custom_table::on_window_closed(cx, closed);
 }
@@ -366,19 +364,20 @@ pub(crate) fn shown_profile_name(lang: UiLanguage, name: &str) -> String {
     if name == DEFAULT_PROFILE { tr(lang, "Default").to_owned() } else { name.to_owned() }
 }
 
-// The properties: the selected ones, and the buttons to change them
+// The profile: the selected one, and the buttons to change it. None is added or deleted while the
+// settings file cannot be read (the change could not be stored).
 fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
     let store = &cx.global::<AppState>().store;
     let selected = store.selected_profile().to_owned();
     let names = store.profile_names();
-    let has_dir = store.dir().is_some();
+    let (has_dir, is_loaded) = (store.dir().is_some(), store.is_loaded());
     h_flex()
         .gap_2()
         .px_4()
         .py_2()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().text_sm().child(tr(lang, "Properties")))
+        .child(div().text_sm().child(tr(lang, "Profile")))
         .child(
             Button::new("profile")
                 .label(shown_profile_name(lang, &selected))
@@ -402,7 +401,7 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
                 .icon(IconName::Plus)
                 .label(tr(lang, "Add"))
                 .ghost()
-                .disabled(!has_dir)
+                .disabled(!is_loaded)
                 .on_click(|_, _, cx| add_profile(cx)),
         )
         .child(
@@ -410,7 +409,7 @@ fn profile_bar(lang: UiLanguage, cx: &App) -> impl IntoElement {
                 .icon(IconName::Delete)
                 .label(tr(lang, "Delete"))
                 .ghost()
-                .disabled(store.selected_profile() == DEFAULT_PROFILE)
+                .disabled(!is_loaded || store.selected_profile() == DEFAULT_PROFILE)
                 .on_click(|_, _, cx| delete_profile(cx)),
         )
         .child(div().flex_1())
@@ -743,7 +742,7 @@ impl SettingsView {
 
         // Neither trigger: nothing starts scroll mode; or the mouse trigger pauses the remapping,
         // else that of a device (as .NET: only as administrator, where it works)
-        let maps = cx.global::<AppState>().remap_maps();
+        let maps = cx.global::<AppState>().store.remap_maps();
         let remap_paused = match maps.common_state() {
             _ if !is_process_elevated() => None,
             RemapState::Paused(button) => Some(remap_paused_text(lang, button)),
@@ -1378,61 +1377,24 @@ fn autostart_note(status: &Option<Result<Status, String>>) -> (Note, &'static st
     }
 }
 
-// The properties
+// The profiles
 
-/// The settings of the selected properties are stored first. If some could not be, switching loses
-/// them, which is asked. Else switched at once: of the commands taken together, the last one stays.
+/// The settings of the selected profile are stored first: those that cannot be are with the next change.
+/// Only to a profile that is there: the file may have been read again since the names were listed.
 pub(crate) fn switch_profile(cx: &mut App, target: String) {
     let state = cx.global_mut::<AppState>();
-    if target == state.store.selected_profile() {
-        return;
-    }
-    let _ = state.store.store();
-    let lang = state.lang();
-    let from = state.store.selected_profile().to_owned();
-    let Some(message) = unsaved_loss(state, "Switching loses the changes that could not be saved.") else {
-        load_profile(cx, &target);
-        return;
-    };
-    // Why they could not be stored (maybe known only now) is shown in the settings window
-    cx.refresh_windows();
-    // From now until the switch is over: a command taken with this one is not to ask too
-    let shown = dialog::Shown::new();
-    cx.spawn(async move |cx| {
-        let answer = dialog::ask(cx, message.buttons([tr(lang, "Switch"), tr(lang, "Cancel")])).await;
-        cx.update(|cx| {
-            // Not if the exit was asked during the question
-            if answer.button == Some(0) && !ipc::is_exit_requested() && same_profile(cx, &from) {
-                load_profile(cx, &target);
-            }
-        });
-        drop(shown);
-    })
-    .detach();
-}
-
-/// The properties switched to, or why they cannot be read (nothing changes then)
-fn load_profile(cx: &mut App, name: &str) {
-    let state = cx.global_mut::<AppState>();
-    let result = state.store.switch_profile(name);
-    if result.is_ok() {
+    if target != state.store.selected_profile() && state.store.switch_profile(&target) {
         state.apply_load();
     }
     on_settings_changed(cx);
-    if let Err(error) = result {
-        show_properties_read_error(cx, name, &error.to_string());
-    }
 }
 
 fn add_profile(cx: &mut App) {
     let state = cx.global::<AppState>();
     let lang = state.lang();
-    let Some(dir) = state.store.dir().map(std::path::Path::to_path_buf) else {
-        return;
-    };
-    // A copy of these: not of others switched to meanwhile
+    // A copy of this one: not of another switched to meanwhile
     let from = state.store.selected_profile().to_owned();
-    // From now until it is done: not switched to others by a command just before the question
+    // From now until it is done: not switched to another by a command just before the question
     let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
         let _shown = shown;
@@ -1441,7 +1403,7 @@ fn add_profile(cx: &mut App) {
         // Asked again with why the name cannot be used
         loop {
             let detail = error.map_or(String::new(), |key| tr(lang, key).to_owned());
-            let message = Message::new(Level::Question, tr(lang, "Properties Name"), detail)
+            let message = Message::new(Level::Question, tr(lang, "Profile Name"), detail)
                 .buttons([tr(lang, "OK"), tr(lang, "Cancel")])
                 .input(name.clone());
             let answer = dialog::ask(cx, message).await;
@@ -1449,7 +1411,7 @@ fn add_profile(cx: &mut App) {
                 return;
             }
             name = answer.text;
-            match validate_new_profile_name(&dir, &name) {
+            match cx.update(|cx| cx.global::<AppState>().store.validate_new_profile_name(&name)) {
                 Ok(()) => break,
                 Err(e) => error = Some(profile_name_error_key(e)),
             }
@@ -1465,7 +1427,7 @@ fn add_profile(cx: &mut App) {
             }
             on_settings_changed(cx);
             if let Err(error) = result {
-                show_error(cx, tr(lang, "Add Properties"), &error.to_string());
+                show_error(cx, tr(lang, "The changes could not be saved"), &error.to_string());
             }
         });
     })
@@ -1479,14 +1441,14 @@ fn delete_profile(cx: &mut App) {
     if selected == DEFAULT_PROFILE {
         return;
     }
-    // As the .NET version: the question, then which properties
+    // As the .NET version: the question, then which profile
     let message = Message::new(
         Level::Warning,
-        tr(lang, "Delete these properties?"),
-        format!("{}: {selected}", tr(lang, "Properties")),
+        tr(lang, "Delete this profile?"),
+        format!("{}: {selected}", tr(lang, "Profile")),
     )
     .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
-    // From now until it is done: not switched to others by a command just before the question
+    // From now until it is done: not switched to another by a command just before the question
     let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
         let _shown = shown;
@@ -1495,34 +1457,32 @@ fn delete_profile(cx: &mut App) {
         }
         cx.update(|cx| {
             let state = cx.global_mut::<AppState>();
-            let result = state.store.delete_profile(&selected);
+            let result = state.store.delete_profile();
             if result.is_ok() {
                 state.apply_load();
             }
             on_settings_changed(cx);
             if let Err(error) = result {
-                show_error(cx, tr(lang, "Delete Properties"), &error.to_string());
+                show_error(cx, tr(lang, "The changes could not be saved"), &error.to_string());
             }
         });
     })
     .detach();
 }
 
+/// What is open (a question, the custom table...) is for the settings in use: brought to the front instead
 fn reload(cx: &mut App) {
-    let state = cx.global_mut::<AppState>();
-    let name = state.store.selected_profile().to_owned();
-    let result = state.store.reload();
-    if result.is_ok() {
-        state.apply_load();
-    }
-    on_settings_changed(cx);
-    if let Err(error) = result {
-        show_properties_read_error(cx, &name, &error.to_string());
+    if is_reload_blocked() {
+        custom_table::bring_to_front(cx);
+        windows_picker::bring_to_front(cx);
+        dialog::bring_to_front(cx);
+    } else if !reload_settings(cx) {
+        show_load_error(cx);
     }
 }
 
-/// The properties are still those of before a question or a picker (the windows are not modal:
-/// they can be switched meanwhile). Else what was asked for them is not done to others.
+/// The profile is still that of before a question or a picker (the windows are not modal: it can be
+/// switched meanwhile). Else what was asked for it is not done to another.
 pub(crate) fn same_profile(cx: &App, profile: &str) -> bool {
     cx.global::<AppState>().store.selected_profile() == profile
 }
@@ -1531,15 +1491,15 @@ fn reset_defaults(cx: &mut App) {
     let state = cx.global::<AppState>();
     let lang = state.lang();
     let selected = state.store.selected_profile().to_owned();
-    // That the language and the custom table are kept (as the Java version), and which properties
+    // That the language and the custom table are kept (as the Java version), and which profile
     let shown = shown_profile_name(lang, &selected);
     let message = Message::new(
         Level::Warning,
         tr(lang, "Reset all the settings to their defaults?"),
-        format!("{}\n{}: {shown}", tr(lang, "The language and the custom table are kept."), tr(lang, "Properties")),
+        format!("{}\n{}: {shown}", tr(lang, "The language and the custom table are kept."), tr(lang, "Profile")),
     )
     .buttons([tr(lang, "Reset to defaults"), tr(lang, "Cancel")]);
-    // From now until it is done: not switched to others by a command just before the question
+    // From now until it is done: not switched to another by a command just before the question
     let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
         let _shown = shown;
@@ -1548,12 +1508,9 @@ fn reset_defaults(cx: &mut App) {
         }
         cx.update(|cx| {
             let state = cx.global_mut::<AppState>();
-            let result = state.store.reset_to_defaults();
+            state.store.reset_to_defaults();
             state.apply_load();
             on_settings_changed(cx);
-            if let Err(error) = result {
-                show_error(cx, tr(lang, "Reset to defaults"), &error.to_string());
-            }
         });
     })
     .detach();

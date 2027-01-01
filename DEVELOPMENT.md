@@ -23,17 +23,18 @@ W10Wheel.rs is written in Rust with GPUI ([GPUI Kit](https://github.com/longbrid
 |---|---|
 | `src/` | The program, with its unit tests |
 | `src/gui/` | The dialogs |
+| `tests/settings-samples/` | The samples of the settings file for the tests, shared with the Java and .NET versions |
 | `assets/` | The icons and the resource script |
 | `build/` | The packaging script, the installer (Inno Setup) and the template of `Library.txt` |
 | `dist/release-notes/` | The release notes of each version |
 | `target/` | The output of cargo (not in Git) |
 | `artifacts/` | The output of the packaging script (not in Git) |
 
-W10Wheel also has a [Java version](https://github.com/ykon/w10wheel) and a [.NET version](https://github.com/ykon/w10wheel.net). They share the settings files, the commands (`--sendPause` and so on), the lock file that prevents a second instance, and the name of the auto start task, so changes to any of these must be made in all three.
+W10Wheel also has a [Java version](https://github.com/ykon/w10wheel) and a [.NET version](https://github.com/ykon/w10wheel.net). They share the settings file (`.W10Wheel.json`; its samples in `tests/settings-samples/` are the same in the three repositories), the commands (`--sendPause` and so on), the lock file that prevents a second instance, and the name of the auto start task, so changes to any of these must be made in all three.
 
 How the code is organized:
 
-- `src/lib.rs` is the library: the hooks, the triggers, the scrolling and the settings files. `src/main.rs` is the executable built on it, with the tray icon (`src/app.rs`) and the dialogs (`src/gui/`).
+- `src/lib.rs` is the library: the hooks, the triggers, the scrolling and the settings file (`src/settings.rs`). `src/main.rs` is the executable built on it, with the tray icon (`src/app.rs`) and the dialogs (`src/gui/`).
 - The main thread manages the tray icon and the dialogs. The hook thread (`src/lib.rs`) owns the hooks and updates the state of the triggers. The sender thread (`src/sender.rs`) sends the simulated input.
 - The triggers call Windows through `TriggerHost` (`src/trigger.rs`), which the tests replace.
 

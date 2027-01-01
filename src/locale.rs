@@ -1,8 +1,8 @@
 use crate::config::{CustomTableError, CustomTableState, UiLanguage, multiplier_text};
-use crate::program_list::ListKind;
-use crate::properties::{ProfileNameError, StoreStatus};
+use crate::config_store::StoreStatus;
 use crate::remap::{RemapError, RemapTarget};
 use crate::sender::MouseButton;
+use crate::settings::ProfileNameError;
 use crate::update_check::UpdateState;
 
 pub const PROJECT_URL: &str = "https://github.com/ykon/w10wheel.rs";
@@ -37,15 +37,13 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Error" => "エラー",
         "Command Error" => "コマンドのエラー",
         "Default" => "デフォルト",
-        "Switch" => "切り替える",
         "Delete" => "削除",
 
         // Startup & Dialog Errors
         "W10Wheel is already running. This instance will exit." => "二重起動を検出したため終了します。",
         "The lock file could not be opened" => "ロックファイルを開けませんでした",
         "Failed to create system tray icon" => "タスクトレイのアイコンを作成できませんでした",
-        "The settings folder is not available" => "設定フォルダーを利用できません",
-        "Default properties cannot be deleted" => "既定の設定ファイルは削除できません",
+        "The default profile cannot be deleted" => "既定のプロファイルは削除できません",
         "W10Wheel is not running as administrator" => "W10Wheel は管理者として実行されていません",
         "So it won't work in the windows of some programs (those running as administrator). It's highly recommended to run it as administrator." => {
             "そのため、一部のプログラム (管理者として実行されているもの) のウィンドウでは機能しません。管理者として実行することを推奨します。"
@@ -127,48 +125,37 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Failed mouse hook install" => "マウスフックのインストールに失敗しました",
         "Failed keyboard hook install" => "キーボードフックのインストールに失敗しました",
         "Failed to restart as administrator" => "管理者として再起動できませんでした",
-        "Properties does not exist" => "設定ファイルが存在しません",
+        "The profile does not exist" => "プロファイルが存在しません",
         "Unknown Command" => "不明なコマンド",
-        "Specify the name of the properties" => "設定ファイル名を指定してください",
+        "Specify the name of the profile" => "プロファイル名を指定してください",
         "Invalid Command Argument" => "コマンド引数が不正です",
 
         // Profile Bar & Bottom Bar
-        "Properties" => "設定ファイル",
+        "Profile" => "プロファイル",
         "Add" => "追加",
         "Open Dir" => "フォルダを開く",
         "Reload" => "再読み込み",
         "Reset to defaults" => "既定値に戻す",
         "Close" => "閉じる",
         "Changes are applied and saved at once" => "変更はすぐに反映・保存されます",
-        "The properties file could not be read: changes are not saved" => {
+        "The settings file could not be read" => "設定ファイルを読み込めませんでした",
+        "The settings file could not be read: changes are not saved" => {
             "設定ファイルを読み込めませんでした (変更は保存されません)"
         }
-        "The changes could not be saved to the properties file" => {
-            "設定ファイルに保存できませんでした"
+        "The settings file is of a newer version" => "新しいバージョンの設定ファイルです",
+        "The settings file is of a newer version: changes are not saved" => {
+            "新しいバージョンの設定ファイルです (変更は保存されません)"
         }
+        "The changes could not be saved to the settings file" => "設定ファイルに保存できませんでした",
         "The changes could not be saved" => "変更を保存できませんでした",
-        "The exclusions file could not be read: changes are not saved" => {
-            "除外リストのファイルを読み込めませんでした (変更は保存されません)"
-        }
-        "The changes could not be saved to the exclusions file" => {
-            "除外リストのファイルに保存できませんでした"
-        }
-        "The properties file could not be read" => "設定ファイルを読み込めませんでした",
-        "The exclusions file could not be read" => "除外設定ファイルを読み込めませんでした",
-        "Switching loses the changes that could not be saved." => {
-            "切り替えると、保存できなかった変更は失われます。"
-        }
-        "Properties Name" => "設定ファイル名",
-        "Add Properties" => "設定ファイル追加",
-        "Delete Properties" => "設定ファイル削除",
-        "Delete these properties?" => "この設定ファイルを削除しますか？",
-        "Contains characters not allowed in file names" => {
-            "ファイル名に使えない文字が含まれています"
-        }
+        "Profile Name" => "プロファイル名",
+        "Delete this profile?" => "このプロファイルを削除しますか？",
+        "Contains characters that cannot be used" => "使えない文字が含まれています",
+        "The name is too long" => "名前が長すぎます",
         "Spaces at either end cannot be used" => "前後に空白は使えません",
         "Cannot start with --" => "先頭に -- は使えません",
         "Default cannot be used" => "Default は使えません",
-        "Properties of this name already exist" => "この名前の設定ファイルは既に存在します",
+        "A profile of this name already exists" => "この名前のプロファイルは既に存在します",
 
         // 8 Pages
         "General" => "全般",
@@ -418,26 +405,22 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Not connected" => "未接続",
         "Delete the settings of this device?" => "このデバイスの設定を削除しますか？",
         "Devices of the same model are shown as one" => "同じ機種のデバイスは1つにまとめて表示されます",
-        "The devices file could not be read: the devices cannot be changed" => {
-            "デバイスの設定のファイルを読み込めませんでした (変更できません)"
+        "The settings file could not be read: the devices cannot be changed" => {
+            "設定ファイルを読み込めませんでした (変更できません)"
         }
-        "The changes could not be saved to the devices file" => "デバイスの設定のファイルに保存できませんでした",
+        "The settings file is of a newer version: the devices cannot be changed" => {
+            "新しいバージョンの設定ファイルです (変更できません)"
+        }
         "Remapping" => "リマップ",
         "Device" => "デバイス",
         "Common mapping" => "共通のリマップ",
         "Own mapping" => "専用のリマップ",
         "No remapping" => "リマップしない",
         "Last used device: {0}" => "最後に使ったデバイス: {0}",
-        "The devices file contains invalid settings: this device is not remapped" => {
-            "デバイスの設定のファイルに不正な値があります (このデバイスはリマップされません)"
-        }
-        "The devices file could not be read: only the common mapping can be changed" => {
-            "デバイスの設定のファイルを読み込めませんでした (変更できるのは共通のリマップだけです)"
+        "The settings file contains invalid settings: this device is not remapped" => {
+            "設定ファイルに不正な値があります (このデバイスはリマップされません)"
         }
         "Nothing was applied." => "変更は何も反映されていません。",
-        "The mappings of the devices were saved and applied, but not the common mapping nor whether remapping is enabled." => {
-            "デバイス別のリマップは保存して反映しました。共通のリマップと「リマップを有効にする」の変更は反映されていません。"
-        }
         "Available only as administrator" => "管理者として実行時のみ有効です",
         "Enable button remapping" => "リマップを有効にする",
         "Left Button" => "左ボタン",
@@ -453,12 +436,8 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Apply and Close" => "適用して閉じる",
         "Discard and Close" => "破棄して閉じる",
         "Click Apply to save and activate changes" => "「適用」を押すと設定を保存して反映します",
-        "The changes could not be saved to the remap file" => "リマップ設定ファイルに保存できませんでした",
-        "The remap file could not be read: remapping is disabled" => {
-            "リマップ設定ファイルを読み込めませんでした (リマップは無効です)"
-        }
-        "The remap file contains invalid settings: remapping is disabled" => {
-            "リマップ設定ファイルに不正な値があります (リマップは無効です)"
+        "Invalid remapping in the settings file: remapping is disabled" => {
+            "設定ファイルのリマップに不正な値があります (リマップは無効です)"
         }
         "Do you want to save your changes?" => "設定した内容を保存しますか？",
         "Discard changes and close?" => "変更を破棄して閉じますか？",
@@ -477,12 +456,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "The programs that do not scroll horizontally with the horizontal wheel (e.g. Explorer)\nThe horizontal scroll is sent to their scroll bars (WM_HSCROLL)" => {
             "横ホイールで横スクロールしないプログラムです (エクスプローラーなど)\n横スクロールをスクロールバーの操作 (WM_HSCROLL) として送ります"
         }
-        "The H-Scroll Compatibility file could not be read: changes are not saved" => {
-            "横スクロール互換のファイルを読み込めませんでした (変更は保存されません)"
-        }
-        "The changes could not be saved to the H-Scroll Compatibility file" => {
-            "横スクロール互換のファイルに保存できませんでした"
-        }
 
         // The page of the settings by program
         "Program Settings" => "プログラムごとの設定",
@@ -499,12 +472,6 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Off" => "オフ",
         "Custom" => "指定する",
         "Speed" => "速度",
-        "The program settings file could not be read: changes are not saved" => {
-            "プログラムごとの設定のファイルを読み込めませんでした (変更は保存されません)"
-        }
-        "The changes could not be saved to the program settings file" => {
-            "プログラムごとの設定のファイルに保存できませんでした"
-        }
 
         _ => key,
     }
@@ -594,29 +561,9 @@ fn remap_conflict_button(lang: UiLanguage, button: MouseButton) -> &'static str 
 
 pub fn store_status_key(status: StoreStatus) -> &'static str {
     match status {
-        StoreStatus::PropertiesUnreadableNotSaved => {
-            "The properties file could not be read: changes are not saved"
-        }
-        StoreStatus::PropertiesSaveFailed => "The changes could not be saved to the properties file",
-        StoreStatus::ListUnreadableNotSaved(ListKind::Exclusions) => {
-            "The exclusions file could not be read: changes are not saved"
-        }
-        StoreStatus::ListSaveFailed(ListKind::Exclusions) => {
-            "The changes could not be saved to the exclusions file"
-        }
-        StoreStatus::ListUnreadableNotSaved(ListKind::HScroll) => {
-            "The H-Scroll Compatibility file could not be read: changes are not saved"
-        }
-        StoreStatus::ListSaveFailed(ListKind::HScroll) => {
-            "The changes could not be saved to the H-Scroll Compatibility file"
-        }
-        StoreStatus::ListUnreadableNotSaved(ListKind::Programs) => {
-            "The program settings file could not be read: changes are not saved"
-        }
-        StoreStatus::ListSaveFailed(ListKind::Programs) => {
-            "The changes could not be saved to the program settings file"
-        }
-        StoreStatus::PropertiesReadFailed => "The properties file could not be read",
+        StoreStatus::NotRead => "The settings file could not be read: changes are not saved",
+        StoreStatus::NewerVersion => "The settings file is of a newer version: changes are not saved",
+        StoreStatus::NotStored => "The changes could not be saved to the settings file",
     }
 }
 
@@ -625,8 +572,9 @@ pub fn profile_name_error_key(err: ProfileNameError) -> &'static str {
         ProfileNameError::LeadingOrTrailingSpaces => "Spaces at either end cannot be used",
         ProfileNameError::StartsWithDoubleDash => "Cannot start with --",
         ProfileNameError::ReservedDefault => "Default cannot be used",
-        ProfileNameError::InvalidChars => "Contains characters not allowed in file names",
-        ProfileNameError::AlreadyExists => "Properties of this name already exist",
+        ProfileNameError::InvalidChars => "Contains characters that cannot be used",
+        ProfileNameError::TooLong => "The name is too long",
+        ProfileNameError::AlreadyExists => "A profile of this name already exists",
     }
 }
 

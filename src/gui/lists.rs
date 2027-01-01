@@ -348,7 +348,7 @@ fn add_programs(kind: ListKind, chosen: Vec<String>, cx: &mut App) {
 
 fn add_from_window(kind: ListKind, title: &'static str, cx: &mut App) {
     let profile = cx.global::<AppState>().store.selected_profile().to_owned();
-    // From now until they are added: not switched to other properties just before the picker
+    // From now until they are added: not switched to another profile just before the picker
     let shown = dialog::Shown::new();
     cx.spawn(async move |cx| {
         let _shown = shown;
@@ -391,7 +391,7 @@ fn browse(kind: ListKind, title: &'static str, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let picked = receiver.recv().await.ok().flatten();
-        // Until they are added: not switched to other properties just before the warning
+        // Until they are added: not switched to another profile just before the warning
         let _shown = dialog::Shown::new();
         cx.update(|cx| {
             BROWSING.set(false);
