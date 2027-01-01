@@ -1,13 +1,9 @@
 use std::collections::HashMap;
-use std::fs;
-use std::io;
-use std::path::Path;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
-use crate::program_settings::{self, Overrides};
-use crate::properties::TextFile;
+use crate::program_settings::Overrides;
 use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
 use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
@@ -326,8 +322,7 @@ impl ProgramList {
     }
 }
 
-/// The lists of programs of the properties, each in a file of its own
-/// (`crate::properties::list_path`)
+/// The lists of programs of a profile
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ListKind {
     /// The programs in whose windows the triggers do nothing
@@ -340,15 +335,14 @@ pub enum ListKind {
 }
 
 impl ListKind {
-    /// In this order (e.g. the lists written by an Add of properties, their errors told)
     pub const ALL: [ListKind; 3] = [ListKind::Exclusions, ListKind::HScroll, ListKind::Programs];
 
     pub fn index(self) -> usize {
         self as usize
     }
 
-    /// The extension of its files
-    pub fn ext(self) -> &'static str {
+    /// Its name in the settings file, and the extension of its file in the older versions
+    pub(crate) fn key(self) -> &'static str {
         match self {
             ListKind::Exclusions => "exclusions",
             ListKind::HScroll => "hscroll",
@@ -356,15 +350,16 @@ impl ListKind {
         }
     }
 
-    /// Its entries when its file is not found: none excluded, none with
-    /// settings of its own; Explorer for H-Scroll Compatibility. Removed, it stays removed (its file written empty).
+    /// Its entries when it is not in the settings file: none excluded, none with settings of its own;
+    /// Explorer for H-Scroll Compatibility. Removed, it stays removed (the list is written empty).
     pub fn defaults(self) -> &'static ProgramList {
         static NONE: OnceLock<ProgramList> = OnceLock::new();
         static EXPLORER: OnceLock<ProgramList> = OnceLock::new();
         match self {
             ListKind::Exclusions | ListKind::Programs => NONE.get_or_init(ProgramList::new),
             ListKind::HScroll => EXPLORER.get_or_init(|| {
-                let dir = system_windows_dir().unwrap_or_else(|| "C:\\Windows".to_owned());
+                // As in the samples in the tests (tests/settings-samples), whatever its case is here
+                let dir = system_windows_dir().filter(|_| !cfg!(test)).unwrap_or_else(|| "C:\\Windows".to_owned());
                 ProgramList::from_lines([format!("{dir}\\explorer.exe")])
             }),
         }
@@ -378,47 +373,9 @@ fn system_windows_dir() -> Option<String> {
     (len > 0 && len < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
-/// A list of programs in a file of its own, a line each (`ListKind::Programs`: with their settings,
-/// crate::program_settings)
-pub struct ProgramListFile;
-
-impl ProgramListFile {
-    /// Its lines (the spaces at the ends and the empty lines dropped). Not found: the defaults of
-    /// the list (an empty file: none). Another error (e.g. locked) is returned.
-    pub fn read(path: &Path, kind: ListKind) -> io::Result<ProgramList> {
-        match TextFile::read(path) {
-            Ok(file) => Ok(match kind {
-                ListKind::Programs => program_settings::parse(&file.lines),
-                ListKind::Exclusions | ListKind::HScroll => ProgramList::from_lines(file.lines),
-            }),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(kind.defaults().clone()),
-            Err(err) => Err(err),
-        }
-    }
-
-    /// Written whole (a write that fails leaves the file as it was), or deleted when the list is
-    /// its defaults (not found: the defaults; none for the excluded programs). A symbolic link is
-    /// written instead: it stays a link, as the properties file.
-    pub fn write(path: &Path, kind: ListKind, list: &ProgramList) -> io::Result<()> {
-        let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
-        if list.same_entries(kind.defaults()) && !is_link {
-            return TextFile::remove(path);
-        }
-
-        let lines = match kind {
-            ListKind::Programs => program_settings::to_lines(list),
-            ListKind::Exclusions | ListKind::HScroll => list.entries().map(str::to_owned).collect(),
-        };
-        TextFile::write(path, &TextFile { lines })
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::os::windows::fs::symlink_file;
-
     use super::*;
-    use crate::properties::tests::in_all_encodings;
 
     #[test]
     fn normalization_deduplication_and_ntfs_case_rules() {
@@ -474,96 +431,6 @@ mod tests {
         let wide_upper: Vec<u16> = long_path.to_uppercase().encode_utf16().collect();
         assert!(matcher.get_utf16(&wide_upper).is_some());
         assert!(matcher.matches_path(&long_path.replace('\\', "/").to_uppercase()));
-    }
-
-    #[test]
-    fn exclusions_file_is_written_in_utf8_crlf_and_handles_empty_and_readonly() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join(".W10Wheel.exclusions");
-
-        // Missing file reads as empty and writing empty does not create a file.
-        assert!(ProgramListFile::read(&path, ListKind::Exclusions)?.is_empty());
-        ProgramListFile::write(&path, ListKind::Exclusions, &ProgramList::new())?;
-        assert!(!path.exists());
-
-        // Read in any encoding and line endings, written in UTF-8 without a BOM, in CRLF
-        for bytes in in_all_encodings("C:\\ゲーム\\app.exe\n\nC:\\Tools\\tool.exe\n") {
-            fs::write(&path, bytes)?;
-            let mut list = ProgramListFile::read(&path, ListKind::Exclusions)?;
-            assert_eq!(list.len(), 2);
-            list.remove("c:\\tools\\TOOL.EXE");
-            list.add("C:\\Apps\\a.exe");
-            ProgramListFile::write(&path, ListKind::Exclusions, &list)?;
-            assert_eq!(fs::read(&path)?, "C:\\ゲーム\\app.exe\r\nC:\\Apps\\a.exe\r\n".as_bytes());
-        }
-
-        // Read-only file rejects modification and deletion.
-        let mut perms = fs::metadata(&path)?.permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&path, perms.clone())?;
-        assert_eq!(
-            ProgramListFile::write(&path, ListKind::Exclusions, &ProgramList::new())
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        fs::set_permissions(&path, perms)?;
-
-        // Writing empty list removes a regular file.
-        ProgramListFile::write(&path, ListKind::Exclusions, &ProgramList::new())?;
-        assert!(!path.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn a_list_with_defaults_is_deleted_as_them_and_written_empty() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join(".W10Wheel.hscroll");
-        let kind = ListKind::HScroll;
-        let defaults = kind.defaults();
-        let explorer = defaults.entries().next().unwrap();
-
-        // Not found: the defaults, and they are not written
-        assert_eq!(ProgramListFile::read(&path, kind)?, *defaults);
-        ProgramListFile::write(&path, kind, defaults)?;
-        assert!(!path.exists());
-
-        // None: an empty file (no BOM, also if the file had one), read as none
-        fs::write(&path, "\u{FEFF}C:\\Apps\\a.exe\n")?;
-        ProgramListFile::write(&path, kind, &ProgramList::new())?;
-        assert!(fs::read(&path)?.is_empty());
-        assert!(ProgramListFile::read(&path, kind)?.is_empty());
-
-        // Back to the defaults (a path without case): deleted
-        let same = ProgramList::from_lines([explorer.to_uppercase()]);
-        ProgramListFile::write(&path, kind, &same)?;
-        assert!(!path.exists());
-
-        // More than them: written
-        let more = ProgramList::from_lines([explorer, "C:\\Apps\\a.exe"]);
-        ProgramListFile::write(&path, kind, &more)?;
-        assert_eq!(ProgramListFile::read(&path, kind)?, more);
-        Ok(())
-    }
-
-    #[test]
-    fn writing_empty_exclusions_through_symlink_clears_target_without_deleting_link()
-    -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let target = dir.path().join("shared.exclusions");
-        let link = dir.path().join(".W10Wheel.exclusions");
-        fs::write(&target, "\u{FEFF}C:\\Apps\\one.exe\n")?;
-        if symlink_file(&target, &link).is_err() {
-            // Skip if privilege to create file symlinks is absent on this host.
-            return Ok(());
-        }
-
-        ProgramListFile::write(&link, ListKind::Exclusions, &ProgramList::new())?;
-        assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
-        assert!(fs::read(&target)?.is_empty());
-        Ok(())
     }
 
     #[test]

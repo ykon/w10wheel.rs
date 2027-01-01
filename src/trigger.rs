@@ -11,7 +11,7 @@ use crate::inertia::{Clock, Inertia};
 use crate::notch_sound::NotchSoundConfig;
 use crate::program_list::{ListKind, ProgramMap, ProgramMatcher};
 use crate::program_settings::Overrides;
-use crate::properties::ConfigStore;
+use crate::config_store::ConfigStore;
 use crate::remap::{RemapConfig, RemapMaps, RemapTarget};
 use crate::scroll::{ScrollAxis, ScrollConfig, ScrollSession, WheelEvent};
 use crate::sender::{MouseButton, PRESS_ID_MASK, Point, ResendKind, ResendTags, ResentInfo};
@@ -1042,7 +1042,7 @@ impl TriggerEngine {
         }
     }
 
-    /// The mappings applied (Apply in the dialog, or at startup), with the settings of the devices:
+    /// The mappings applied (at startup, or Apply in the dialog), with the settings of the devices:
     /// the presses held as other buttons are released, whatever changed (as .NET,
     /// Remap.applyInternal). `remap` off unless W10Wheel runs as administrator (the caller's
     /// choice).
@@ -1721,9 +1721,9 @@ impl TriggerEngine {
         self.reset(Reset::KEYBOARD_HOOK_GONE, host);
     }
 
-    /// The properties have been loaded (Reload, switching, adding, deleting or resetting them):
-    /// the scroll settings apply from the next scroll, so a scroll in progress is ended, as .NET
-    /// does (Ctx.applyProperties). The trigger's up is still suppressed (its flags are kept).
+    /// A profile has been loaded (Reload, switching, adding, deleting or resetting it): the scroll
+    /// settings apply from the next scroll, so a scroll in progress is ended, as .NET
+    /// does (Ctx.applyProfile). The trigger's up is still suppressed (its flags are kept).
     /// A pair wait for a down at a point excluded now ends as a move ends it (its down resent), as
     /// the trigger pressed there would have passed: the other button pressed there would start a
     /// scroll over the program excluded (as .NET, EventWaiter.endIfExcluded). Another wait goes on.

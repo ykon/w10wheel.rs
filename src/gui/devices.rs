@@ -1,4 +1,4 @@
-//! The window of what belongs to the devices, common to all the properties, as .NET (DeviceForm.fs):
+//! The window of what belongs to the devices, common to all the profiles, as .NET (DeviceForm.fs):
 //! apart from the settings. A tab for which of them scroll, applied and saved at once, and one for
 //! the remapping of their buttons, applied and saved only by Apply, and asked about when closed.
 
@@ -14,14 +14,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use w10wheel::cli::OpenDialog;
 use w10wheel::config::UiLanguage;
-use w10wheel::device_settings::{DeviceEntries, same_id};
+use w10wheel::config_store::{ConfigStore, RemapApplyError, StoreStatus};
+use w10wheel::device_settings::same_id;
 use w10wheel::devices::{ListedDevice, list_devices, may_be_connected};
 use w10wheel::locale::{
     device_remap_paused_text, remap_button_label, remap_error_text, remap_paused_text, remap_target_label, tr,
 };
-use w10wheel::remap::{
-    MappingStopped, RemapApplyError, RemapChoice, RemapError, RemapLoadError, RemapMaps, RemapState, RemapTarget,
-};
+use w10wheel::remap::{MappingStopped, RemapChoice, RemapError, RemapMaps, RemapState, RemapTarget};
 use w10wheel::{MouseButton, is_process_elevated, product_name};
 
 use super::device_drafts::Drafts;
@@ -40,8 +39,7 @@ const CHOICES: [(RemapChoice, &str); 3] = [
     (RemapChoice::Off, "No remapping"),
 ];
 
-const DEVICES_NOT_SAVED: &str = "The changes could not be saved to the devices file";
-const REMAP_NOT_SAVED: &str = "The changes could not be saved to the remap file";
+const NOT_SAVED: &str = "The changes could not be saved to the settings file";
 
 thread_local! {
     /// The window is being opened (its handle is kept once it is open)
@@ -56,17 +54,20 @@ fn name_of(id: &str) -> Option<String> {
     NAMES.with_borrow(|names| names.get(&id.to_ascii_uppercase()).cloned())
 }
 
-/// The file the last Apply could not write, while there are changes left for it
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NotSaved {
-    Devices,
-    Common,
+/// Nothing can be changed while the settings file cannot be read: it could not be stored
+fn load_error_key(store: &ConfigStore) -> Option<&'static str> {
+    match store.store_status()? {
+        StoreStatus::NotRead => Some("The settings file could not be read: the devices cannot be changed"),
+        StoreStatus::NewerVersion => Some("The settings file is of a newer version: the devices cannot be changed"),
+        StoreStatus::NotStored => None,
+    }
 }
 
 pub(crate) struct DevicesView {
     tab: usize,
     drafts: Drafts,
-    not_saved: Option<NotSaved>,
+    /// The last Apply could not be written: ConfigStore::writes then
+    not_saved: Option<u32>,
     /// The devices whose names were asked for (once while the window is open)
     asked: HashSet<String>,
     /// A question of this window is open: nothing is changed, and it is not asked twice
@@ -149,7 +150,7 @@ pub(crate) fn open(cx: &mut App, tab: Option<usize>) {
                 crate::gui::sync_theme(Some(window), cx);
             });
             let mut drafts = Drafts::default();
-            drafts.load(&cx.global::<AppState>().remap_maps());
+            drafts.load(&cx.global::<AppState>().store.remap_maps());
             DevicesView {
                 tab,
                 drafts,
@@ -209,12 +210,21 @@ pub(crate) fn refresh(cx: &mut App) {
     update_view(cx, |_| {});
 }
 
+/// The settings file was read again: what was not applied is dropped, as it would be compared with what
+/// has been read
+pub(crate) fn show_loaded(cx: &mut App) {
+    let maps = cx.global::<AppState>().store.remap_maps();
+    update_view(cx, |view| {
+        view.drafts.load(&maps);
+        view.not_saved = None;
+    });
+}
+
 /// The settings of the devices changed by the first tab: in use and saved at once
-fn change_devices(cx: &mut App, change: impl FnOnce(&mut DeviceEntries)) {
+fn change_devices(cx: &mut App, change: impl FnOnce(&mut ConfigStore)) {
     let state = cx.global_mut::<AppState>();
-    change(state.devices.entries_mut());
-    let _ = state.control.set_devices(state.devices.entries().clone());
-    state.devices.store();
+    change(&mut state.store);
+    let _ = state.control.set_devices(state.store.devices().clone());
     // The Trigger page tells whether a mapping is paused
     cx.refresh_windows();
 }
@@ -273,57 +283,36 @@ impl DevicesView {
 
     fn errors(&self, cx: &App) -> Vec<(Option<String>, RemapError)> {
         let state = cx.global::<AppState>();
-        let maps = state.remap_maps();
+        let maps = state.store.remap_maps();
         if !self.drafts.is_changed(&maps) {
             return Vec::new();
         }
-        let trigger = state.store.config().first_trigger;
-        state.remap.validate(self.drafts.config(), &self.drafts.changes(&maps), &state.devices, trigger)
+        state.store.validate_remap(self.drafts.config(), &self.drafts.changes(&maps))
     }
 
     /// Saves and applies the changes of all the mappings: true if they were
     fn try_apply(&mut self, cx: &mut Context<Self>) -> bool {
         let state = cx.global_mut::<AppState>();
         let lang = state.lang();
-        let trigger = state.store.config().first_trigger;
-        let changes = self.drafts.changes(&state.remap_maps());
-        let result = state.remap.apply(self.drafts.config(), &changes, &mut state.devices, trigger);
-        let (not_saved, error, applied) = match result {
+        let changes = self.drafts.changes(&state.store.remap_maps());
+        match state.store.apply_remap(self.drafts.config(), &changes) {
             Ok(()) => {
                 state.push_mappings();
-                let maps = state.remap_maps();
                 self.not_saved = None;
-                self.drafts.load(&maps);
+                self.drafts.load(&state.store.remap_maps());
                 // The Trigger page tells whether the remapping is paused
                 cx.refresh_windows();
-                return true;
+                true
             }
             // Apply is disabled then
-            Err(RemapApplyError::Invalid(_)) => return false,
-            Err(RemapApplyError::DevicesNotStored(error)) => (NotSaved::Devices, error, false),
-            Err(RemapApplyError::CommonNotStored { error, has_applied_devices }) => {
-                if has_applied_devices {
-                    state.push_mappings();
-                    // What is left is the common mapping, and the switch
-                    self.drafts.remove_devices();
-                    cx.refresh_windows();
-                }
-                (NotSaved::Common, error, has_applied_devices)
+            Err(RemapApplyError::Invalid(_)) => false,
+            Err(RemapApplyError::NotStored(error)) => {
+                self.not_saved = Some(state.store.writes());
+                show_error(cx, tr(lang, NOT_SAVED), &format!("{error}\n{}", tr(lang, "Nothing was applied.")));
+                cx.notify();
+                false
             }
-        };
-        self.not_saved = Some(not_saved);
-        let heading = match not_saved {
-            NotSaved::Devices => DEVICES_NOT_SAVED,
-            NotSaved::Common => REMAP_NOT_SAVED,
-        };
-        let what = if applied {
-            "The mappings of the devices were saved and applied, but not the common mapping nor whether remapping is enabled."
-        } else {
-            "Nothing was applied."
-        };
-        show_error(cx, tr(lang, heading), &format!("{error}\n{}", tr(lang, what)));
-        cx.notify();
-        false
+        }
     }
 
     /// Whether the window may close now: else the changes are asked about first, and it is closed
@@ -332,7 +321,7 @@ impl DevicesView {
         if self.asking {
             return false;
         }
-        if !is_process_elevated() || !self.drafts.is_changed(&cx.global::<AppState>().remap_maps()) {
+        if !is_process_elevated() || !self.drafts.is_changed(&cx.global::<AppState>().store.remap_maps()) {
             return true;
         }
         // The window is not changed while the question is open (it is not modal): the answer is
@@ -340,8 +329,9 @@ impl DevicesView {
         self.show_tab(REMAPPING_TAB);
         self.asking = true;
         cx.notify();
-        let lang = cx.global::<AppState>().lang();
-        let valid = self.errors(cx).is_empty();
+        let state = cx.global::<AppState>();
+        let lang = state.lang();
+        let valid = state.store.is_loaded() && self.errors(cx).is_empty();
         let message = if valid {
             Message::new(Level::Warning, tr(lang, "Do you want to save your changes?"), "").buttons([
                 tr(lang, "Apply and Close"),
@@ -357,7 +347,11 @@ impl DevicesView {
             .buttons([tr(lang, "Discard and Close"), tr(lang, "Cancel")])
         };
         let handle = window.window_handle();
+        // From now until it is done: the settings are not read again by a command just before or after the
+        // question
+        let shown = dialog::Shown::new();
         cx.spawn(async move |this, cx| {
+            let _shown = shown;
             let answer = dialog::ask(cx, message).await.button;
             let _ = this.update(cx, |view, cx| {
                 view.asking = false;
@@ -387,7 +381,10 @@ impl DevicesView {
         let detail = name_of(&id).map_or(id.clone(), |name| format!("{name}\n{id}"));
         let message = Message::new(Level::Warning, tr(lang, "Delete the settings of this device?"), detail)
             .buttons([tr(lang, "Delete"), tr(lang, "Cancel")]);
+        // As in close
+        let shown = dialog::Shown::new();
         cx.spawn(async move |this, cx| {
+            let _shown = shown;
             let answer = dialog::ask(cx, message).await.button;
             let _ = this.update(cx, |view, cx| {
                 view.asking = false;
@@ -396,7 +393,7 @@ impl DevicesView {
                 if answer == Some(0) && !may_be_connected(&cx.global::<AppState>().connected, &id) {
                     // With what was not applied: it would be listed still on the second tab
                     view.drafts.remove(&id);
-                    change_devices(cx, |entries| entries.remove(&id));
+                    change_devices(cx, |store| store.remove_device(&id));
                 }
             });
         })
@@ -415,7 +412,7 @@ impl DevicesView {
             None if is_connected => (device.id.clone(), None),
             None => (tr(lang, "Not connected").to_owned(), Some(device.id.clone())),
         };
-        let editable = state.devices.is_loaded() && !self.asking;
+        let editable = state.store.is_loaded() && !self.asking;
         let (switched, deleted) = (device.id.clone(), device.id.clone());
         let row = h_flex()
             .w_full()
@@ -445,27 +442,21 @@ impl DevicesView {
             })
             .child(
                 Switch::new(("scroll", i), name)
-                    .checked(!state.devices.entries().is_excluded(&device.id))
+                    .checked(!state.store.devices().is_excluded(&device.id))
                     .disabled(!editable)
-                    .on_click(cx.listener(move |view, on: &bool, _, cx| {
-                        change_devices(cx, |entries| entries.set_scroll(&switched, *on));
-                        // The file can be written again: what an Apply could not is still to be applied
-                        if view.not_saved == Some(NotSaved::Devices)
-                            && cx.global::<AppState>().devices.store_error().is_none()
-                        {
-                            view.not_saved = None;
-                        }
-                    })),
+                    .on_click(move |on: &bool, _, cx| {
+                        change_devices(cx, |store| store.set_device_scroll(&switched, *on));
+                    }),
             );
         card_box(("device", i), true).child(row)
     }
 
     fn target_devices(&self, listed: &[ListedDevice], maps: &RemapMaps, lang: UiLanguage, cx: &Context<Self>) -> Div {
         let state = cx.global::<AppState>();
-        let warning = if !state.devices.is_loaded() {
-            Some(tr(lang, "The devices file could not be read: the devices cannot be changed").to_owned())
-        } else if state.devices.store_error().is_some() {
-            Some(tr(lang, DEVICES_NOT_SAVED).to_owned())
+        let warning = if let Some(key) = load_error_key(&state.store) {
+            Some(tr(lang, key).to_owned())
+        } else if state.store.store_error().is_some() {
+            Some(tr(lang, NOT_SAVED).to_owned())
         } else {
             // A device used for scrolling again: the trigger takes a button of its mapping
             maps.device_paused()
@@ -499,7 +490,7 @@ impl DevicesView {
                 Some(match device.stopped? {
                     MappingStopped::ByTrigger(button) => device_remap_paused_text(lang, button),
                     MappingStopped::InvalidFile => {
-                        tr(lang, "The devices file contains invalid settings: this device is not remapped").to_owned()
+                        tr(lang, "The settings file contains invalid settings: this device is not remapped").to_owned()
                     }
                 })
             }
@@ -546,30 +537,29 @@ impl DevicesView {
         let choice = self.drafts.choice(maps);
         let targets = self.drafts.targets(maps);
         let selected = self.drafts.selected();
-        // Nothing is changed while the question of the close box is open
-        let changeable = admin && self.drafts.enabled && !self.asking;
+        // The devices can be chosen to look at their settings while they cannot be changed. Nothing is
+        // changed while the question of the close box is open.
+        let can_change = admin && state.store.is_loaded() && !self.asking;
+        let changeable = can_change && self.drafts.enabled;
         let editable = changeable && (selected.is_none() || choice == RemapChoice::Own);
         let errors = self.errors(cx);
 
-        let warning = self.error_text(&errors, devices, lang).or_else(|| self.stopped_text(maps, lang)).or_else(|| {
-            let not_saved = self.not_saved.filter(|file| match file {
-                NotSaved::Devices => !self.drafts.changes(maps).is_empty(),
-                NotSaved::Common => self.drafts.is_enabled_changed(maps) || self.drafts.is_common_changed(maps),
+        // Until the file is written (another setting)
+        let not_saved = changed && self.not_saved == Some(state.store.writes());
+        let warning = load_error_key(&state.store)
+            .map(|key| tr(lang, key).to_owned())
+            .or_else(|| self.error_text(&errors, devices, lang))
+            .or_else(|| self.stopped_text(maps, lang))
+            .or_else(|| {
+                let key = if not_saved || state.store.store_error().is_some() {
+                    NOT_SAVED
+                } else if !state.store.is_remap_valid() {
+                    "Invalid remapping in the settings file: remapping is disabled"
+                } else {
+                    return None;
+                };
+                Some(tr(lang, key).to_owned())
             });
-            let key = match (not_saved, state.remap.load_error()) {
-                (Some(NotSaved::Devices), _) => DEVICES_NOT_SAVED,
-                (Some(NotSaved::Common), _) => REMAP_NOT_SAVED,
-                _ if !state.devices.is_loaded() => {
-                    "The devices file could not be read: only the common mapping can be changed"
-                }
-                (_, Some(RemapLoadError::Read(_))) => "The remap file could not be read: remapping is disabled",
-                (_, Some(RemapLoadError::Invalid(_))) => {
-                    "The remap file contains invalid settings: remapping is disabled"
-                }
-                _ => return None,
-            };
-            Some(tr(lang, key).to_owned())
-        });
         let (kind, status) = match warning {
             Some(text) => (Note::Warning, text),
             None => (Note::Plain, tr(lang, "Click Apply to save and activate changes").to_owned()),
@@ -578,19 +568,16 @@ impl DevicesView {
         let shown = devices.iter().find(|device| selected.is_some_and(|id| same_id(&device.id, id)));
         let common = tr(lang, "Common mapping");
         let mut items = vec![(common.to_owned(), selected.is_none(), None)];
-        // Only the common one without the file
-        if state.devices.is_loaded() {
-            items.extend(devices.iter().map(|device| {
-                (device.label(lang), shown.is_some_and(|d| d.id == device.id), Some(device.id.clone()))
-            }));
-        }
+        items.extend(devices.iter().map(|device| {
+            (device.label(lang), shown.is_some_and(|d| d.id == device.id), Some(device.id.clone()))
+        }));
         let device_choice = self.dropdown(
             "device",
             tr(lang, "Device"),
             shown.map_or(common.to_owned(), |device| device.label(lang)),
             // The name may be cut
             shown.map(|device| device.label(lang).into()),
-            !state.devices.is_loaded() || self.asking,
+            self.asking,
             items,
             |view, id: &Option<String>, _| view.drafts.select(id.clone()),
             cx,
@@ -647,7 +634,7 @@ impl DevicesView {
                 Switch::new("enabled", tr(lang, "Enable button remapping"))
                     .labeled()
                     .checked(self.drafts.enabled)
-                    .disabled(!admin || self.asking)
+                    .disabled(!can_change)
                     .on_click(cx.listener(|view, checked: &bool, _, cx| {
                         view.drafts.enabled = *checked;
                         cx.notify();
@@ -681,7 +668,7 @@ impl DevicesView {
                             .label(tr(lang, "Clear"))
                             .disabled(!editable)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.drafts.clear_targets(&cx.global::<AppState>().remap_maps());
+                                view.drafts.clear_targets(&cx.global::<AppState>().store.remap_maps());
                                 cx.notify();
                             })),
                     )
@@ -690,7 +677,7 @@ impl DevicesView {
                         Button::new("apply")
                             .primary()
                             .label(tr(lang, "Apply"))
-                            .disabled(!(admin && changed && errors.is_empty()) || self.asking)
+                            .disabled(!(can_change && changed && errors.is_empty()))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.try_apply(cx);
                                 cx.notify();
@@ -733,7 +720,7 @@ impl DevicesView {
                             let (view, choose) = (view.clone(), choose.clone());
                             menu = menu.item(PopupMenuItem::new(text.clone()).checked(*checked).on_click(
                                 move |_, _, cx| {
-                                    let maps = cx.global::<AppState>().remap_maps();
+                                    let maps = cx.global::<AppState>().store.remap_maps();
                                     view.update(cx, |view, cx| {
                                         (choose.1)(view, &choose.0[i].2, &maps);
                                         cx.notify();
@@ -757,8 +744,8 @@ impl Render for DevicesView {
             self.title_lang = Some(lang);
             window.set_window_title(&window_title(lang));
         }
-        let maps = state.remap_maps();
-        let listed = list_devices(&state.connected, state.devices.entries());
+        let maps = state.store.remap_maps();
+        let listed = list_devices(&state.connected, state.store.devices());
         for device in &listed {
             self.ask_name(device, cx);
         }

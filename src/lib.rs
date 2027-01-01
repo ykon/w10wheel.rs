@@ -1,9 +1,11 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 compile_error!("This crate targets 64-bit x86 Windows.");
 
+mod atomic_file;
 pub mod autostart;
 pub mod cli;
 pub mod config;
+pub mod config_store;
 pub mod device_settings;
 pub mod devices;
 mod hscroll;
@@ -11,13 +13,14 @@ pub mod inertia;
 pub mod ipc;
 pub mod locale;
 pub mod notch_sound;
+mod old_settings;
 pub mod program_list;
 pub mod program_settings;
-pub mod properties;
 mod raw_devices;
 pub mod remap;
 pub mod scroll;
 pub mod sender;
+pub mod settings;
 pub mod trigger;
 pub mod update_check;
 mod win32;
@@ -32,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use device_settings::DeviceEntries;
 use devices::ConnectedDevice;
-pub use program_list::{ListKind, ProgramList, ProgramListFile, ProgramMap, ProgramMatcher};
+pub use program_list::{ListKind, ProgramList, ProgramMap, ProgramMatcher};
 pub use program_settings::{Overrides, ScrollSettings, SettingUses};
 pub use raw_devices::product_name;
 pub use scroll::{ScrollAxis, ScrollConfig, WheelEvent};
@@ -320,13 +323,13 @@ impl HookApp {
         control: EngineControl,
         commands: Receiver<Command>,
         config: EngineConfig,
+        (remap, devices): (remap::RemapConfig, DeviceEntries),
         tags: ResendTags,
     ) -> Self {
-        Self {
-            host: Win32Host::new(window, sender, control),
-            engine: TriggerEngine::new(config, tags),
-            commands,
-        }
+        let mut host = Win32Host::new(window, sender, control);
+        let mut engine = TriggerEngine::new(config, tags);
+        engine.set_mappings(remap, devices, &mut host);
+        Self { host, engine, commands }
     }
 
     fn on_event(&mut self, event: LoopEvent, hooks: &mut win32::Hooks) {
@@ -370,6 +373,9 @@ impl HookApp {
                         Command::InputLost => self.engine.on_input_lost(&mut self.host),
                         Command::Mappings(remap, devices) => {
                             self.engine.set_mappings(remap, devices, &mut self.host);
+                        }
+                        Command::LoadMappings(remap, devices) => {
+                            self.engine.load_mappings(remap, devices, &mut self.host);
                         }
                         Command::Devices(devices) => {
                             self.engine.set_device_settings(devices, &mut self.host);
@@ -552,6 +558,7 @@ fn handle_key(event: HookKeyEvent) -> HookDecision {
 
 fn run_input_loop(
     config: EngineConfig,
+    mappings: (remap::RemapConfig, DeviceEntries),
     control: EngineControl,
     commands: Receiver<Command>,
     on_ready: impl FnOnce(u32),
@@ -569,6 +576,7 @@ fn run_input_loop(
             control,
             commands,
             config,
+            mappings,
             tags,
         )));
     });
@@ -633,7 +641,7 @@ impl EngineControl {
         self.send(Command::Config(Box::new(config)))
     }
 
-    /// The properties loaded (Reload, switching, adding, deleting or resetting them): applied, the
+    /// A profile loaded (Reload, switching, adding, deleting or resetting it): applied, the
     /// keyboard hook installed again, and a scroll in progress ended. load: the number of this load,
     /// told with a failure of the hook since (HookFailure::load).
     pub fn load_config(&self, config: EngineConfig, load: u32) -> io::Result<()> {
@@ -666,6 +674,12 @@ impl EngineControl {
         self.send(Command::Mappings(remap, devices))
     }
 
+    /// As set_mappings, those read again (Reload): the double trigger's wait and a scroll in progress
+    /// are ended too
+    pub fn load_mappings(&self, remap: remap::RemapConfig, devices: DeviceEntries) -> io::Result<()> {
+        self.send(Command::LoadMappings(remap, devices))
+    }
+
     /// The settings of the devices changed (used for scrolling or not, deleted): a scroll in
     /// progress is ended
     pub fn set_devices(&self, devices: DeviceEntries) -> io::Result<()> {
@@ -691,7 +705,8 @@ pub struct InputEngine {
 }
 
 impl InputEngine {
-    pub fn start(config: EngineConfig) -> io::Result<Self> {
+    /// remap, devices: see EngineControl::set_mappings. In use before the hooks are installed.
+    pub fn start(config: EngineConfig, remap: remap::RemapConfig, devices: DeviceEntries) -> io::Result<Self> {
         let (ready, thread_id) = mpsc::sync_channel(0);
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (completion, completed) = mpsc::channel();
@@ -700,7 +715,7 @@ impl InputEngine {
             .name("w10wheel-hook".into())
             .spawn(move || {
                 let control = EngineControl { thread: win32::current_thread_id(), commands: own_commands };
-                let result = run_input_loop(config, control, cmd_rx, move |id| {
+                let result = run_input_loop(config, (remap, devices), control, cmd_rx, move |id| {
                     if ready.send(id).is_err() {
                         win32::quit();
                     }

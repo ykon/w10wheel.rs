@@ -18,6 +18,7 @@ gpui-tray = { version = "0.3", default-features = false, features = ["gpui-kit",
 # GPUI's own (for the frames of the icons drawn)
 image = { version = "0.25", default-features = false }
 indexmap = "2.14.2"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 strum = { version = "0.28.0", features = ["derive"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "parsing", "local-offset"] }
 windows = { version = "0.101.0", features = [

@@ -7219,6 +7219,7 @@ dependencies = [
  "gpui-tray",
  "image",
  "indexmap",
+ "serde_json",
  "strum",
  "tempfile",
  "time",

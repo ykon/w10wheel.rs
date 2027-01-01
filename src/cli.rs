@@ -44,7 +44,7 @@ pub struct LaunchOptions {
 pub enum CliAction {
     Run(LaunchOptions),
     Command(IpcCommand),
-    /// --sendLoadProp: switch to the properties of a name
+    /// --sendLoadProp: switch to the profile of a name
     LoadProp(String),
     /// --sendLoadProp without a name: not taken for Default (an argument forgotten would not be
     /// noticed)

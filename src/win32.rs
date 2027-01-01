@@ -119,7 +119,7 @@ pub(crate) enum Command {
     Pause(bool),
     /// A setting changed in the settings dialog
     Config(Box<EngineConfig>),
-    /// The properties loaded (Reload, switching, adding, deleting or resetting them), with the
+    /// A profile loaded (Reload, switching, adding, deleting or resetting it), with the
     /// number of the load
     Load(Box<EngineConfig>, u32),
     InitState,
@@ -128,9 +128,10 @@ pub(crate) enum Command {
     /// The input was not seen (a lock, an unlock, a suspend or a resume): the triggers are reset
     InputLost,
     WatchScroll(usize),
-    /// The mappings applied (at startup, or Apply in the dialog of the devices), with the settings
-    /// of the devices
+    /// The mappings applied (Apply in the dialog of the devices), with the settings of the devices
     Mappings(RemapConfig, DeviceEntries),
+    /// As Mappings, read again from the settings file (Reload): the wait and the scroll ended too
+    LoadMappings(RemapConfig, DeviceEntries),
     /// The settings of the devices changed by their dialog (used for scrolling or not, deleted)
     Devices(DeviceEntries),
     /// The dialog of the devices is shown, or not any more
@@ -563,7 +564,7 @@ impl KeyboardHook {
     }
 
     /// Installs or removes the hook as `enabled` says. `reinstall`: an installed hook is replaced
-    /// by a new one, first in the chain (on every load of the properties, after a resume or an
+    /// by a new one, first in the chain (on every load of a profile, after a resume or an
     /// unlock: also recovers a hook that Windows removed silently). As the mouse hook
     /// (Hooks::reinstall_mouse): the new one is installed before the old one is removed, with no
     /// event handled in between, and the old one stays if that fails.

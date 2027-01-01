@@ -27,7 +27,7 @@ pub(crate) fn config(cx: &App) -> &Config {
     cx.global::<AppState>().store.config()
 }
 
-/// The name of the setting in the properties file (key), shown over its item (dimmed too): to find
+/// The name of the setting in the settings file (key), shown over its item (dimmed too): to find
 /// it in the file and the Readme, as W10Wheel.NET; and found by the search
 pub(crate) fn keyed(key: &'static str, mut item: SettingItem) -> SettingItem {
     if let SettingItem::Element { render, keywords, .. } = &mut item {
@@ -51,7 +51,7 @@ fn key_tooltip(key: &'static str, shown: bool, row: impl IntoElement) -> impl In
 
 /// A switch on the right, as the numbers and the lists to choose from: its title and its
 /// explanation on the left, the whole width (not in the narrow column of the titles of
-/// gpui-component: a long Japanese text would wrap). key: its name in the properties file (keyed)
+/// gpui-component: a long Japanese text would wrap). key: its name in the settings file (keyed)
 pub(crate) fn check(
     key: &'static str,
     lang: UiLanguage,
@@ -89,7 +89,7 @@ pub(crate) fn check(
     keyed(key, item)
 }
 
-/// A check box of a setting of the properties (most of them)
+/// A check box of a setting of the profile (most of them)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_setting(
     key: &'static str,
@@ -106,7 +106,7 @@ pub(crate) fn check_setting(
     })
 }
 
-/// A number of the properties in its range, the range under the box. Laid out here, not by
+/// A number of the profile in its range, the range under the box. Laid out here, not by
 /// gpui-component (SettingField::number_input): its text is held to 60% of the width, which wraps
 /// the Japanese explanations. Each number typed is applied and stored at once, clamped to the
 /// range (the text is left as typed until the box loses the focus; "" shows the value then).
@@ -156,7 +156,7 @@ pub(crate) fn number(
         });
         // A load (Reload, switching) is shown, even in the box being edited. Else, out of the
         // focus: a number out of the range (left by the edit) is shown clamped, other text ("")
-        // shows the value, and so does a value changed elsewhere (other properties, Reset to
+        // shows the value, and so does a value changed elsewhere (another profile, Reset to
         // defaults); while being edited, "1" of "15" is not changed back.
         let input = state.read(cx).input.clone();
         let loaded = state.read(cx).loads != loads;
@@ -296,7 +296,7 @@ pub(crate) fn slider_of(
         let slider = state.read(cx).slider.clone();
         let pressed = state.read(cx).pressed.clone();
         let (released, left) = (pressed.clone(), pressed.clone());
-        // Changed elsewhere (a reload, other properties, Reset to defaults)
+        // Changed elsewhere (a reload, another profile, Reset to defaults)
         if slider.read(cx).value().end() != value as f32 {
             slider.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
         }
@@ -365,7 +365,7 @@ struct SliderField {
 }
 
 /// A list to choose from: (its value, its text) and the value chosen. Laid out here as the others
-/// (check, number): the name in the properties file is shown over it, not while its menu is open
+/// (check, number): the name in the settings file is shown over it, not while its menu is open
 /// (it would cover the first choices).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn choice(
@@ -436,7 +436,7 @@ pub(crate) fn choice(
 }
 
 /// One of a few (radio buttons: each its text, and whether it can be chosen), its explanation
-/// under them. key: its name in the properties file (keyed)
+/// under them. key: its name in the settings file (keyed)
 pub(crate) fn radios(
     key: &'static str,
     lang: UiLanguage,

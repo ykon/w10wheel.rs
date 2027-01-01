@@ -43,6 +43,13 @@ pub(crate) fn picking() -> bool {
     PICKING.get()
 }
 
+/// Brings the picker to the front if it is open
+pub(crate) fn bring_to_front(cx: &mut App) {
+    if let Some(handle) = OPEN.get() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
 /// Closes the picker if it is open (nothing chosen)
 pub(crate) fn close(cx: &mut App) {
     if let Some(handle) = OPEN.take() {
@@ -54,11 +61,7 @@ pub(crate) fn close(cx: &mut App) {
 /// One at a time: if one is open, it is brought to the front and nothing is chosen here.
 pub(crate) async fn pick(cx: &mut AsyncApp, title: &'static str) -> Vec<String> {
     if PICKING.replace(true) {
-        cx.update(|cx| {
-            if let Some(handle) = OPEN.get() {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-            }
-        });
+        cx.update(bring_to_front);
         return Vec::new();
     }
     cx.update(|cx| cx.refresh_windows());

@@ -155,7 +155,7 @@ impl Devices {
     }
 
     pub fn set_settings(&mut self, entries: &DeviceEntries, needed_by_maps: bool) {
-        self.excluded = entries.iter().filter(|entry| !entry.is_scroll()).map(|entry| entry.id.clone()).collect();
+        self.excluded = entries.iter().filter(|entry| !entry.is_scroll).map(|entry| entry.id.clone()).collect();
         self.needed = needed_by_maps || !self.excluded.is_empty();
     }
 
@@ -411,6 +411,8 @@ pub fn may_be_connected(connected: &[ConnectedDevice], id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     fn connected(id: Option<&str>, path: &str, is_last_used: bool) -> ConnectedDevice {
@@ -427,11 +429,8 @@ mod tests {
             connected(None, "5", false),
         ];
         let list = |devices: &[ConnectedDevice], ids: &[&str]| {
-            let mut entries = DeviceEntries::default();
-            for id in ids {
-                entries.set_scroll(id, false);
-            }
-            let list = list_devices(devices, &entries);
+            let entries: Value = ids.iter().map(|id| json!({ "id": id, "scroll": false })).collect();
+            let list = list_devices(devices, &DeviceEntries::read(&entries));
             list.into_iter().map(|d| (d.id, d.path.is_some(), d.is_last_used)).collect::<Vec<_>>()
         };
         let of = |id: &str, connected, last| (id.to_owned(), connected, last);

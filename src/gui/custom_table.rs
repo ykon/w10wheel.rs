@@ -5,7 +5,7 @@
 //! table (its numbers as read if it is not valid, to be fixed), else from the table chosen; one of
 //! the tables can be copied into it. The numbers are checked as they are typed: why they cannot be
 //! used is shown under the rows, the cells that are not numbers marked. OK sets it, chooses it and
-//! stores it. One at a time, closed with the settings window, and as the properties are loaded
+//! stores it. One at a time, closed with the settings window, and as a profile is loaded
 //! (Reload, a switch...): the table edited may not be theirs any more.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -32,6 +32,13 @@ thread_local! {
 /// The editor is being opened or is open (Edit... waits for it)
 pub(crate) fn editing() -> bool {
     OPENING.get() || OPEN.get().is_some()
+}
+
+/// Brings the editor to the front if it is open
+pub(crate) fn bring_to_front(cx: &mut App) {
+    if let Some(handle) = OPEN.get() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
 }
 
 /// Closes the editor if it is open (nothing set)
@@ -202,9 +209,9 @@ struct CustomTableView {
     copy_from: usize,
     /// Of the rows (a row focused is shown)
     scroll: ScrollHandle,
-    /// The properties edited: OK does not set the table of others switched to meanwhile
+    /// The profile edited: OK does not set the table of another switched to meanwhile
     profile: String,
-    /// AppState::loads as it was opened: the properties loaded again since (Reload...), it is
+    /// AppState::loads as it was opened: the profile loaded again since (Reload...), it is
     /// closed, and OK does not set what was edited from the table before
     loads: u64,
     /// The language of the title of the window
@@ -315,17 +322,17 @@ impl CustomTableView {
         cx.notify();
     }
 
-    /// The properties are still those edited, not loaded again since
-    fn same_properties(&self, cx: &App) -> bool {
+    /// The profile is still the one edited, not loaded again since
+    fn same_profile_loaded(&self, cx: &App) -> bool {
         same_profile(cx, &self.profile) && cx.global::<AppState>().loads == self.loads
     }
 
-    /// Set, chosen and stored if it can be used (the properties still those edited), and closed
+    /// Set, chosen and stored if it can be used (the profile still the one edited), and closed
     fn ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((thresholds, multipliers)) = self.checked(cx).table else {
             return;
         };
-        if self.same_properties(cx) {
+        if self.same_profile_loaded(cx) {
             let state = cx.global_mut::<AppState>();
             state.store.set_custom_table(thresholds, multipliers);
             state.store.config_mut().custom_accel_table = true;
@@ -338,8 +345,8 @@ impl CustomTableView {
 
 impl Render for CustomTableView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The properties loaded again (the windows are refreshed then)
-        if !self.same_properties(cx) {
+        // The profile loaded again (the windows are refreshed then)
+        if !self.same_profile_loaded(cx) {
             window.remove_window();
         }
         let lang = cx.global::<AppState>().lang();

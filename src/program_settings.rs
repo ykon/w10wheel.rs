@@ -1,9 +1,11 @@
 //! The settings of the scroll by program (`ListKind::Programs`), as .NET (ProgramSettings.fs): for
 //! each program in the list, only those set for it, used instead of the settings of all the
-//! programs. How they are written in their file, what a scroll uses with them, and which settings
-//! of all the programs are used with them (`SettingUses`).
+//! programs. How they are written in the settings file, what a scroll uses with them, and which
+//! settings of all the programs are used with them (`SettingUses`).
 
-use crate::config::{Config, SCROLL_SPEED_RANGE, keys};
+use serde_json::{Map, Value};
+
+use crate::config::{Config, SCROLL_SPEED_RANGE, as_i32, keys, parse_bool};
 use crate::program_list::ProgramList;
 
 /// The settings set for a program: None, as for all the programs
@@ -17,7 +19,7 @@ pub struct Overrides {
 }
 
 impl Overrides {
-    /// A line of the file in the brackets of a program. A value not valid (e.g. out of its range)
+    /// A line of the file of an older version in the brackets of a program. A value not valid (e.g. out of its range)
     /// is as not set: the last line of a name wins, as in the properties file.
     fn set_line(&mut self, line: &str) {
         let Some((key, value)) = line.split_once('=') else {
@@ -35,26 +37,47 @@ impl Overrides {
         }
     }
 
-    fn lines(&self) -> impl Iterator<Item = String> {
-        let of_bool = |key, value: Option<bool>| value.map(|b| format!("{key}={b}"));
-        let of_speed = |key, value: Option<i32>| value.map(|n| format!("{key}={n}"));
+    /// Those of an element of the list of the settings file: one not valid is as not set
+    pub(crate) fn read(program: &Map<String, Value>) -> Self {
+        let on_off = |key| program.get(key)?.as_bool();
+        let speed = |key| as_i32(program.get(key)?).filter(|n| SCROLL_SPEED_RANGE.contains(n));
+        Self {
+            horizontal_scroll: on_off(keys::HORIZONTAL_SCROLL),
+            vertical_scroll_speed: speed(keys::VERTICAL_SCROLL_SPEED),
+            horizontal_scroll_speed: speed(keys::HORIZONTAL_SCROLL_SPEED),
+            inertial_scroll: on_off(keys::INERTIAL_SCROLL),
+            real_wheel_mode: on_off(keys::REAL_WHEEL_MODE),
+        }
+    }
+
+    /// By their names in the settings file, None for one not set
+    fn values(&self) -> [(&'static str, Option<Value>); 5] {
         [
-            of_bool(keys::HORIZONTAL_SCROLL, self.horizontal_scroll),
-            of_speed(keys::VERTICAL_SCROLL_SPEED, self.vertical_scroll_speed),
-            of_speed(keys::HORIZONTAL_SCROLL_SPEED, self.horizontal_scroll_speed),
-            of_bool(keys::INERTIAL_SCROLL, self.inertial_scroll),
-            of_bool(keys::REAL_WHEEL_MODE, self.real_wheel_mode),
+            (keys::HORIZONTAL_SCROLL, self.horizontal_scroll.map(Value::from)),
+            (keys::VERTICAL_SCROLL_SPEED, self.vertical_scroll_speed.map(Value::from)),
+            (keys::HORIZONTAL_SCROLL_SPEED, self.horizontal_scroll_speed.map(Value::from)),
+            (keys::INERTIAL_SCROLL, self.inertial_scroll.map(Value::from)),
+            (keys::REAL_WHEEL_MODE, self.real_wheel_mode.map(Value::from)),
         ]
-        .into_iter()
-        .flatten()
+    }
+
+    /// Only those that change are written in the element of the program. Whether some do.
+    pub(crate) fn write(&self, program: &mut Map<String, Value>) -> bool {
+        let current = Self::read(program);
+        for ((key, value), (_, before)) in self.values().into_iter().zip(current.values()) {
+            if value == before {
+                continue;
+            }
+            match value {
+                Some(value) => program.insert(key.to_owned(), value),
+                None => program.shift_remove(key),
+            };
+        }
+        *self != current
     }
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
-    [true, false].into_iter().find(|b| value.eq_ignore_ascii_case(if *b { "true" } else { "false" }))
-}
-
-/// The programs and their settings from the lines of their file: each program in brackets (the
+/// The programs and their settings from the lines of the file of an older version: each program in brackets (the
 /// first and the last of its line: a path can have some), then its settings, by their names in the
 /// properties file (key=value). Not lines of the properties file: a path can have "#", which starts
 /// a comment there. The settings after a program already in, a line in brackets that is not valid,
@@ -72,20 +95,6 @@ pub(crate) fn parse(lines: &[String]) -> ProgramList {
         }
     }
     programs
-}
-
-/// The lines written for programs, an empty line between them: a program with none set too (it
-/// stays in the list)
-pub(crate) fn to_lines(programs: &ProgramList) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (entry, overrides) in programs.programs() {
-        if !lines.is_empty() {
-            lines.push(String::new());
-        }
-        lines.push(format!("[{entry}]"));
-        lines.extend(overrides.lines());
-    }
-    lines
 }
 
 /// The settings that a program can have of its own, as a scroll uses them
@@ -192,6 +201,8 @@ impl SettingUses {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn parsed(text: &str) -> Vec<(String, Overrides)> {
@@ -217,31 +228,29 @@ mod tests {
     };
 
     #[test]
-    fn the_programs_are_written_and_read_back() {
-        let list = programs(&[
-            ("C:\\Games [old]\\#1\\game=x.exe", ALL_SET),
-            ("aumid:Some.App_1!App", Overrides::default()),
-            ("C:\\Apps\\b.exe", Overrides { real_wheel_mode: Some(true), ..Default::default() }),
-        ]);
-        let lines = to_lines(&list);
+    fn the_settings_are_written_and_read_back_and_only_those_changed_are() {
+        let object = |json: Value| json.as_object().unwrap().clone();
+        let mut program = object(json!({ "program": "C:\\a.exe" }));
+        assert!(ALL_SET.write(&mut program));
+        let written = json!({
+            "program": "C:\\a.exe", "horizontalScroll": false, "verticalScrollSpeed": 50,
+            "horizontalScrollSpeed": 200, "inertialScroll": true, "realWheelMode": false
+        });
+        assert_eq!(Value::Object(program.clone()), written);
+        assert_eq!(Overrides::read(&program), ALL_SET);
+        assert!(!ALL_SET.write(&mut program));
+
+        // Not valid: as not set, and kept
+        let mut program = object(json!({
+            "verticalScrollSpeed": 9, "horizontalScroll": "true", "inertialScroll": null, "realWheelMode": true
+        }));
+        let read = Overrides::read(&program);
+        assert_eq!(read, Overrides { real_wheel_mode: Some(true), ..Default::default() });
+        assert!(Overrides { vertical_scroll_speed: Some(30), real_wheel_mode: None, ..read }.write(&mut program));
         assert_eq!(
-            lines,
-            [
-                "[C:\\Games [old]\\#1\\game=x.exe]",
-                "horizontalScroll=false",
-                "verticalScrollSpeed=50",
-                "horizontalScrollSpeed=200",
-                "inertialScroll=true",
-                "realWheelMode=false",
-                "",
-                "[aumid:Some.App_1!App]",
-                "",
-                "[C:\\Apps\\b.exe]",
-                "realWheelMode=true",
-            ]
+            Value::Object(program),
+            json!({ "verticalScrollSpeed": 30, "horizontalScroll": "true", "inertialScroll": null })
         );
-        assert_eq!(parse(&lines), list);
-        assert!(to_lines(&ProgramList::new()).is_empty());
     }
 
     #[test]

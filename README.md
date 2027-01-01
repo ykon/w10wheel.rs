@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 W10Wheel.rs is a mouse wheel simulator for Windows 10 / 11. It turns the movement of a mouse or trackball into scrolling. You can choose how to scroll: hold a button and move, click a button and then move, or use the keyboard.
 
-This is the Rust version of W10Wheel. There are also [Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions. They work in almost the same way and share the settings files.
+This is the Rust version of W10Wheel. There are also [Java](https://github.com/ykon/w10wheel) and [.NET](https://github.com/ykon/w10wheel.net) versions. They work in almost the same way and share the settings file.
 
 To build from source, see [DEVELOPMENT.md](DEVELOPMENT.md).
 

@@ -2,3 +2,5 @@
 *.rs text eol=lf
 *.toml text eol=lf
 *.rc text eol=lf
+# Shared with the Java and .NET versions, and the same in the three: their line ends are not converted
+tests/settings-samples/** -text

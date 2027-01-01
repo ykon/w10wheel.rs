@@ -32,7 +32,7 @@
 //!   ```
 //!   A version without PAUSE_TOGGLE refuses it. Not a bit of PAUSE: that version would read it as on.
 //!   lParam: 0 (reserved: a message with another lParam, or another wParam, is refused).
-//! - LOAD_PROP (switch to the properties of a name) is sent as WM_COPYDATA instead, to the same
+//! - LOAD_PROP (switch to the profile of a name) is sent as WM_COPYDATA instead, to the same
 //!   windows: its text does not fit in the message above (refused with this number).
 //!   ```text
 //!   dwData: 0x0FC8C5C0, all its 64 bits compared
@@ -40,9 +40,11 @@
 //!   cbData: the bytes of the name, 2 to 510, even
 //!   ```
 //!   wParam: 0 (not read). A version without it does not handle WM_COPYDATA: it returns 0.
-//!   The receiver looks the name up in the list of its files only (no path is made of it, see
-//!   properties::find_listed_profile): refused if there are none of that name, or if W10Wheel cannot
+//!   The receiver looks the name up in the profiles it has read only (no path is made of it, see
+//!   app::find_profile_for_command): refused if there is none of that name, or if W10Wheel cannot
 //!   switch now (app::is_switch_blocked). Checked again when it is run: nothing is done then.
+//! - RELOAD_PROP is refused, and checked again, as LOAD_PROP: if W10Wheel cannot read its settings
+//!   again now.
 //! - Sent with SendMessageTimeout (SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 5000 ms). The receiver
 //!   returns 1 if it has taken the command, else 0. It does not run it while answering: it runs it
 //!   later on its own thread, the commands in the order they are received. The sender exits with 0
@@ -146,8 +148,8 @@ fn with_load_prop_data<T>(name: &str, run: impl FnOnce(isize) -> T) -> T {
     win32::with_copy_data(W10_MESSAGE_LOAD_PROP as usize, &bytes, run)
 }
 
-/// The name in a WM_COPYDATA, None if it is not LOAD_PROP (or not a valid text: no name of
-/// properties)
+/// The name in a WM_COPYDATA, None if it is not LOAD_PROP (or not a valid text: no name of a
+/// profile)
 ///
 /// # Safety
 /// As win32::read_copy_data
@@ -200,13 +202,16 @@ fn send_to_all(message: u32, wparam: usize, lparam: isize, wait_exit: bool) -> b
 static TARGET: AtomicUsize = AtomicUsize::new(0);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// The properties of a name received (LOAD_PROP): their name as listed if they can be switched to
-/// now, else None
+/// The profile of a name received (LOAD_PROP): its name as listed if it can be switched to now, else
+/// None
 type FindProfile = Box<dyn Fn(&str) -> Option<String>>;
+/// Whether the settings can be read again now (RELOAD_PROP)
+type CanReload = Box<dyn Fn() -> bool>;
 
 thread_local! {
     // Of the window of the commands, on its thread
     static FIND_PROFILE: RefCell<Option<FindProfile>> = const { RefCell::new(None) };
+    static CAN_RELOAD: RefCell<Option<CanReload>> = const { RefCell::new(None) };
     /// The names of the LOAD_PROP taken, in the order of their IPC_COMMAND_MESSAGE
     static LOAD_PROPS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -234,12 +239,17 @@ pub struct CommandWindow {
 impl CommandWindow {
     /// The commands taken are posted to `target` (IPC_COMMAND_MESSAGE, the value of the command in
     /// wparam: see next_load_prop for LOAD_PROP), on the same thread: run later, in the order
-    /// received. find_profile (see FindProfile) is called while the sender waits, maybe while the
-    /// thread is in a call to Windows.
-    pub fn create(target: usize, find_profile: impl Fn(&str) -> Option<String> + 'static) -> io::Result<Self> {
+    /// received. find_profile and can_reload (see FindProfile, CanReload) are called while the sender
+    /// waits, maybe while the thread is in a call to Windows.
+    pub fn create(
+        target: usize,
+        find_profile: impl Fn(&str) -> Option<String> + 'static,
+        can_reload: impl Fn() -> bool + 'static,
+    ) -> io::Result<Self> {
         let id = message_id().map_err(io::Error::from_raw_os_error)?;
         TARGET.store(target, Ordering::Release);
         FIND_PROFILE.set(Some(Box::new(find_profile)));
+        CAN_RELOAD.set(Some(Box::new(can_reload)));
         let window = win32::MessageWindow::create(CLASS_NAME, command_window_proc)?;
         // Not fatal: only the commands from the processes of a lower integrity are dropped
         for message in [id, win32::WM_COPYDATA] {
@@ -265,13 +275,16 @@ fn receive(wparam: usize, lparam: isize) -> bool {
     if is_exit_requested() {
         return command == IpcCommand::SendExit;
     }
+    if command == IpcCommand::SendReloadProp && !CAN_RELOAD.with_borrow(|can| can.as_ref().is_some_and(|can| can())) {
+        return false;
+    }
     let target = TARGET.load(Ordering::Acquire);
     target != 0
         && win32::post_window_message(target, IPC_COMMAND_MESSAGE, encode_command(&command) as usize, 0)
 }
 
-/// As receive, for a WM_COPYDATA (LOAD_PROP). Whether the properties are those selected is seen when
-/// it is run: a switch taken before may not be done yet.
+/// As receive, for a WM_COPYDATA (LOAD_PROP). Whether the profile is the selected one is seen when it
+/// is run: a switch taken before may not be done yet.
 ///
 /// # Safety
 /// As win32::read_copy_data

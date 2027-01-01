@@ -148,14 +148,25 @@ impl TriggerEngine {
     /// deleted). Scroll mode and the double trigger's wait end: they were started with the devices
     /// as they were.
     pub fn set_device_settings(&mut self, devices: DeviceEntries, host: &mut impl TriggerHost) {
+        self.end_wait_and_scroll(host);
+        self.device_settings = devices;
+        // The trigger takes the button of a device or not any more: its mapping may stop or work again
+        self.update_maps(host);
+    }
+
+    /// The mappings and the settings of the devices read again (Reload): as both a change by their dialog
+    /// and Apply (set_mappings), whatever changed (as .NET, Ctx.applyDevices)
+    pub fn load_mappings(&mut self, remap: RemapConfig, devices: DeviceEntries, host: &mut impl TriggerHost) {
+        self.end_wait_and_scroll(host);
+        self.set_mappings(remap, devices, host);
+    }
+
+    fn end_wait_and_scroll(&mut self, host: &mut impl TriggerHost) {
         if let Some(wait) = self.pair_wait {
             self.end_pair_wait(host);
             self.resend_waiting_down(wait, host);
         }
         self.exit_scroll(host);
-        self.device_settings = devices;
-        // The trigger takes the button of a device or not any more: its mapping may stop or work again
-        self.update_maps(host);
     }
 
     /// After a change of what needs Raw Input: true if the devices were read
