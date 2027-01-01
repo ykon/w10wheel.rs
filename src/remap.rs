@@ -328,7 +328,10 @@ impl RemapMaps {
             let stopped = if has_invalid_target {
                 Some(MappingStopped::InvalidFile)
             } else if is_used {
-                check(&mapping.targets, consumed_button(trigger)).err().map(MappingStopped::NoButton)
+                // What is missing whatever the trigger is told first, without the button it takes
+                let checked = check(&mapping.targets, None)
+                    .and_then(|()| check(&mapping.targets, consumed_button(trigger)));
+                checked.err().map(MappingStopped::NoButton)
             } else {
                 None
             };
@@ -725,6 +728,14 @@ mod tests {
         let others = of(LR);
         assert_eq!(others.device_paused(), None);
         assert!(!stopped.same_active(&others) && !others.same_active(&stopped) && stopped.same_active(&stopped));
+
+        // One with no Left whatever the trigger: only that is told, not the Right on its button too
+        let no_left = json!([{ "id": BALL, "remap": "own", "left": "Disabled", "right": "Disabled", "middle": "Right" }]);
+        for trigger in [LR, Trigger::Middle] {
+            let maps = maps(json!({ "enabled": true }), no_left.clone(), trigger);
+            let stopped = maps.device(BALL).unwrap().stopped;
+            assert_eq!(stopped, Some(MappingStopped::NoButton(RemapError::LeftNotAssigned)), "{trigger:?}");
+        }
 
         // The mapping of a device turned off is not stopped, it does not work; the common mapping is
         // always without the button of the trigger
