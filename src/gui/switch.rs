@@ -13,9 +13,8 @@ type OnClick = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub(crate) struct Switch {
     id: ElementId,
-    /// Its name for the screen readers, also shown on its right if labeled
+    /// Its name for the screen readers
     name: SharedString,
-    labeled: bool,
     checked: bool,
     disabled: bool,
     on_click: Option<OnClick>,
@@ -26,17 +25,10 @@ impl Switch {
         Self {
             id: id.into(),
             name: name.into(),
-            labeled: false,
             checked: false,
             disabled: false,
             on_click: None,
         }
-    }
-
-    /// Its name shown on its right
-    pub fn labeled(mut self) -> Self {
-        self.labeled = true;
-        self
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
@@ -102,7 +94,6 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
-        let text_color = if self.disabled { cx.theme().muted_foreground } else { cx.theme().foreground };
         BaseSwitch::new(self.id.clone())
             .checked(self.checked)
             .disabled(self.disabled)
@@ -113,7 +104,6 @@ impl RenderOnce for Switch {
             })
             .flex()
             .items_center()
-            .gap_2()
             .when(self.disabled, |this| this.cursor_not_allowed())
             .child(
                 SwitchTrack::new((self.id, "track"))
@@ -136,8 +126,5 @@ impl RenderOnce for Switch {
                     .when(focus_visible, |this| this.focus_ring_style(window, cx))
                     .child(SwitchThumb::new(self.checked).relative().left(x).size(px(12.)).rounded(px(6.)).bg(thumb)),
             )
-            .when(self.labeled, |this| {
-                this.child(div().min_w_0().text_sm().text_color(text_color).child(self.name))
-            })
     }
 }

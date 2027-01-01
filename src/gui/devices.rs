@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
@@ -643,8 +644,9 @@ impl DevicesView {
                 )
             })
             .child(
-                Switch::new("enabled", tr(lang, "Enable button remapping"))
-                    .labeled()
+                // Not a switch: it is applied by Apply only
+                Checkbox::new("enabled")
+                    .label(tr(lang, "Enable button remapping"))
                     .checked(self.drafts.enabled)
                     .disabled(!can_change)
                     .on_click(cx.listener(|view, checked: &bool, _, cx| {
