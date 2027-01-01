@@ -15,9 +15,10 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_ESCAPE};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NOTIFY_ICON_MESSAGE,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
@@ -63,7 +64,7 @@ impl Tray {
 
     fn notify(&self, message: NOTIFY_ICON_MESSAGE, paused: bool, tooltip: &str) -> io::Result<()> {
         let icon = if paused { &self.stop_icon } else { &self.run_icon };
-        let mut data = self.data();
+        let mut data = icon_data(self.hwnd);
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = TRAY_CALLBACK_MESSAGE;
         data.hIcon = icon.as_ref().map_or(null_mut(), IconHandle::raw);
@@ -78,20 +79,21 @@ impl Tray {
             Err(io::Error::last_os_error())
         }
     }
-
-    fn data(&self) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: ICON_ID,
-            ..Default::default()
-        }
-    }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data()) };
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(self.hwnd)) };
+    }
+}
+
+/// Which icon it is
+fn icon_data(hwnd: Handle) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: ICON_ID,
+        ..Default::default()
     }
 }
 
@@ -213,6 +215,11 @@ impl PopupMenu {
             let flags = TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD;
             let id = TrackPopupMenu(self.handle, flags, point.x, point.y, 0, hwnd, null());
             PostMessageW(hwnd, WM_NULL, 0, 0);
+            // Closed by Esc: the focus back to the notification area, for the keyboard. Not if closed
+            // by a click elsewhere: the focus is of what was clicked.
+            if id == 0 && GetKeyState(VK_ESCAPE.into()) < 0 {
+                Shell_NotifyIconW(NIM_SETFOCUS, &icon_data(hwnd));
+            }
             id
         };
         let index = usize::try_from(id).ok()?.checked_sub(1)?;
