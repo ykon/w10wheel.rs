@@ -132,7 +132,7 @@ pub(crate) enum Command {
     Mappings(RemapConfig, DeviceEntries),
     /// As Mappings, read again from the settings file (Reload): the wait and the scroll ended too
     LoadMappings(RemapConfig, DeviceEntries),
-    /// The settings of the devices changed by their dialog (used for scrolling or not, deleted)
+    /// The settings of the devices changed by their dialog (turned on or off, deleted)
     Devices(DeviceEntries),
     /// The dialog of the devices is shown, or not any more
     ShowDevices(bool),

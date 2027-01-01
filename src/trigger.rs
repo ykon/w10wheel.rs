@@ -912,7 +912,7 @@ impl TriggerEngine {
         // Before this event, as the timer would have been: it comes after the wait has timed out
         self.expire_pair_wait_if_due(event.time, host);
         let action = self.action_of_button(btn, is_down, device, host);
-        // Not recorded as a press: the button may be pressed on a device used for scrolling
+        // Not recorded as a press: the button may be pressed on a device turned on
         if action == device_filter::Action::Drop {
             return false;
         }

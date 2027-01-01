@@ -1,6 +1,7 @@
 //! The window of what belongs to the devices, common to all the profiles, as .NET (DeviceForm.fs):
-//! apart from the settings. A tab for which of them scroll, applied and saved at once, and one for
-//! the remapping of their buttons, applied and saved only by Apply, and asked about when closed.
+//! apart from the settings. A tab for which of them W10Wheel is used with, applied and saved at
+//! once, and one for the remapping of their buttons, applied and saved only by Apply, and asked
+//! about when closed.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -66,6 +67,9 @@ fn load_error_key(store: &ConfigStore) -> Option<&'static str> {
 pub(crate) struct DevicesView {
     tab: usize,
     drafts: Drafts,
+    /// The device turned on last, since the window was opened: if its mapping is stopped, that is told
+    /// first
+    turned_on: Option<String>,
     /// The last Apply could not be written: ConfigStore::writes then
     not_saved: Option<u32>,
     /// The devices whose names were asked for (once while the window is open)
@@ -154,6 +158,7 @@ pub(crate) fn open(cx: &mut App, tab: Option<usize>) {
             DevicesView {
                 tab,
                 drafts,
+                turned_on: None,
                 not_saved: None,
                 asked: HashSet::new(),
                 asking: false,
@@ -444,9 +449,12 @@ impl DevicesView {
                 Switch::new(("scroll", i), name)
                     .checked(!state.store.devices().is_excluded(&device.id))
                     .disabled(!editable)
-                    .on_click(move |on: &bool, _, cx| {
+                    .on_click(cx.listener(move |view, on: &bool, _, cx| {
+                        if *on {
+                            view.turned_on = Some(switched.clone());
+                        }
                         change_devices(cx, |store| store.set_device_scroll(&switched, *on));
-                    }),
+                    })),
             );
         card_box(("device", i), true).child(row)
     }
@@ -458,19 +466,20 @@ impl DevicesView {
         } else if state.store.store_error().is_some() {
             Some(tr(lang, NOT_SAVED).to_owned())
         } else {
-            // A device used for scrolling again: the trigger takes a button of its mapping
-            maps.device_paused()
+            // A device turned on again: its mapping does not work (e.g. the trigger takes a button of it)
+            maps.device_stopped(self.turned_on.as_deref())
                 .filter(|_| is_process_elevated())
-                .map(|button| device_remap_paused_text(lang, button))
+                .map(|stopped| device_remap_paused_text(lang, stopped))
         };
         let (kind, status) = match warning {
             Some(text) => (Note::Warning, text),
             None => (Note::Plain, tr(lang, "Changes are applied and saved at once").to_owned()),
         };
-        let tip = "Mice, trackballs and other pointing devices\nThe buttons of a device turned off are not triggers";
+        let tip =
+            "Mice, trackballs and other pointing devices\nTriggers and remapping do not work on a device turned off";
         v_flex()
             .gap_2()
-            .child(div().font_semibold().child(tr(lang, "Devices Used for Scrolling")))
+            .child(div().font_semibold().child(tr(lang, "Devices Used with W10Wheel")))
             .child(explanation(tr(lang, tip), true, cx))
             .children(listed.iter().enumerate().map(|(i, device)| self.device_card(i, device, lang, cx)))
             .child(explanation(tr(lang, "Devices of the same model are shown as one"), true, cx))
@@ -479,7 +488,7 @@ impl DevicesView {
 
     // The second tab
 
-    /// Why the mapping shown does not work, if it is as applied
+    /// Why the mapping shown does not work, if it is as applied (not that of a device turned off)
     fn stopped_text(&self, maps: &RemapMaps, lang: UiLanguage) -> Option<String> {
         if self.drafts.is_enabled_changed(maps) {
             return None;
@@ -488,7 +497,7 @@ impl DevicesView {
             Some(id) if self.drafts.choice(maps) != RemapChoice::Common => {
                 let device = maps.device(id).filter(|_| !self.drafts.is_device_changed(id, maps))?;
                 Some(match device.stopped? {
-                    MappingStopped::ByTrigger(button) => device_remap_paused_text(lang, button),
+                    MappingStopped::NoButton(err) => remap_paused_text(lang, err),
                     MappingStopped::InvalidFile => {
                         tr(lang, "The settings file contains invalid settings: this device is not remapped").to_owned()
                     }
@@ -496,7 +505,7 @@ impl DevicesView {
             }
             _ => match maps.common_state() {
                 RemapState::Paused(button) if !self.drafts.is_common_changed(maps) => {
-                    Some(remap_paused_text(lang, button))
+                    Some(remap_paused_text(lang, RemapError::ConflictsWithTrigger(button)))
                 }
                 _ => None,
             },
@@ -540,7 +549,9 @@ impl DevicesView {
         // The devices can be chosen to look at their settings while they cannot be changed. Nothing is
         // changed while the question of the close box is open.
         let can_change = admin && state.store.is_loaded() && !self.asking;
-        let changeable = can_change && self.drafts.enabled;
+        // Turned off on the first tab: its mapping does not work, and is only looked at
+        let is_off = selected.is_some_and(|id| state.store.devices().is_excluded(id));
+        let changeable = can_change && self.drafts.enabled && !is_off;
         let editable = changeable && (selected.is_none() || choice == RemapChoice::Own);
         let errors = self.errors(cx);
 
@@ -549,7 +560,7 @@ impl DevicesView {
         let warning = load_error_key(&state.store)
             .map(|key| tr(lang, key).to_owned())
             .or_else(|| self.error_text(&errors, devices, lang))
-            .or_else(|| self.stopped_text(maps, lang))
+            .or_else(|| self.stopped_text(maps, lang).filter(|_| !is_off))
             .or_else(|| {
                 let key = if not_saved || state.store.store_error().is_some() {
                     NOT_SAVED
@@ -562,6 +573,7 @@ impl DevicesView {
             });
         let (kind, status) = match warning {
             Some(text) => (Note::Warning, text),
+            None if is_off => (Note::Info, tr(lang, "Turned off in Target Devices").to_owned()),
             None => (Note::Plain, tr(lang, "Click Apply to save and activate changes").to_owned()),
         };
 

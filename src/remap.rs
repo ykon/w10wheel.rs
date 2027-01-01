@@ -1,7 +1,8 @@
 //! Button remapping, as .NET (Remap.fs, 2.11.0): each physical button can be replaced with another
 //! button or disabled. The settings are common to all the profiles. A device can have a mapping of
-//! its own instead of the common one, or none (device_settings). This module has the settings, and
-//! how they are read in the settings file; the engine replaces the buttons.
+//! its own instead of the common one, or none (device_settings); none works on a device turned off.
+//! This module has the settings, and how they are read in the settings file; the engine replaces the
+//! buttons.
 
 use serde_json::{Map, Value};
 
@@ -284,9 +285,11 @@ impl DeviceMapping {
 /// Why the mapping of a device does not work while remapping is on
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MappingStopped {
-    /// The trigger's button is the only one assigned to Left or Right on it
-    ByTrigger(MouseButton),
-    /// A value of the settings file is not valid, or no button is Left or Right
+    /// No button is Left or Right: the trigger takes it (it works again with another trigger), or
+    /// none is assigned (applied while it was not checked, or changed in the file: until it is
+    /// applied again)
+    NoButton(RemapError),
+    /// A value of the settings file is not valid (until it is applied again)
     InvalidFile,
 }
 
@@ -307,27 +310,34 @@ pub struct RemapMaps {
     common: RemapConfig,
     common_state: RemapState,
     devices: Vec<DeviceMap>,
+    /// The IDs of the devices turned off: no mapping works on them
+    excluded: Vec<String>,
 }
 
 impl RemapMaps {
     pub fn of(common: RemapConfig, entries: &DeviceEntries, trigger: Trigger) -> Self {
         let enabled = common.enabled;
         let device_map = |entry: &DeviceEntry| {
-            let DeviceEntry { mapping, has_invalid_target, .. } = *entry;
+            let DeviceEntry { mapping, has_invalid_target, is_scroll, .. } = *entry;
             if mapping.choice == RemapChoice::Common {
                 return None;
             }
-            // Left and Right are looked for only while remapping is on, as for the common mapping
-            let checked = |consumed| !enabled || check(&mapping.targets, consumed).is_ok();
-            let consumed = consumed_on(entries, &entry.id, trigger);
-            let stopped = if has_invalid_target || !checked(None) {
+            // That of a device turned off is kept, but does not work. Left and Right are looked for
+            // only where it would.
+            let is_used = enabled && is_scroll;
+            let stopped = if has_invalid_target {
                 Some(MappingStopped::InvalidFile)
+            } else if is_used {
+                // What is missing whatever the trigger is told first, without the button it takes
+                let checked = check(&mapping.targets, None)
+                    .and_then(|()| check(&mapping.targets, consumed_button(trigger)));
+                checked.err().map(MappingStopped::NoButton)
             } else {
-                consumed.filter(|_| !checked(consumed)).map(MappingStopped::ByTrigger)
+                None
             };
             Some(DeviceMap {
                 id: entry.id.clone(),
-                is_active: enabled && stopped.is_none() && has_target(&mapping.targets),
+                is_active: is_used && stopped.is_none() && has_target(&mapping.targets),
                 mapping,
                 has_invalid_target,
                 stopped,
@@ -336,6 +346,7 @@ impl RemapMaps {
         Self {
             common_state: common.state(trigger),
             devices: entries.iter().filter_map(device_map).collect(),
+            excluded: entries.iter().filter(|entry| !entry.is_scroll).map(|entry| entry.id.clone()).collect(),
             common,
         }
     }
@@ -368,8 +379,16 @@ impl RemapMaps {
         !self.devices.is_empty() && self.is_active()
     }
 
-    /// What a button of a device is replaced with (its ID, None if not known: the common mapping)
+    fn is_excluded(&self, id: &str) -> bool {
+        self.excluded.iter().any(|excluded| same_id(excluded, id))
+    }
+
+    /// What a button of a device is replaced with (its ID, None if not known: the common mapping):
+    /// nothing on one turned off
     pub fn target(&self, id: Option<&str>, button: MouseButton) -> RemapTarget {
+        if id.is_some_and(|id| self.is_excluded(id)) {
+            return RemapTarget::NoChange;
+        }
         match id.and_then(|id| self.device(id)) {
             Some(device) if device.is_active => device.mapping.targets[button.index()],
             None if self.common_state() == RemapState::Active => self.common.target(button),
@@ -377,27 +396,36 @@ impl RemapMaps {
         }
     }
 
-    /// The same mappings work (the presses held as other buttons go on)
+    /// The same mappings work, the common one on the same devices (the presses held as other buttons
+    /// go on)
     pub fn same_active(&self, other: &Self) -> bool {
         let is_active = |maps: &Self, id: &str| maps.device(id).is_some_and(|device| device.is_active);
         let is_in = |a: &Self, b: &Self| a.devices.iter().all(|device| !device.is_active || is_active(b, &device.id));
-        (self.common_state() == RemapState::Active) == (other.common_state() == RemapState::Active)
+        let is_excluded_in = |a: &Self, b: &Self| a.excluded.iter().all(|id| b.is_excluded(id));
+        let is_common_active = self.common_state() == RemapState::Active;
+        is_common_active == (other.common_state() == RemapState::Active)
+            && (!is_common_active || (is_excluded_in(self, other) && is_excluded_in(other, self)))
             && is_in(self, other)
             && is_in(other, self)
     }
 
-    /// The button of the trigger that stops the mapping of a device (not that of which)
-    pub fn device_paused(&self) -> Option<MouseButton> {
+    /// The conflict with the trigger that stops the mapping of a device (not that of which)
+    pub fn device_paused(&self) -> Option<RemapError> {
         self.devices.iter().find_map(|device| match device.stopped {
-            Some(MappingStopped::ByTrigger(button)) => Some(button),
+            Some(MappingStopped::NoButton(err @ RemapError::ConflictsWithTrigger(_))) => Some(err),
             _ => None,
         })
     }
-}
 
-/// The button the trigger takes on a device: none on one not used for scrolling
-fn consumed_on(entries: &DeviceEntries, id: &str, trigger: Trigger) -> Option<MouseButton> {
-    consumed_button(trigger).filter(|_| !entries.is_excluded(id))
+    /// Whatever stops the mapping of a device that is turned on, while remapping is on. With several
+    /// stopped, that of the device `first` first.
+    pub fn device_stopped(&self, first: Option<&str>) -> Option<MappingStopped> {
+        let reason = |device: &DeviceMap| {
+            device.stopped.filter(|_| self.common.enabled && !self.is_excluded(&device.id))
+        };
+        let of_first = first.and_then(|id| self.device(id)).and_then(reason);
+        of_first.or_else(|| self.devices.iter().find_map(reason))
+    }
 }
 
 /// The mapping of a device changed in the dialog
@@ -410,7 +438,8 @@ pub struct DeviceChange {
 /// Why the changes cannot be applied, each with the ID of its device (None: the common
 /// mapping). Those not changed are not looked at (one may be stopped by the trigger: it stays
 /// so), but when remapping is turned on: all of them then, except a device whose values in the
-/// settings file are not valid (it stays stopped).
+/// settings file are not valid (it stays stopped). Nor is a device turned off: its mapping does not
+/// work.
 pub(crate) fn validate(
     in_use: RemapConfig,
     config: RemapConfig,
@@ -435,7 +464,8 @@ pub(crate) fn validate(
     });
     for (id, mapping) in changed.chain(others.map(|device| (&device.id, device.mapping))) {
         if mapping.choice == RemapChoice::Own
-            && let Err(err) = check(&mapping.targets, consumed_on(devices, id, trigger))
+            && !devices.is_excluded(id)
+            && let Err(err) = check(&mapping.targets, consumed_button(trigger))
         {
             errors.push((Some(id.clone()), err));
         }
@@ -677,7 +707,8 @@ mod tests {
         let ball = maps.device(BALL).unwrap();
         assert!(ball.has_invalid_target && ball.stopped == Some(MappingStopped::InvalidFile));
         let third = maps.device("ID3").unwrap();
-        assert!(!third.has_invalid_target && third.stopped == Some(MappingStopped::InvalidFile));
+        assert!(!third.has_invalid_target);
+        assert_eq!(third.stopped, Some(MappingStopped::NoButton(RemapError::LeftNotAssigned)));
         // The choice not valid: as if not set
         assert_eq!(maps.devices().len(), 2);
         assert_eq!(maps.target(Some(BALL), Middle), NoChange);
@@ -691,18 +722,76 @@ mod tests {
         let ball = |scroll: bool| json!([{ "id": BALL, "scroll": scroll, "remap": "own", "left": "Middle", "middle": "Left" }]);
         let of = |trigger| maps(json!({ "enabled": true, "x1": "Right" }), ball(true), trigger);
         let stopped = of(Trigger::Middle);
-        assert_eq!(stopped.device(BALL).unwrap().stopped, Some(MappingStopped::ByTrigger(Middle)));
-        assert_eq!((stopped.common_state(), stopped.device_paused()), (RemapState::Active, Some(Middle)));
+        let conflict = RemapError::ConflictsWithTrigger(Middle);
+        assert_eq!(stopped.device(BALL).unwrap().stopped, Some(MappingStopped::NoButton(conflict)));
+        assert_eq!((stopped.common_state(), stopped.device_paused()), (RemapState::Active, Some(conflict)));
         let others = of(LR);
         assert_eq!(others.device_paused(), None);
         assert!(!stopped.same_active(&others) && !others.same_active(&stopped) && stopped.same_active(&stopped));
 
-        // The button is left to a device not used for scrolling; the common mapping is always
-        // without it
+        // One with no Left whatever the trigger: only that is told, not the Right on its button too
+        let no_left = json!([{ "id": BALL, "remap": "own", "left": "Disabled", "right": "Disabled", "middle": "Right" }]);
+        for trigger in [LR, Trigger::Middle] {
+            let maps = maps(json!({ "enabled": true }), no_left.clone(), trigger);
+            let stopped = maps.device(BALL).unwrap().stopped;
+            assert_eq!(stopped, Some(MappingStopped::NoButton(RemapError::LeftNotAssigned)), "{trigger:?}");
+        }
+
+        // The mapping of a device turned off is not stopped, it does not work; the common mapping is
+        // always without the button of the trigger
         let common = json!({ "enabled": true, "left": "Middle", "middle": "Left" });
         let maps = maps(common, ball(false), Trigger::Middle);
         assert_eq!((maps.common_state(), maps.device_paused()), (RemapState::Paused(Middle), None));
-        assert!(maps.device(BALL).unwrap().is_active && maps.is_active());
+        assert!(maps.device(BALL).unwrap().stopped.is_none() && !maps.is_active());
+    }
+
+    #[test]
+    fn no_mapping_works_on_a_device_turned_off() {
+        let common = json!({ "enabled": true, "x1": "Right" });
+        let of = |mouse: Value| maps(common.clone(), json!([mouse]), LR);
+        let on = of(json!({ "id": "ID3", "scroll": false }));
+        for mapping in [json!({}), json!({ "remap": "own", "x1": "Left" }), json!({ "remap": "none" })] {
+            let mut mouse = mapping;
+            mouse["id"] = json!(MOUSE);
+            mouse["scroll"] = json!(false);
+            let off = of(mouse);
+            assert_eq!(off.target(Some(&MOUSE.to_lowercase()), X1), NoChange);
+            assert_eq!((off.target(Some(BALL), X1), off.target(None, X1)), (Button(Right), Button(Right)));
+            // The common mapping works on other devices: what they hold is released
+            assert!(!off.same_active(&on) && !on.same_active(&off) && off.same_active(&off));
+        }
+        // It works on none: the same
+        let of = |id: &str| maps(json!({}), json!([{ "id": id, "scroll": false }]), LR);
+        assert!(of(BALL).same_active(&of(MOUSE)));
+    }
+
+    #[test]
+    fn with_several_mappings_stopped_that_of_the_device_turned_on_last_is_told() {
+        let of = |enabled: bool, ball: bool, mouse: bool| {
+            let devices = json!([
+                { "id": BALL, "scroll": ball, "remap": "own", "left": "Middle", "middle": "Left" },
+                { "id": MOUSE, "scroll": mouse, "remap": "own", "right": "Left" },
+                { "id": "ID3", "scroll": false, "remap": "own", "left": "what" }
+            ]);
+            maps(json!({ "enabled": enabled }), devices, Trigger::Middle)
+        };
+        let conflict = Some(MappingStopped::NoButton(RemapError::ConflictsWithTrigger(Middle)));
+        let no_right = Some(MappingStopped::NoButton(RemapError::RightNotAssigned));
+        let both = of(true, true, true);
+        assert_eq!(both.device_stopped(None), conflict);
+        assert_eq!(both.device_stopped(Some(BALL)), conflict);
+        assert_eq!(both.device_stopped(Some(&MOUSE.to_lowercase())), no_right);
+        // The one turned on last does not hide the other once it is turned off
+        assert_eq!(of(true, true, false).device_stopped(Some(MOUSE)), conflict);
+        assert_eq!(of(true, false, true).device_stopped(Some(BALL)), no_right);
+        assert_eq!(of(true, false, false).device_stopped(Some(BALL)), None);
+        assert_eq!(of(false, true, true).device_stopped(None), None);
+        // A value not valid is told too, unless nothing is remapped
+        let invalid = |enabled: bool| {
+            maps(json!({ "enabled": enabled }), json!([{ "id": BALL, "remap": "own", "left": "what" }]), LR)
+        };
+        assert_eq!(invalid(true).device_stopped(None), Some(MappingStopped::InvalidFile));
+        assert_eq!(invalid(false).device_stopped(None), None);
     }
 
     #[test]
@@ -815,5 +904,14 @@ mod tests {
         assert_eq!(check(&mut store, common, &[], Trigger::X1), [(None, RemapError::ConflictsWithTrigger(X1))]);
         assert_eq!(check(&mut store, common, &[], Trigger::Middle), [ball_paused]);
         assert_eq!(check(&mut store, common, &[choose(BALL, RemapChoice::Off)], Trigger::Middle), []);
+        // Nor one turned off, changed or not
+        store.set_device_scroll(BALL, false);
+        assert_eq!(check(&mut store, common, &[], Trigger::Middle), []);
+        let no_left = own(BALL, &[(Left, Button(Right))]);
+        assert_eq!(check(&mut store, common, std::slice::from_ref(&no_left), Trigger::Middle), []);
+        store.apply_remap(common, &[no_left]).unwrap();
+        store.set_device_scroll(BALL, true);
+        let stopped = store.remap_maps().device(BALL).unwrap().stopped;
+        assert_eq!(stopped, Some(MappingStopped::NoButton(RemapError::LeftNotAssigned)));
     }
 }

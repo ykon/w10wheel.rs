@@ -1,11 +1,11 @@
-//! The input of two devices, a trackball used for scrolling and a mouse that is not, as it comes
-//! from the hook and from Raw Input; and their mappings (as .NET, DeviceFilterTests and
+//! The input of two devices, a trackball turned on and a mouse turned off, as it comes from the hook
+//! and from Raw Input; and their mappings (as .NET, DeviceFilterTests and
 //! DeviceRemapTests)
 
 use super::HookDecision::{Pass, Suppress};
 use super::MouseButton::{Left, Middle, Right, X1, X2};
 use super::*;
-use crate::remap::MappingStopped;
+use crate::remap::{MappingStopped, RemapError};
 use crate::settings::Document;
 
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ impl Rig {
         rig
     }
 
-    /// Both connected, the mouse not used for scrolling
+    /// Both connected, the mouse turned off
     fn filtering(trigger: Trigger) -> Self {
         Self::filtering_with(trigger, |_| ())
     }
@@ -112,6 +112,12 @@ impl Rig {
         });
     }
 
+    /// Both turned on, still told apart: by a third one that is not
+    fn use_both(&mut self) {
+        self.connect(OTHER);
+        self.exclude(&[OTHER]);
+    }
+
     fn set_common(&mut self, enabled: bool, pairs: &[(MouseButton, MouseButton)]) {
         let mut config = RemapConfig::new(enabled, Default::default());
         for (button, target) in pairs {
@@ -123,6 +129,12 @@ impl Rig {
 
     fn set_devices(&mut self, devices: &Value) {
         self.change(|settings| *settings = Document::of_devices(devices));
+    }
+
+    fn set_trigger(&mut self, trigger: Trigger) {
+        let mut config = self.engine.config.clone();
+        config.trigger.first_trigger = trigger;
+        self.engine.set_config(config, &mut self.host);
     }
 
     // The input
@@ -247,7 +259,7 @@ fn with_no_device_set_raw_input_is_registered_in_scroll_mode_only_and_no_queue_i
 }
 
 #[test]
-fn raw_input_is_received_always_while_a_device_is_not_used_not_while_paused() {
+fn raw_input_is_received_always_while_a_device_is_turned_off_not_while_paused() {
     let mut rig = Rig::filtering(Trigger::Middle);
     assert_eq!(rig.registration(), Always);
     // Scroll mode does not change it
@@ -324,7 +336,7 @@ fn the_trigger_works_on_the_trackball_and_is_a_button_of_the_mouse_one_after_the
 }
 
 #[test]
-fn a_device_not_known_is_used_for_scrolling() {
+fn a_device_not_known_is_taken_to_be_turned_on() {
     let mut rig = Rig::filtering(Trigger::Middle);
     // Its ID cannot be read, or its input has no device (a touchpad)
     rig.host.input.mice.push((OTHER, "none".into()));
@@ -798,7 +810,7 @@ fn a_down_dropped_has_its_up_dropped_with_no_device_told_apart_any_more() {
 // The devices
 
 #[test]
-fn a_device_is_used_for_scrolling_until_its_id_is_found() {
+fn a_device_is_taken_to_be_turned_on_until_its_id_is_found() {
     let mut rig = Rig::filtering(Trigger::Middle);
     // Connected again (the same path): known at once
     rig.disconnect(MOUSE);
@@ -937,6 +949,7 @@ fn a_down_resent_by_the_wait_is_released_also_after_the_state_was_initialized() 
 #[test]
 fn a_remapped_button_is_released_when_its_device_is_removed_those_of_the_other_are_not() {
     let mut rig = Rig::filtering(Trigger::Middle);
+    rig.use_both();
     rig.set_common(true, &[(X1, Right), (X2, Left)]);
     assert_eq!(rig.down_by(MOUSE, X1, 1000), Suppress);
     assert_eq!(rig.down_by(BALL, X2, 1100), Suppress);
@@ -950,13 +963,15 @@ fn a_remapped_button_is_released_when_its_device_is_removed_those_of_the_other_a
 #[test]
 fn only_the_button_of_the_press_now_is_released_when_its_device_is_removed() {
     let mut rig = Rig::filtering(Trigger::Lx1);
+    rig.use_both();
     // Resent alone, the state initialized before its up, which passes: nothing is left of it
     rig.down_by(BALL, X1, 1000);
     rig.engine.on_poll_timeout(&mut rig.host);
     assert_eq!(rig.receive_sent(1210), [Pass]);
     rig.engine.init_state(&mut rig.host);
     assert_eq!(rig.up_by(BALL, X1, 1500), Pass);
-    // The same button of the mouse, remapped
+    // The same button of the mouse, remapped (not held back by the trigger)
+    rig.set_trigger(Trigger::Lr);
     rig.set_common(true, &[(X1, Right)]);
     rig.down_by(MOUSE, X1, 2000);
     rig.disconnect(MOUSE);
@@ -967,8 +982,7 @@ fn only_the_button_of_the_press_now_is_released_when_its_device_is_removed() {
 fn the_scroll_mode_of_a_pair_pressed_on_two_devices_ends_when_either_is_removed() {
     for (removed, left) in [(BALL, MOUSE), (MOUSE, BALL)] {
         let mut rig = Rig::new(Trigger::Lr);
-        rig.connect(OTHER);
-        rig.exclude(&[OTHER]);
+        rig.use_both();
         rig.down_by(BALL, Left, 1000);
         rig.down_by(MOUSE, Right, 1050);
         assert!(rig.is_scrolling());
@@ -1021,7 +1035,7 @@ fn the_button_pressed_now_is_not_released_for_a_press_that_ended_while_not_told_
         rig.engine.show_devices(true, &mut rig.host);
         rig.set_common(true, &[(X1, Right)]);
         rig.down_by(BALL, X1, 1000);
-        // The last device not used is used
+        // The last device turned off is turned on
         rig.exclude(&[]);
         if reopened {
             rig.engine.show_devices(false, &mut rig.host);
@@ -1170,12 +1184,22 @@ fn the_click_of_a_drag_trigger_is_resent_by_the_mapping_of_its_device() {
 }
 
 #[test]
-fn a_device_not_used_for_scrolling_is_remapped_too() {
-    let mut rig = remapping(Trigger::Middle, &only(MOUSE, false, &[("remap", "own"), ("middle", "X1")]));
-    rig.down_by(MOUSE, Middle, 1000);
-    assert!(!rig.is_scrolling());
-    rig.up_by(MOUSE, Middle, 1100);
-    assert_eq!(rig.sent(), [(X1, true), (X1, false)]);
+fn a_device_turned_off_is_not_remapped_by_its_own_mapping_or_the_common_one() {
+    let own = [("remap", "own"), ("middle", "X1"), ("x1", "Middle")];
+    for mapping in [&[][..], &own, &[("remap", "none")]] {
+        let mut rig = remapping(Trigger::Middle, &only(MOUSE, false, mapping));
+        for button in [X1, Middle] {
+            assert_eq!(rig.down_by(MOUSE, button, 1000), Pass);
+            assert!(!rig.is_scrolling());
+            assert_eq!(rig.up_by(MOUSE, button, 1100), Pass);
+        }
+        assert_eq!(rig.sent(), []);
+        // The others are
+        assert_eq!(rig.down_by(BALL, X1, 1500), Suppress);
+        assert_eq!(rig.up_by(BALL, X1, 1600), Suppress);
+        assert_eq!(rig.sent(), [(Right, true), (Right, false)]);
+    }
+    let mut rig = remapping(Trigger::Middle, &only(MOUSE, false, &own));
     rig.down_by(BALL, Middle, 2000);
     assert!(rig.is_scrolling());
     // Dropped, not remapped
@@ -1184,6 +1208,27 @@ fn a_device_not_used_for_scrolling_is_remapped_too() {
     rig.up_by(BALL, Middle, 2900);
     assert!(!rig.is_scrolling());
     assert_eq!(rig.sent(), []);
+}
+
+#[test]
+fn what_a_device_holds_is_released_when_it_is_turned_off_and_it_is_remapped_again_when_turned_on() {
+    let turn = |rig: &mut Rig, on| rig.change(|settings| settings.set_scroll(&id(BALL), on));
+    for (devices, button) in [(json!([]), X1), (ball_own(), Middle)] {
+        let mut rig = remapping(Trigger::Lr, &devices);
+        assert_eq!(rig.down_by(BALL, button, 1000), Suppress);
+        assert_eq!(rig.sent(), [(Right, true)]);
+        turn(&mut rig, false);
+        assert_eq!(rig.sent(), [(Right, false)]);
+        assert_eq!(rig.up_by(BALL, button, 1100), Suppress);
+        // Pressed while it is off, released after: as it was pressed
+        assert_eq!(rig.down_by(BALL, button, 2000), Pass);
+        turn(&mut rig, true);
+        assert_eq!(rig.up_by(BALL, button, 2100), Pass);
+        assert_eq!(rig.sent(), []);
+        assert_eq!(rig.down_by(BALL, button, 3000), Suppress);
+        assert_eq!(rig.up_by(BALL, button, 3100), Suppress);
+        assert_eq!(rig.sent(), [(Right, true), (Right, false)]);
+    }
 }
 
 #[test]
@@ -1202,29 +1247,26 @@ fn with_raw_input_that_cannot_be_registered_all_the_devices_have_the_common_mapp
 #[test]
 fn a_trigger_that_takes_the_left_button_of_a_device_stops_only_its_mapping() {
     let mut rig = remapping(Trigger::None, &only(BALL, true, &[("remap", "own"), ("left", "Middle"), ("middle", "Left")]));
-    let set_trigger = |rig: &mut Rig, trigger| {
-        let mut config = rig.engine.config.clone();
-        config.trigger.first_trigger = trigger;
-        rig.engine.set_config(config, &mut rig.host);
-    };
     rig.down_by(BALL, Left, 1000);
-    set_trigger(&mut rig, Trigger::Middle);
+    rig.set_trigger(Trigger::Middle);
     // What it holds is released, and its up dropped
     assert_eq!(rig.sent(), [(Middle, true), (Middle, false)]);
     assert_eq!(rig.up_by(BALL, Left, 1100), Suppress);
-    assert_eq!(rig.stopped(BALL), Some(MappingStopped::ByTrigger(Middle)));
+    let by_trigger = Some(MappingStopped::NoButton(RemapError::ConflictsWithTrigger(Middle)));
+    assert_eq!(rig.stopped(BALL), by_trigger);
     assert_eq!(rig.down_by(BALL, Left, 2000), Pass);
     assert_eq!(rig.up_by(BALL, Left, 2100), Pass);
     rig.down_by(MOUSE, X1, 2200);
     rig.up_by(MOUSE, X1, 2300);
     assert_eq!(rig.sent(), [(Right, true), (Right, false)]);
-    // Left to a device not used for scrolling
+    // Turned off: not stopped, it does not work
     rig.change(|settings| settings.set_scroll(&id(BALL), false));
     assert_eq!(rig.stopped(BALL), None);
-    rig.down_by(BALL, Middle, 3000);
-    // Used for scrolling again: what it holds is released
+    assert_eq!(rig.down_by(BALL, Middle, 3000), Pass);
+    assert_eq!(rig.up_by(BALL, Middle, 3100), Pass);
     rig.change(|settings| settings.set_scroll(&id(BALL), true));
-    assert_eq!(rig.sent(), [(Left, true), (Left, false)]);
-    set_trigger(&mut rig, Trigger::Lr);
+    assert_eq!(rig.stopped(BALL), by_trigger);
+    assert_eq!(rig.sent(), []);
+    rig.set_trigger(Trigger::Lr);
     assert_eq!(rig.stopped(BALL), None);
 }

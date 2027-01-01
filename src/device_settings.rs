@@ -1,7 +1,7 @@
 //! The settings of the devices (mice, trackballs...), as .NET (DeviceSettings.fs): whether each is
-//! used for scrolling, and its remapping (see remap). Common to all the profiles. Only those that
-//! differ from the default are in the settings file (`Document` writes them), each device by its
-//! hardware ID.
+//! turned on (W10Wheel is used with it: neither its triggers nor its remapping work if not), and its
+//! remapping (see remap). Common to all the profiles. Only those that differ from the default are in
+//! the settings file (`Document` writes them), each device by its hardware ID.
 
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ pub(crate) fn is_used(element: &Value) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceEntry {
     pub id: String,
-    /// Whether it is used for scrolling
+    /// Whether it is turned on
     pub is_scroll: bool,
     pub(crate) mapping: DeviceMapping,
     /// Of the targets of its own mapping: it does not work then
@@ -70,7 +70,7 @@ impl DeviceEntries {
         self.0.iter().find(|entry| same_id(&entry.id, id))
     }
 
-    /// Whether the device of an ID is not used for scrolling, and whether some device is not
+    /// Whether the device of an ID is turned off, and whether some device is
     pub fn is_excluded(&self, id: &str) -> bool {
         self.get(id).is_some_and(|entry| !entry.is_scroll)
     }

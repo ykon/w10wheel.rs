@@ -21,7 +21,7 @@ use w10wheel::locale::{
     update_state_text,
 };
 use w10wheel::locale::profile_name_error_key;
-use w10wheel::remap::RemapState;
+use w10wheel::remap::{MappingStopped, RemapError, RemapState};
 use w10wheel::settings::DEFAULT_PROFILE;
 use w10wheel::update_check::{self, UpdateState};
 use w10wheel::{ListKind, SettingUses, is_process_elevated, notch_sound, set_process_priority};
@@ -745,8 +745,8 @@ impl SettingsView {
         let maps = cx.global::<AppState>().store.remap_maps();
         let remap_paused = match maps.common_state() {
             _ if !is_process_elevated() => None,
-            RemapState::Paused(button) => Some(remap_paused_text(lang, button)),
-            _ => maps.device_paused().map(|button| device_remap_paused_text(lang, button)),
+            RemapState::Paused(button) => Some(remap_paused_text(lang, RemapError::ConflictsWithTrigger(button))),
+            _ => maps.device_paused().map(|err| device_remap_paused_text(lang, MappingStopped::NoButton(err))),
         };
         let status = if !mouse_on && !kb_active {
             Some(tr(lang, "Scrolling is disabled").to_owned())

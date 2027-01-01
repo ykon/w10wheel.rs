@@ -1,6 +1,6 @@
 use crate::config::{CustomTableError, CustomTableState, UiLanguage, multiplier_text};
 use crate::config_store::StoreStatus;
-use crate::remap::{RemapError, RemapTarget};
+use crate::remap::{MappingStopped, RemapError, RemapTarget};
 use crate::sender::MouseButton;
 use crate::settings::ProfileNameError;
 use crate::update_check::UpdateState;
@@ -397,10 +397,11 @@ pub fn tr(lang: UiLanguage, key: &'static str) -> &'static str {
         "Device Settings..." => "デバイス設定...",
         "Device Settings" => "デバイス設定",
         "Target Devices" => "対象のデバイス",
-        "Devices Used for Scrolling" => "スクロールに使うデバイス",
-        "Mice, trackballs and other pointing devices\nThe buttons of a device turned off are not triggers" => {
-            "マウスやトラックボールなどのデバイスです\nオフのデバイスのボタンはトリガーになりません"
+        "Devices Used with W10Wheel" => "W10Wheel を使うデバイス",
+        "Mice, trackballs and other pointing devices\nTriggers and remapping do not work on a device turned off" => {
+            "マウスやトラックボールなどのデバイスです\nオフのデバイスでは、トリガーもリマップも働きません"
         }
+        "Turned off in Target Devices" => "「対象のデバイス」でオフになっています",
         "In use" => "使用中",
         "Not connected" => "未接続",
         "Delete the settings of this device?" => "このデバイスの設定を削除しますか？",
@@ -526,25 +527,24 @@ pub fn remap_error_text(lang: UiLanguage, err: RemapError) -> String {
     }
 }
 
-/// The remapping paused by the trigger, whose button is the only one assigned to Left or Right
-/// (the remap dialog, the Trigger page)
-pub fn remap_paused_text(lang: UiLanguage, button: MouseButton) -> String {
-    let name = remap_conflict_button(lang, button);
-    if lang == UiLanguage::En {
-        format!("Remapping paused: {name} conflicts with the trigger")
-    } else {
-        format!("リマップ停止中: {name}はトリガーと競合しています")
-    }
+/// Why the mapping shown does not work: e.g. the trigger's button is the only one assigned to Left
+/// or Right (the remap dialog, the Trigger page)
+pub fn remap_paused_text(lang: UiLanguage, err: RemapError) -> String {
+    let paused = if lang == UiLanguage::En { "Remapping paused" } else { "リマップ停止中" };
+    format!("{paused}: {}", remap_error_text(lang, err))
 }
 
-/// As remap_paused_text, of the own mapping of a device
-pub fn device_remap_paused_text(lang: UiLanguage, button: MouseButton) -> String {
-    let name = remap_conflict_button(lang, button);
-    if lang == UiLanguage::En {
-        format!("The mapping of a device is paused: {name} conflicts with the trigger")
-    } else {
-        format!("専用のリマップを停止中: {name}はトリガーと競合しています")
-    }
+/// As remap_paused_text, of the own mapping of a device, not that of which
+pub fn device_remap_paused_text(lang: UiLanguage, stopped: MappingStopped) -> String {
+    let ja = lang != UiLanguage::En;
+    let paused = if ja { "専用のリマップを停止中" } else { "The mapping of a device is paused" };
+    let reason = match stopped {
+        MappingStopped::NoButton(err) => remap_error_text(lang, err),
+        MappingStopped::InvalidFile => {
+            if ja { "設定ファイルに不正な値があります" } else { "The settings file contains invalid settings" }.to_owned()
+        }
+    };
+    format!("{paused}: {reason}")
 }
 
 /// The button of a trigger in the texts of the remap errors
@@ -781,11 +781,26 @@ mod tests {
             remap_error_text(UiLanguage::En, RemapError::ConflictsWithTrigger(MouseButton::Middle)),
             "Middle button conflicts with the trigger"
         );
-        assert_eq!(remap_paused_text(UiLanguage::Ja, MouseButton::X2), "リマップ停止中: X2 ボタンはトリガーと競合しています");
-        assert_eq!(remap_paused_text(UiLanguage::En, MouseButton::X1), "Remapping paused: X1 button conflicts with the trigger");
+        let conflict = RemapError::ConflictsWithTrigger;
         assert_eq!(
-            device_remap_paused_text(UiLanguage::Ja, MouseButton::Middle),
+            remap_paused_text(UiLanguage::Ja, conflict(MouseButton::X2)),
+            "リマップ停止中: X2 ボタンはトリガーと競合しています"
+        );
+        assert_eq!(
+            remap_paused_text(UiLanguage::En, conflict(MouseButton::X1)),
+            "Remapping paused: X1 button conflicts with the trigger"
+        );
+        assert_eq!(
+            device_remap_paused_text(UiLanguage::Ja, MappingStopped::NoButton(conflict(MouseButton::Middle))),
             "専用のリマップを停止中: 中ボタンはトリガーと競合しています"
+        );
+        assert_eq!(
+            device_remap_paused_text(UiLanguage::En, MappingStopped::NoButton(RemapError::RightNotAssigned)),
+            "The mapping of a device is paused: No Right button"
+        );
+        assert_eq!(
+            device_remap_paused_text(UiLanguage::Ja, MappingStopped::InvalidFile),
+            "専用のリマップを停止中: 設定ファイルに不正な値があります"
         );
     }
 
